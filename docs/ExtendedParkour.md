@@ -185,6 +185,17 @@ restricted take-off: standing credit along the strip, no runway or momentum
 lip credit, no raised landing, and an added cost for climbing out and settling.
 A ladder beginning at head height can be entered by jumping up into it.
 
+From standing footing at full height, a ladder cell diagonally beside the
+node can be entered at the same level, around the corner of the pillar it
+hangs on. One corner column must be open, and the leg from that corner must
+not cross the end of the ladder's plate. Vines are excluded, because they
+have no collision box to fix the catch cell, and so is a ladder's top strip
+as take-off. The hazard corner check of an ordinary diagonal applies. A
+diagonal hop up into a ladder is not a planner edge: it arrives with speed
+along the wall that carries the body off the column (`tenways-ladder` lost a
+catch this way), so the hop layer offers those only after verifying the
+catch under the climb hold.
+
 A slime bounce is a compound edge with the slime stand stored as `via`.
 Measured rebound apex depends on drop height: about 1.30 blocks after a
 2-block fall and 5.16 after an 8-block fall. The table reserves height for

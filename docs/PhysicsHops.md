@@ -87,7 +87,13 @@ box within step height, with footing under the body. This matches landings
 that hang over a strip's edge or rest partly on the trapdoor beside it.
 
 An ordinary accepted program must stay on its landing for eight ticks with
-forward, sprint and jump released and sneak held. Planned programs use starts
+forward, sprint and jump released and sneak held. A catch on a ladder column
+that continues upward is held instead the way the executor climbs it: forward
+into the wall, jump held, sneak only while falling, steering against drift
+along the wall ([src/climbHold.ts](../src/climbHold.ts), shared with the gait
+search). It must stay on the column, out of liquid, or climb out of its top.
+Release and sneak alone let a body that came around a pillar corner slide out
+of the column, rejecting catches the executor holds. Planned programs use starts
 nudged 0.03 blocks in each axis direction; live, beam and precise programs use
 0.01. Goal-side bridges use the stricter 0.06 nudge. For a live body flush
 against a wall, a nudge embedded in that wall can be omitted if the original
@@ -169,7 +175,22 @@ Stitching is best-first and retains alternatives. A greedy choice can land
 on a promising platform with no continuation and discard the actual route.
 Cheap families are explored before expensive yaw, pivot and beam searches;
 completed routes are compared using program ticks and the remaining planner
-cost. Searches making new progress receive bounded extra time.
+cost. Searches making new progress receive bounded extra time. A branch may
+stitch up to `MAX_ROUNDS` hops without setting a new best heuristic; a climb
+whose every hop makes progress (a tower) is bounded by the deadline instead.
+
+A hop is kept only when its follow-up improves on its parent, with one
+exception. A landing the planner cannot represent, such as the sliver beside a
+fence post standing on a block, opens ground only through its next hop. It is
+deferred: kept with its exact rest, after ordinary states and the start-rest
+fallback, verified when selected, and judged by its next hop from that rest.
+The next hop's landing is ordinary again and cannot be deferred in turn.
+
+Ladder catches are ranked by where their column leads, the cell above its
+top, rather than by the catch cell, so a catch below the take-off on a ladder
+that climbs past it is not pruned as a retreat. A catch target that fails from
+one take-off is retried once per approach side, since the ladder's open face
+decides whether a catch works.
 
 Take-offs include the partial path's tail, reached high vantages, ledges
 above slime, and nearby reached frontier cells overlooking new ground.
@@ -208,7 +229,10 @@ programs can need a start accurate to about 0.01 blocks, finer than one
 walking or sneaking press. `lineUp` searches short presses and their coast
 to rest, then re-anchors the flight. Moving line-up can use the body's glide
 instead of stopping it first. A short, supported ground prefix can also
-create clearance for a jump from a rest flush against a wall.
+create clearance for a jump from a rest flush against a wall. Line-up only
+measures horizontal distance, so a body grounded more than a jump below the
+start (it fell off the approach) replans instead of lining up under the start
+and firing a flight it cannot fly.
 
 Replay reproduces the executor's look rounding in 0.15-degree steps. A
 kernel-selected flight uses its verified controls through touchdown;

@@ -1078,9 +1078,57 @@ export class MoveGen {
             return;
         this.push(x, y + 1, z, cost, 0);
     }
-  private moveDiagonal (x: number, y: number, z: number, dx: number, dz: number): void {
+  /** Step diagonally from footing into a ladder cell at the same level, around a pillar
+   * corner, as climbTransfers does between climbables. One corner column must be open for
+   * the body to sweep through. A diagonal hop up into a ladder carries along-wall speed that
+   * slides the body off the column; the hop layer verifies those under the climb hold. */
+  private diagClimbEntry (x: number, y: number, z: number, dx: number, dz: number): void {
+        const f0 = this.flagsAt(x, y, z);
+        if ((f0 & (CLIMBABLE | LIQUID)) !== 0)
+            return;
+        // A ladder's 3/16 top strip is no footing for a diagonal step (parkourExtTarget's ladderTop rule).
+        if ((this.flagsAt(x, y - 1, z) & CLIMBABLE) !== 0)
+            return;
+        // The feet must be at the climbable cell's floor: footing exactly full height (a 1.5 fence
+        // top would lift the head past the clearance this step checks).
+        const feet = this.heightAt(x, y - 1, z);
+        if (feet < y - 1e-6 || feet > y + 1e-6)
+            return;
         this.beginMove();
-        let cost = Math.SQRT2; 
+        const tx = x + dx;
+        const tz = z + dz;
+        const fT = this.flagsAt(tx, y, tz);
+        if ((fT & CLIMBABLE) === 0 || !this.isSafe(fT) || !this.climbUsable(tx, y, tz))
+            return;
+        // Only a shaped climbable (a ladder): vines of every kind have no collision box, and path
+        // post-processing would lower their catch cell.
+        if ((fT & PHYSICAL) === 0)
+            return;
+        if (!this.isSafe(this.flagsAt(tx, y + 1, tz)))
+            return;
+        // The swept hitbox clips both corner columns, so neither may hold a hazard (moveDiagonal).
+        for (let hy = y; hy <= y + 1; hy++) {
+            if (this.hazardAt(x, hy, z + dz) || this.hazardAt(tx, hy, z))
+                return;
+        }
+        // From the open corner the last leg enters along one axis; it must not cross the plate's end.
+        const pc = this.carryAt(tx, y, tz);
+        const viaA = this.cornerOpen(tx, z, y, 0) && carrySide(pc, 0, dz) !== 1;
+        const viaB = this.cornerOpen(x, tz, y, 0) && carrySide(pc, dx, 0) !== 1;
+        if (!viaA && !viaB)
+            return;
+        let cost = Math.SQRT2;
+        cost += this.exclusionAt(tx, y, tz);
+        cost += this.entitiesAt(tx, y, tz) * this.entityCost;
+        if (cost > 100)
+            return;
+        this.push(tx, y, tz, cost, 0);
+    }
+  private moveDiagonal (x: number, y: number, z: number, dx: number, dz: number): void {
+        if (this.parkourExtended)
+            this.diagClimbEntry(x, y, z, dx, dz);
+        this.beginMove();
+        let cost = Math.SQRT2;
         const fC = this.flagsAt(x + dx, y, z + dz);
         // Ladder-top edges are not diagonal hop targets; enter or catch the cell instead.
         if (this.parkourExtended && (fC & (PHYSICAL | CLIMBABLE)) === (PHYSICAL | CLIMBABLE))

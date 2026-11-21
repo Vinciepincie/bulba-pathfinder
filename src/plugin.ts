@@ -122,6 +122,10 @@ const HOLD_STILL = 1e-3
 
 /** Keep the resting start inside the position tolerance every accepted hop survives. */
 const PROG_LINEUP_TOL = 0.02
+/** Grounded this far below a program's start, the body is past the 1.2522-block jump apex: the take-off is lost. */
+const PROG_FELL_BELOW = 1.3
+/** How close a support top must be to the feet for the stop snap to count it as carrying the body. */
+const SNAP_LEVEL_EPS = 1e-3
 /** Enables braking when line-up controls or coasting would leave the support. */
 const PROG_LINEUP_BRAKE = process.env.PF_PROG_LINEUP_BRAKE !== '0'
 const PROG_BRAKE_TICKS = 3
@@ -2023,18 +2027,54 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const pos = bot.entity.position
       const blockX = Math.floor(pos.x) + 0.5
       const blockZ = Math.floor(pos.z) + 0.5
-      // An overhanging hitbox can be supported while its centre is above air.
-      // Snap only to a supported cell, or centring can push the body off its landing.
+      // Only an axis more than 0.2 off centre moves; judge the exact position the snap would write.
+      const nx = Math.abs(pos.x - blockX) > 0.2 ? blockX : pos.x
+      const nz = Math.abs(pos.z - blockZ) > 0.2 ? blockZ : pos.z
+      if (nx === pos.x && nz === pos.z) return
+      const dims = bot.physics as unknown as { playerHalfWidth?: number, playerHeight?: number }
+      const hw = dims.playerHalfWidth ?? 0.3
+      const height = dims.playerHeight ?? 1.8
+      // An overhanging hitbox can be supported while its centre is above air: snap only onto support under the
+      // moved hitbox (a ladder's top is level with the feet but hugs one side), never into a box (a post beside it).
       const grounded = (bot.entity as { onGround?: boolean }).onGround === true
-      if (grounded) {
-        const under = bot.blockAt(new Vec3(blockX, pos.y - 0.01, blockZ)) as { shapes?: number[][], position?: Vec3 } | null
-        const by = Math.floor(pos.y - 0.01)
-        const carried = under !== null && (under.shapes ?? []).some(s => Math.abs(by + s[4] - pos.y) < 0.01)
-        if (!carried) return
-      }
+      if (grounded && !snapCarried(nx, pos.y, nz, hw)) return
+      if (snapCollides(nx, pos.y, nz, hw, height)) return
+      pos.x = nx
+      pos.z = nz
+    }
 
-      if (Math.abs(pos.x - blockX) > 0.2) { pos.x = blockX }
-      if (Math.abs(pos.z - blockZ) > 0.2) { pos.z = blockZ }
+    /** Some collision box's top is level with feet `y` and overlaps the hitbox footprint at (x, z).
+     * Boxes up to 1.5 tall (fence and wall tops) rise from the row below the feet. */
+    function snapCarried (x: number, y: number, z: number, hw: number): boolean {
+      const top = Math.floor(y - SNAP_LEVEL_EPS)
+      for (let by = top - 1; by <= top; by++) {
+        for (let cx = Math.floor(x - hw); cx <= Math.floor(x + hw - 1e-9); cx++) {
+          for (let cz = Math.floor(z - hw); cz <= Math.floor(z + hw - 1e-9); cz++) {
+            const b = bot.blockAt(new Vec3(cx, by, cz)) as { shapes?: number[][] } | null
+            for (const s of b?.shapes ?? []) {
+              if (Math.abs(by + s[4] - y) < SNAP_LEVEL_EPS && cx + s[0] < x + hw && cx + s[3] > x - hw && cz + s[2] < z + hw && cz + s[5] > z - hw) return true
+            }
+          }
+        }
+      }
+      return false
+    }
+
+    /** The hitbox at (x, y, z) overlaps a collision box, including one rising from the row below the feet. */
+    function snapCollides (x: number, y: number, z: number, hw: number, height: number): boolean {
+      const e = 1e-7
+      for (let cy = Math.floor(y + e) - 1; cy <= Math.floor(y + height - e); cy++) {
+        for (let cx = Math.floor(x - hw + e); cx <= Math.floor(x + hw - e); cx++) {
+          for (let cz = Math.floor(z - hw + e); cz <= Math.floor(z + hw - e); cz++) {
+            const b = bot.blockAt(new Vec3(cx, cy, cz)) as { shapes?: number[][] } | null
+            for (const s of b?.shapes ?? []) {
+              if (cx + s[0] < x + hw - e && cx + s[3] > x - hw + e && cy + s[1] < y + height - e && cy + s[4] > y + e &&
+                  cz + s[2] < z + hw - e && cz + s[5] > z - hw + e) return true
+            }
+          }
+        }
+      }
+      return false
     }
 
 
@@ -3868,6 +3908,16 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             bot.setControlState('sprint', false)
             bot.setControlState('sneak', true)
             execBranch = 'prog-press'
+          }
+          // A body that fell more than a jump below the start cannot reach this take-off: replan, never fire.
+          // A body in a climbable column (or a hanging take-off) can still climb up to it.
+          const feetC = bot.blockAt(p) as BlockLike | null
+          if (grounded && p.y < prog.sy - PROG_FELL_BELOW && prog.climb !== true && !(feetC !== null && climbableIds.has(feetC.type))) {
+            if (replanLost(p, 'prog-fell')) return
+            release()
+            execBranch = 'prog-fell'
+            futile(swimming)
+            return
           }
           // Apply controls before updating futility, since a reset clears them.
           const letGo = (): void => { release(); futile(swimming) }

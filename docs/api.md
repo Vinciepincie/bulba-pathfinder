@@ -323,7 +323,7 @@ Set the movement flags of a preset, and return the `Movements`. Other settings a
 | `digCost`, `liquidCost`, `entityCost` | `1` | Extra cost of digging, swimming and walking through entities. |
 | `allowEntityDetection` | `true` | Make cells other entities stand in cost `entityCost` more per entity. |
 | `allowCornerCut` | `true` | Steer straight across corners instead of along each node. |
-| `allowStopSnap` | `true` | On stopping, cancel drift and centre the bot in its block. |
+| `allowStopSnap` | `true` | On stopping, cancel drift and centre the bot in its block, only where the centred hitbox is still carried and touches no block (a ladder's plate or a fence post beside it leaves the bot where it is). |
 
 The flags behind the `parkour` preset, all off by default: `allowParkourExtended`, `allowParkourMomentum`,
 `allowParkourPhysics`, `allowSprintHop`, `allowLowCeilingHop`, `allowRunUp`, `allowLandingRetire`, `allowHopIntoJump`,

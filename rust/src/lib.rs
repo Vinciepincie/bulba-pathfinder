@@ -1738,7 +1738,62 @@ impl SolverState {
         self.push_out(x, y + 1, z, cost, 0);
     }
 
+    /// Step diagonally from footing into a ladder cell at the same level, around a pillar
+    /// corner (mirrors moveGen.ts diagClimbEntry).
+    fn diag_climb_entry(&mut self, x: i32, y: i32, z: i32, dx: i32, dz: i32) {
+        let f0 = self.flags_at(x, y, z);
+        if (f0 & (CLIMBABLE | LIQUID)) != 0 {
+            return;
+        }
+        // A ladder's 3/16 top strip is no footing for a diagonal step (ladder-top rule).
+        if (self.flags_at(x, y - 1, z) & CLIMBABLE) != 0 {
+            return;
+        }
+        // The feet must be at the climbable cell's floor: footing exactly full height.
+        let feet = self.height_at(x, y - 1, z);
+        if feet < y as f64 - 1e-6 || feet > y as f64 + 1e-6 {
+            return;
+        }
+        self.begin_move();
+        let tx = x + dx;
+        let tz = z + dz;
+        let f_t = self.flags_at(tx, y, tz);
+        if (f_t & CLIMBABLE) == 0 || !self.is_safe(f_t) || !self.climb_usable(tx, y, tz) {
+            return;
+        }
+        // Only a shaped climbable (a ladder): vines of every kind have no collision box.
+        if (f_t & PHYSICAL) == 0 {
+            return;
+        }
+        let head = self.flags_at(tx, y + 1, tz);
+        if !self.is_safe(head) {
+            return;
+        }
+        // The swept hitbox clips both corner columns, so neither may hold a hazard (move_diagonal).
+        for hy in y..=y + 1 {
+            if self.hazard_at(x, hy, z + dz) || self.hazard_at(tx, hy, z) {
+                return;
+            }
+        }
+        // From the open corner the last leg enters along one axis; it must not cross the plate's end.
+        let pc = self.carry_at(tx, y, tz);
+        let via_a = self.corner_open(tx, z, y, 0) && carry_side(pc, 0, dz) != 1;
+        let via_b = self.corner_open(x, tz, y, 0) && carry_side(pc, dx, 0) != 1;
+        if !via_a && !via_b {
+            return;
+        }
+        let mut cost = SQRT_2;
+        cost += self.entities_at(tx, y, tz) * self.cfg.entity_cost;
+        if cost > 100.0 {
+            return;
+        }
+        self.push_out(tx, y, tz, cost, 0);
+    }
+
     fn move_diagonal(&mut self, x: i32, y: i32, z: i32, dx: i32, dz: i32) {
+        if self.ext_on() {
+            self.diag_climb_entry(x, y, z, dx, dz);
+        }
         self.begin_move();
         let mut cost = SQRT_2;
 

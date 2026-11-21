@@ -6,6 +6,7 @@ import type { PlayerSim, SimBody, SimControl } from './playerSim.js'
 import { sideStandoff, wallSlide, againstWall, SPRINT_WALL_MARGIN, STEP_UP_MIN, WALK_STEP_REACH, PROBE_INSET } from './wallSteer.js'
 import type { Heading } from './wallSteer.js'
 import { landingHurts, SAFE_FALL } from './fallDamage.js'
+import { climbWall, climbHeading as climbHoldHeading } from './climbHold.js'
 
 export interface GaitNode {
   x: number
@@ -171,13 +172,10 @@ export const EASE_NEVER = 99
  * Climb steering keeps the body centred on the column and ends just below
  * goal height. Nudged catches must reach the same column within CATCH_NUDGE_DY.
  */
-const CATCH_DRIFT = 0.91 / 0.09
-const CATCH_HOLD = 0.15
 const CATCH_LEVEL = 0.01
 const CATCH_NUDGE_DY = 1
 /** Ladder rise in blocks per tick: (ladderClimbSpeed - gravity) * airdrag. */
 const LADDER_RISE = (SIM.ladderClimbSpeed - SIM.gravity) * SIM.airdrag
-const WALL_SIDES: ReadonlyArray<readonly [number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1]]
 /** Enable climbable catches as landings. */
 export const GAIT_CATCH = typeof process === 'undefined' || process.env.PF_GAIT_CATCH !== '0'
 /** Enable holding climbable catches before wall contact. */
@@ -295,6 +293,7 @@ class Search {
   private catchZ = 0
   private catchLow = 0
   /** The wall a climbable is on (wallAt). */
+  private readonly wall: [number, number] = [0, 0]
   private wallX = 0
   private wallZ = 0
   private readonly labelsAt: number[] = []
@@ -599,47 +598,18 @@ class Search {
       (this.k.kindAt(b.x, b.y, b.z) & SIM_CLIMBABLE) !== 0
   }
 
-  /** Set wallX/wallZ from the climbable's thin box or a neighbouring full block for vines. */
+  /** Set wallX/wallZ from the climbable's thin box or a neighbouring full block for vines (climbHold.ts). */
   private wallAt (b: SimBody): boolean {
-    const k = this.k
-    const w = k.world
-    const fx = Math.floor(b.x)
-    const fy = Math.floor(b.y + 0.001)
-    const fz = Math.floor(b.z)
-    const s = k.stateAt(fx, fy, fz)
-    if (s >= 0 && w.shapeStart[s] >= 0) {
-      for (let j = 0; j < w.shapeCount[s]; j++) {
-        const o = (w.shapeStart[s] + j) * 6
-        if (w.boxes[o + 3] - w.boxes[o] < 0.5) { this.wallX = w.boxes[o] > 0.5 ? 1 : -1; this.wallZ = 0; return true }
-        if (w.boxes[o + 5] - w.boxes[o + 2] < 0.5) { this.wallX = 0; this.wallZ = w.boxes[o + 2] > 0.5 ? 1 : -1; return true }
-      }
-    }
-    for (const [ox, oz] of WALL_SIDES) {
-      const t = k.stateAt(fx + ox, fy, fz + oz)
-      if (t < 0 || (k.kindAt(fx + ox, fy, fz + oz) & SIM_CLIMBABLE) !== 0 || w.shapeStart[t] < 0 || w.shapeCount[t] !== 1) continue
-      const o = w.shapeStart[t] * 6
-      if (w.boxes[o] === 0 && w.boxes[o + 1] === 0 && w.boxes[o + 2] === 0 && w.boxes[o + 3] === 1 && w.boxes[o + 4] === 1 && w.boxes[o + 5] === 1) {
-        this.wallX = ox
-        this.wallZ = oz
-        return true
-      }
-    }
-    return false
+    if (!climbWall(this.k, b, this.wall)) return false
+    this.wallX = this.wall[0]
+    this.wallZ = this.wall[1]
+    return true
   }
 
   /** Climb heading presses into the wall and counters drift away from the column's centre. */
   private climbHeading (b: SimBody, goal: GaitNode): void {
-    const c = this.c
-    if (!this.wallAt(b)) { kAim(c, b, goal.x, goal.z); return }
-    const ax = this.wallZ !== 0 ? 1 : 0
-    const az = this.wallX !== 0 ? 1 : 0
-    const along = (Math.floor(b.x) + 0.5 - b.x) * ax + (Math.floor(b.z) + 0.5 - b.z) * az - (b.vx * ax + b.vz * az) * CATCH_DRIFT
-    let hx = this.wallX
-    let hz = this.wallZ
-    if (Math.abs(along) > CATCH_HOLD) { hx += ax * Math.sign(along); hz += az * Math.sign(along) }
-    const l = Math.hypot(hx, hz)
-    c.hx = hx / l
-    c.hz = hz / l
+    if (!this.wallAt(b)) { kAim(this.c, b, goal.x, goal.z); return }
+    climbHoldHeading(this.c, b, this.wallX, this.wallZ)
   }
 
   /** Consume caught body `b` to check that it reaches goal height without leaving the climbable. */

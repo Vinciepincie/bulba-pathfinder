@@ -101,7 +101,7 @@ export function goalSide (ctx: HopPipelineContext, deadline: number): GoalSide |
   return Object.assign(has, { cells: queue })
 }
 
-/** Rounds (hops) one pipeline may stitch. */
+/** Hops one branch may stitch without a new best heuristic (PROGRESS_MIN); a climbing tower keeps going, bounded by the deadline. */
 const MAX_ROUNDS = 8
 /** New best progress refreshes the remaining time to PROGRESS_STEP_MS, capped at PROGRESS_MAX_MS beyond the initial deadline.
  * Only a new best heuristic improvement of at least PROGRESS_MIN earns more time. */
@@ -310,7 +310,14 @@ interface StitchState {
   dropsOnly?: boolean
   /** A state whose follow-up reached the goal: the whole path's time (stitchTime), what the successes of one round are ranked by. */
   time?: number
+  /** Landed by a hop whose own follow-up made no progress (a sliver beside a post); judged by its next hop, which may not defer again. */
+  deferred?: boolean
+  /** Hops on this branch since one set a new best heuristic (MAX_ROUNDS); absent on start states. */
+  stall?: number
 }
+
+/** Tier offset for deferred states: after ordinary states and the start-rest fallback (tier 1). */
+const DEFER_TIER = 2
 
 /** Ticks a unit of planner cost stands for (a block at a sprint): stitchTime. */
 const TICKS_PER_COST = 3.6
@@ -494,6 +501,8 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
     }
   }
   const tried = new Set<string>()
+  /** Landing places already kept as deferred states. */
+  const deferSeen = new Set<string>()
   let expansions = 0
   /** Best heuristic reached by a streamed prefix and the hops already streamed. */
   let bestStreamed = Infinity
@@ -521,7 +530,7 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
     }
     if (performance.now() >= ctx.deadline || ctx.cancelled?.() === true) return null
     // Region states use only simple families from their exact rest.
-    if (st.depth >= (st.rest !== null ? MAX_REGION_ROUNDS : MAX_ROUNDS) || st.level > (st.rest !== null ? 0 : 4)) continue
+    if ((st.rest !== null ? st.depth >= MAX_REGION_ROUNDS : (st.stall ?? st.depth) >= MAX_ROUNDS) || st.level > (st.rest !== null ? 0 : 4)) continue
     if (st.level === 1 && !st.tailSkipped) {
       frontier.push({ ...st, level: 2 })
       continue
@@ -645,27 +654,48 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
         if (ticks < 0) continue
         prog = { ...held, ticks }
       }
-      const region = st.rest !== null || under
+      // A deferred landing holds its exact rest only for its next take-off; that hop's landing is ordinary again.
+      const region = (st.rest !== null && st.deferred !== true) || under
       // Reserve an extra share for later states so one flooding follow-up cannot starve the remaining candidates.
       let f = under ? noFollowUp(cur) : ctx.solve(target, Math.max(FOLLOW_UP_MIN_MS, left / (edges.length - ei + 1)))
       if (!under) reachedFor = target
       visited += f.visitedNodes
       generated += f.generatedNodes
+      // A landing the planner cannot represent (beside a post) opens ground only through its next hop: defer it
+      // instead of dropping it when its follow-up makes no progress. It keeps its exact rest (a region state), so the
+      // next take-off is walk-connected to where the body lands, and its child cannot defer again.
+      const deferable = !region && st.deferred !== true && rest !== null && f.status !== 'success' && ctx.nodeLike !== undefined &&
+        !ctx.nodeLike(target.x, target.y, target.z)
+      // One deferral per walk-connected region: keying the exact rest floods the frontier with near-duplicates.
+      const dk = deferable ? placeKey(target, rest) : ''
+      const mayDefer = deferable && !deferSeen.has(dk)
       // Verify only keepable follow-ups; banning a move cannot improve their heuristic progress.
+      // A deferral's follow-up is never stitched: its next hop takes off from the exact rest.
       if (!under && (f.status === 'success' || h(last(f, target)) < bestH || region)) f = verifiedPath(target, rest, f, () => ctx.solve(target, Math.max(FOLLOW_UP_MIN_MS, (ctx.deadline - performance.now()) / (edges.length - ei + 1))))
       const score = f.status === 'success' ? -Infinity : h(last(f, target))
       const pk = region && rest !== null ? placeKey(target, rest) : ''
       if (DEBUG) console.warn(`[hops]   cand ${e.fromX},${e.fromY},${e.fromZ} -> ${target.x},${target.y},${target.z} ${prog.family} ${prog.ticks}t${rest !== null ? ` rest ${rest.x.toFixed(2)},${rest.y.toFixed(2)},${rest.z.toFixed(2)}${under ? ' UNDER' : ''}` : ''}: follow-up ${f.status} visited ${f.visitedNodes} best h ${score.toFixed(1)}`)
       // Region chains may trade limited heuristic retreat for a previously unseen place within a node.
-      if (!(score < bestH) && !(region && st.rest !== null && score <= bestH + REGION_SLACK && pk !== '' && !regionSeen.has(pk))) continue
+      const keep = score < bestH || (region && st.rest !== null && score <= bestH + REGION_SLACK && pk !== '' && !regionSeen.has(pk))
+      const defer = !keep && mayDefer && f.status !== 'success'
+      if (!keep && !defer) continue
+      if (defer && prog.land === undefined) {
+        // The next hop was found from this exact rest: hold the live landing to it (as for under landings).
+        const held = { ...prog, land: { x: rest.x, y: rest.y, z: rest.z } }
+        const ticks = ctx.oracle.verify(held)
+        if (ticks < 0) continue
+        prog = { ...held, ticks }
+      }
       if (pk !== '') regionSeen.add(pk)
       // Follow-ups ending at the same cell open the same ground; retain faster successful paths too.
       const end = last(f, target)
       // An empty planner continuation can still open a new region.
       const lk = pk !== '' && f.path.length === 0 ? pk : `${end.x},${end.y},${end.z}`
       const succeeded = f.status === 'success'
-      if (seenLand.has(lk) && !succeeded) continue
-      seenLand.add(lk)
+      if (!defer) {
+        if (seenLand.has(lk) && !succeeded) continue
+        seenLand.add(lk)
+      }
       const from = { x: e.fromX, y: e.fromY, z: e.fromZ }
       let prefix: RawPathNode[]
       if (sameCell(from, curStart)) {
@@ -707,10 +737,15 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
         if (time >= bestDone) continue
         bestDone = time
       }
-      const pushed: StitchState = { stitched, cur: f, curStart: target, score, depth: st.depth + 1, level: 0, tailSkipped: false, rest: region && rest !== null ? { x: rest.x, y: rest.y, z: rest.z } : null, under, tier: st.tier, time }
+      // Mark a deferral only once its approach exists, so a failed approach cannot block a later one.
+      if (defer) deferSeen.add(dk)
+      const stall = score < bestSeen - PROGRESS_MIN ? 0 : (st.stall ?? st.depth) + 1
+      const pushed: StitchState = { stitched, cur: f, curStart: target, score, depth: st.depth + 1, level: 0, tailSkipped: false, rest: (region || defer) && rest !== null ? { x: rest.x, y: rest.y, z: rest.z } : null, under, tier: st.tier + (defer ? DEFER_TIER : 0), time, deferred: defer, stall }
       frontier.push(pushed)
-      // The host cannot continue an ordinary planner path from a region-only rest.
-      if (!succeeded && !region && (roundBest === null || score < roundBest.score)) roundBest = pushed
+      if (DEBUG && defer) console.warn(`[hops]   deferred ${target.x},${target.y},${target.z} (tier ${pushed.tier})`)
+      // The host cannot continue an ordinary planner path from a region-only rest; a deferral is not progress,
+      // and a child already at the stall cap would be streamed and then never expanded.
+      if (!succeeded && !region && !defer && stall < MAX_ROUNDS && (roundBest === null || score < roundBest.score)) roundBest = pushed
       if (score < bestSeen - PROGRESS_MIN) {
         bestSeen = score
         ctx.deadline = Math.max(ctx.deadline, Math.min(hardDeadline, performance.now() + PROGRESS_STEP_MS))

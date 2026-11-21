@@ -3,6 +3,8 @@
 
 import { PlayerSim, newBody, copyBody, SIM, SIM_CLIMBABLE, SIM_SLIME, SIM_LIQUID, SIM_HAZARD, isVanillaJump } from './playerSim.js'
 import { fallDamagePoints, FALL_VETO, SAFE_FALL } from './fallDamage.js'
+import { climbWall, climbHeading } from './climbHold.js'
+import { CLIMB_HOLD_ENABLED } from './gaitSearch.js'
 import type { SimBody, SimControl, SimWorld } from './playerSim.js'
 
 /** How one phase of a program is steered: at a point, re-aimed every tick, or along a fixed unit direction. */
@@ -469,6 +471,7 @@ export class HopOracle {
   private readonly probe = newBody(0, 0, 0)
   private readonly aimPicked = new Int32Array(8)
   private readonly ctl: SimControl = { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false, hx: 0, hz: -1 }
+  private readonly climbWallDir: [number, number] = [0, 0]
   /** Moving line-up checks replay controls on a bounded budget instead of running a live search. */
   private anchorDeadline: number | null = null
   private prefixBudget: { end: number, deadline: number } | null = null
@@ -1542,9 +1545,22 @@ export class HopOracle {
     this.stayAt = -1
     const off = this.offLevel(b, p)
     const c = this.ctl
-    c.forward = false; c.sprint = false; c.jump = false; c.sneak = true
+    // A catch on a column that continues upward is held as the executor climbs it: into the wall, against drift.
+    const climbs = p.catchTarget && CLIMB_HOLD_ENABLED && (this.kindAt(p.tx, p.ty + 1, p.tz) & SIM_CLIMBABLE) !== 0
+    // The hold steers the shared control; later rollouts must not inherit its wall heading.
+    const hx0 = c.hx
+    const hz0 = c.hz
+    c.forward = climbs; c.sprint = false; c.jump = climbs; c.sneak = !climbs
     for (let k = 0; k < STAY_TICKS; k++) {
-      if (this.anchorDeadline !== null && this.expired(this.anchorDeadline)) { c.sneak = false; return false }
+      if (this.anchorDeadline !== null && this.expired(this.anchorDeadline)) {
+        c.sneak = false; c.forward = false; c.jump = false; c.hx = hx0; c.hz = hz0
+        return false
+      }
+      if (climbs) {
+        c.sneak = b.vy < 0
+        if (climbWall(this.sim, b, this.climbWallDir)) climbHeading(c, b, this.climbWallDir[0], this.climbWallDir[1])
+        else { const dx = p.tx + 0.5 - b.x; const dz = p.tz + 0.5 - b.z; const l = Math.hypot(dx, dz); if (l > 1e-9) { c.hx = dx / l; c.hz = dz / l } }
+      }
       this.kernelStep(b, c, this.anchorDeadline !== null)
       if (this.stayAt < 0 && p.land !== undefined && b.onGround && Math.abs(b.y - p.land.y) < 0.5) {
         this.stayAt = k
@@ -1553,6 +1569,10 @@ export class HopOracle {
       }
     }
     c.sneak = false
+    if (climbs) { c.forward = false; c.jump = false; c.hx = hx0; c.hz = hz0 }
+    // A held climb rises with the column, so it must stay on it (or climb out of its top) rather than below ty + 1.
+    // Liquid contact freezes the kernel body, so a climb into water can falsely appear held.
+    if (climbs) return !b.inLiquid && Math.floor(b.x) === p.tx && Math.floor(b.z) === p.tz && b.y >= p.ty - 1.001 && (this.sim.onClimbable(b) || b.y >= p.ty)
     if (p.catchTarget) return Math.floor(b.x) === p.tx && Math.floor(b.z) === p.tz && b.y >= p.ty - 1.001 && b.y < p.ty + 1
     // Liquid contact freezes the kernel body, so a slide into liquid can falsely appear stable.
     if (b.inLiquid) return false
@@ -2845,7 +2865,7 @@ export class HopOracle {
       for (let dz = -HOP_REACH; dz <= HOP_REACH; dz++) {
         if (dx * dx + dz * dz > HOP_REACH_SQ) continue
         for (let dy = HOP_DROP; dy <= HOP_RISE; dy++) {
-          const h = heuristic(src.x + dx, src.y + dy, src.z + dz)
+          const h = this.catchHeuristic(heuristic, src.x + dx, src.y + dy, src.z + dz)
           if (h > hR + MAX_REGRESS) continue
           cands.push([src.x + dx, src.y + dy, src.z + dz, h])
         }
@@ -2887,7 +2907,7 @@ export class HopOracle {
       for (let dz = -HOP_REACH; dz <= HOP_REACH; dz++) {
         if (dx * dx + dz * dz > HOP_REACH_SQ || (dx === 0 && dz === 0)) continue
         for (let dy = HOP_DROP; dy <= HOP_RISE; dy++) {
-          const h = heuristic(x + dx, y + dy, z + dz)
+          const h = this.catchHeuristic(heuristic, x + dx, y + dy, z + dz)
           const side = goalSide !== null && goalSide(x + dx, y + dy, z + dz)
           if ((h > hR + MAX_REGRESS && !side) || reached(x + dx, y + dy, z + dz)) continue
           cands.push([x + dx, y + dy, z + dz, side ? h - GOAL_SIDE_FIRST : h])
@@ -2936,7 +2956,7 @@ export class HopOracle {
           const x = r.x + dx
           const y = r.y + dy
           const z = r.z + dz
-          const h = heuristic(x, y, z)
+          const h = this.catchHeuristic(heuristic, x, y, z)
           if (h > hR + MAX_REGRESS) continue
           if (skip !== null && skip(x, y, z)) continue
           cands.push([x, y, z, h])
@@ -2957,6 +2977,14 @@ export class HopOracle {
     return out
   }
 
+  /** A climbable catch is worth where its column leads: the cell above its top, not the catch cell. */
+  private catchHeuristic (heuristic: (x: number, y: number, z: number) => number, x: number, y: number, z: number): number {
+    if ((this.kindAt(x, y, z) & SIM_CLIMBABLE) === 0) return heuristic(x, y, z)
+    let top = y
+    while (top < y + CATCH_COLUMN_MAX && (this.kindAt(x, top + 1, z) & SIM_CLIMBABLE) !== 0) top++
+    return Math.min(heuristic(x, y, z), heuristic(x, top + 1, z))
+  }
+
   /** Discover up to `maxEdges` hops from `sources` within `budgetMs`, excluding `skip` and excessive retreat.
    * Sources are ordered nearest the goal last. `families` selects simple or escalated searches. */
   discover (
@@ -2972,6 +3000,8 @@ export class HopOracle {
     this.ticksFlown = 0
     const out: HopEdge[] = []
     const seenTargets = new Set<number>()
+    /** Approach sectors (3x3 sign grid, source relative to target) already tried per catch target. */
+    const catchSectors = new Map<number, number>()
     for (let si = sources.length - 1; si >= 0 && !this.expired(deadline); si--) {
       const r = sources[si]
       if (this.stands(r.x, r.y, r.z).length === 0) continue
@@ -2984,7 +3014,7 @@ export class HopOracle {
             const x = r.x + dx
             const y = r.y + dy
             const z = r.z + dz
-            const h = heuristic(x, y, z)
+            const h = this.catchHeuristic(heuristic, x, y, z)
             // Goal-side landings complete the route, so they bypass the retreat limit and are tried first.
             const side = goalSide !== null && goalSide(x, y, z)
             if (h > hR + MAX_REGRESS && !side) continue
@@ -3074,7 +3104,17 @@ export class HopOracle {
           if (rises && Math.min(...lands.map(p => p.y)) - srcTop > GOAL_SIDE_RISE) continue
           if (++sideTried > GOAL_SIDE_PER_SOURCE) continue
         }
-        if (!escalation) seenTargets.add(key)
+        // A ladder catch depends on the approach side, so a failure from one take-off says nothing about another.
+        const catchT = lands[0].catch
+        if (!escalation && !catchT) seenTargets.add(key)
+        // Retry a catch only from a new side: one try per approach sector bounds the work per target.
+        // Goal-side catches keep their per-source retries (they already have their own quota).
+        if (catchT && !escalation && !sideT) {
+          const bit = 1 << ((Math.sign(r.x - x) + 1) + 3 * (Math.sign(r.z - z) + 1))
+          const done = catchSectors.get(key) ?? 0
+          if ((done & bit) !== 0) continue
+          catchSectors.set(key, done | bit)
+        }
         if ((families === 'pivot' && ++tried > PIVOT_CANDIDATES) || (escalation && families !== 'pivot' && ++tried > YAW_CANDIDATES) || (families === 'beam' && ++tried > BEAM_CANDIDATES)) break
         // Follow the partial-path corridor to carry momentum through a chain.
         this.sideBridge = sideT
@@ -3084,7 +3124,7 @@ export class HopOracle {
         } finally {
           this.sideBridge = false
         }
-        if (p !== null && escalation) seenTargets.add(key)
+        if (p !== null && (escalation || catchT)) seenTargets.add(key)
         if (p !== null) out.push({ fromX: r.x, fromY: r.y, fromZ: r.z, program: p })
         if (out.length >= maxEdges) return out
       }
@@ -3112,6 +3152,8 @@ const HOP_DROP = -6
 const HOP_RISE = 2
 /** Allowed heuristic retreat from the goal; a useful hop can lead away before its follow-up finds progress. */
 const MAX_REGRESS = 3
+/** How far up a caught ladder column is followed when ranking the catch. */
+const CATCH_COLUMN_MAX = 32
 /** Sort bonus that puts goal-side landings (hopPipeline.ts goalSide) ahead of every other candidate. */
 const GOAL_SIDE_FIRST = 1e6
 /** Goal-side rise limit above the take-off stand, just beyond the 1.2522-block jump apex.

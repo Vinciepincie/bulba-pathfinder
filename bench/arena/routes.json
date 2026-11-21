@@ -968,6 +968,22 @@
         645
       ],
       "notes": "Optimizing Parkour 2 (Heppe) stage 5, \"slippery one\": from the stage's spawn to its finish platform; the map's required time is 124 ticks over the course columns (TAS time 118)"
+    },
+    {
+      "id": "manacube-bvo",
+      "name": "manacube-bvo",
+      "scenario": "parkour-advanced",
+      "start": [
+        -531,
+        214,
+        622
+      ],
+      "end": [
+        -521,
+        300,
+        622
+      ],
+      "notes": "ManaCube BlueVsOrange (Normal Mode), live bot copy 2026-11-20; course map data is NOT committed (courses/manifest-manacube.json, gitignored)"
     }
   ]
 }

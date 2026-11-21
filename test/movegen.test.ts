@@ -20,7 +20,10 @@ import {
   OAK_FENCE_DRY,
   LADDER_DRY,
   MANGROVE_STAIRS,
-  CREEPER_HEAD
+  CREEPER_HEAD,
+  LAVA,
+  VINE,
+  STONE_SLAB_BOTTOM
 } from './helpers/voxelWorld.js'
 import { MoveGen, META_PARKOUR, META_BOUNCE, META_CHAIN, META_RUN, META_AIM, MOM_NONE, momentumOf, momentumDx, momentumDz } from '../src/moveGen.js'
 import { Snapshot } from '../src/snapshot.js'
@@ -695,6 +698,58 @@ describe('MoveGen', () => {
       world.set(-1, 0, 0, AIR)
       world.set(-1, -1, 0, STONE) // a full block lower: getting up it is a jump, not a run
       expect(at(movesOf(makeGen(world, MOM), 0, 1, 0), 4, 2, 2)).to.have.length(0)
+    })
+  })
+
+  describe('diagonal ladder entry around a pillar corner', () => {
+    const FLAG = { allowParkourExtended: true }
+    // Stand on (0,0,0); a pillar at x=-1 carries a north-facing ladder on its -z side.
+    function cornerWorld (ladderYs: number[]): VoxelWorld {
+      const world = new VoxelWorld({ x0: -3, y0: -2, z0: -3, x1: 3, y1: 6, z1: 3 })
+      world.set(0, 0, 0, STONE)
+      world.fill(-1, 1, 0, -1, 3, 0, STONE)
+      for (const y of ladderYs) world.set(-1, y, -1, LADDER_DRY)
+      return world
+    }
+
+    it('steps diagonally into a ladder cell at the same level, cost SQRT2', () => {
+      const moves = movesOf(makeGen(cornerWorld([1, 2]), FLAG), 0, 1, 0)
+      const enter = at(moves, -1, 1, -1)
+      expect(enter).to.have.length(1)
+      expect(enter[0].cost).to.be.closeTo(Math.SQRT2, 1e-9)
+    })
+
+    it('no diagonal hop up into a ladder: its along-wall speed slides off the column (the hop layer verifies those)', () => {
+      const moves = movesOf(makeGen(cornerWorld([2]), FLAG), 0, 1, 0)
+      expect(at(moves, -1, 2, -1)).to.have.length(0)
+    })
+
+    it('needs one open corner column, and the extended flag', () => {
+      const blocked = cornerWorld([1, 2])
+      blocked.fill(0, 1, -1, 0, 2, -1, STONE)
+      expect(at(movesOf(makeGen(blocked, FLAG), 0, 1, 0), -1, 1, -1)).to.have.length(0)
+      expect(at(movesOf(makeGen(cornerWorld([1, 2])), 0, 1, 0), -1, 1, -1)).to.have.length(0)
+    })
+
+    it('a bottom-slab take-off reaches neither rung: feet at 0.5 cannot enter y=1, nor rise 1.5 to y=2', () => {
+      const world = cornerWorld([1, 2])
+      world.set(0, 0, 0, STONE_SLAB_BOTTOM)
+      const moves = movesOf(makeGen(world, FLAG), 0, 1, 0)
+      expect(at(moves, -1, 1, -1)).to.have.length(0)
+      expect(at(moves, -1, 2, -1)).to.have.length(0)
+    })
+
+    it('never enters a vine diagonally (no collision box to anchor the catch cell)', () => {
+      const world = cornerWorld([])
+      world.set(-1, 1, -1, VINE)
+      world.set(-1, 2, -1, VINE)
+      expect(at(movesOf(makeGen(world, FLAG), 0, 1, 0), -1, 1, -1)).to.have.length(0)
+    })
+
+    it('rejects the entry when the open corner column holds lava', () => {
+      const world = cornerWorld([1, 2])
+      world.set(0, 1, -1, LAVA)
+      expect(at(movesOf(makeGen(world, FLAG), 0, 1, 0), -1, 1, -1)).to.have.length(0)
     })
   })
 
