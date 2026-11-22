@@ -2977,11 +2977,21 @@ export class HopOracle {
     return out
   }
 
+  /** The top climbable cell of the column through a climbable cell, or null when the climb cannot leave it upward. */
+  private openColumnTop (x: number, y: number, z: number): number | null {
+    let top = y
+    while (top < y + CATCH_COLUMN_MAX && (this.kindAt(x, top + 1, z) & SIM_CLIMBABLE) !== 0) top++
+    // A column under a ceiling (vines hanging from a block) leads nowhere: credit only one the climb can leave upward.
+    // (A scan stopped by CATCH_COLUMN_MAX inside a continuing column is not a ceiling.)
+    if (top < y + CATCH_COLUMN_MAX && (this.cellTop(x, top + 1, z) > 0 || (this.flagsAt(x, top + 1, z) & F_SAFE) === 0)) return null
+    return top
+  }
+
   /** A climbable catch is worth where its column leads: the cell above its top, not the catch cell. */
   private catchHeuristic (heuristic: (x: number, y: number, z: number) => number, x: number, y: number, z: number): number {
     if ((this.kindAt(x, y, z) & SIM_CLIMBABLE) === 0) return heuristic(x, y, z)
-    let top = y
-    while (top < y + CATCH_COLUMN_MAX && (this.kindAt(x, top + 1, z) & SIM_CLIMBABLE) !== 0) top++
+    const top = this.openColumnTop(x, y, z)
+    if (top === null) return heuristic(x, y, z)
     return Math.min(heuristic(x, y, z), heuristic(x, top + 1, z))
   }
 
@@ -3124,6 +3134,29 @@ export class HopOracle {
         } finally {
           this.sideBridge = false
         }
+        // Every rung of an upward column ties on the heuristic and the lowest is tried first, but each rung climbed
+        // costs CLIMB_TICKS. One edge per column and approach side: the highest rung whose flight plus climb is quicker.
+        if (CATCH_HIGH && p !== null && catchT && !escalation && !sideT && !deepCand.has(key)) {
+          const top = this.openColumnTop(x, y, z)
+          if (top !== null && heuristic(x, top + 1, z) < heuristic(x, y, z)) {
+            const bit = 1 << ((Math.sign(r.x - x) + 1) + 3 * (Math.sign(r.z - z) + 1))
+            const rungKey = (yy: number): number => ((x & 0x3ff) << 20) | ((yy & 0x3ff) << 10) | (z & 0x3ff)
+            const base = p.ticks + CLIMB_TICKS * (top + 1 - y)
+            for (let y2 = Math.min(top, Math.floor(srcTop + JUMP_APEX)); y2 > y && !this.expired(deadline); y2--) {
+              const k2 = rungKey(y2)
+              if (((catchSectors.get(k2) ?? 0) & bit) !== 0 || seenTargets.has(k2)) continue
+              if (skip !== null && skip(x, y2, z)) continue
+              catchSectors.set(k2, (catchSectors.get(k2) ?? 0) | bit)
+              const q = this.hop([r.x, r.y, r.z], [x, y2, z], deadline, families)
+              if (q !== null && q.ticks + CLIMB_TICKS * (top + 1 - y2) <= base - CATCH_HIGH_GAIN) {
+                p = q
+                seenTargets.add(k2)
+                break
+              }
+            }
+            for (let yy = y + 1; yy <= top; yy++) catchSectors.set(rungKey(yy), (catchSectors.get(rungKey(yy)) ?? 0) | bit)
+          }
+        }
         if (p !== null && (escalation || catchT)) seenTargets.add(key)
         if (p !== null) out.push({ fromX: r.x, fromY: r.y, fromZ: r.z, program: p })
         if (out.length >= maxEdges) return out
@@ -3132,6 +3165,15 @@ export class HopOracle {
     return out
   }
 }
+
+/** Prefer a higher rung of the same ladder when its flight plus the remaining climb is quicker by CATCH_HIGH_GAIN ticks. */
+const CATCH_HIGH = typeof process === 'undefined' || process.env.PF_CATCH_HIGH !== '0'
+/** Ticks to climb one block of ladder or vine (0.1176 blocks per tick). */
+const CLIMB_TICKS = 8.5
+/** Least gain for a higher rung, so a marginal one-tick window is not taken over a comfortable catch. */
+const CATCH_HIGH_GAIN = 6
+/** Feet rise at the apex of a jump from rest. */
+const JUMP_APEX = 1.2522
 
 /** Unobstructed landing miss allowed before pruning, in blocks; collisions can deflect a grazing flight. */
 const BALLISTIC_MISS = 1

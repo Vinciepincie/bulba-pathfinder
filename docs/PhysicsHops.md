@@ -182,9 +182,11 @@ whose every hop makes progress (a tower) is bounded by the deadline instead.
 A hop is kept only when its follow-up improves on its parent, with one
 exception. A landing the planner cannot represent, such as the sliver beside a
 fence post standing on a block, opens ground only through its next hop. It is
-deferred: kept with its exact rest, after ordinary states and the start-rest
-fallback, verified when selected, and judged by its next hop from that rest.
-The next hop's landing is ordinary again and cannot be deferred in turn.
+deferred: kept with its exact rest, held to that rest when flown live, and
+judged by its next hop from that rest. Its expansion is cheap (simple families
+from one rest), so it runs at its parent's tier, before the yaw and beam
+escalations. The next hop's landing is ordinary again and cannot be deferred
+in turn, and each walk-connected region is deferred once.
 
 Ladder catches are ranked by where their column leads, the cell above its
 top, rather than by the catch cell, so a catch below the take-off on a ladder
@@ -199,6 +201,16 @@ closure over planner edges from the goal identifies goal-side landings;
 these can be worth an initial retreat that an ordinary heuristic limit
 would reject. `opk2-1`'s drop under a corridor wall is such a route.
 
+When no frontier take-off finds an edge, the frontier is scanned again more
+widely, and a reached cell beside a pick is admitted when it stands higher:
+a ledge one step up reaches catches the pick cannot. ManaCube BlueVsOrange in
+Challenge Mode needs it, where a ladder-top ledge is the only take-off for the
+single rung above.
+
+Every rung of an upward ladder ties on the heuristic, so discovery keeps one
+catch per column and approach side: the highest rung whose flight plus the
+remaining climb (8.5 ticks a block) is quicker by a margin.
+
 A cell can contain several disconnected resting places. A pane rail's top
 and the floor on either side share one planner node but cannot be joined
 by a walk. Region stitching keeps the exact landing place and searches its
@@ -209,10 +221,28 @@ Live re-searches and replans preserve that required resting region too.
 Before stitching a planner jump onto or off a narrow strip, `verifiedPath`
 tries it in physics. An exhausted search can ban that directed edge and
 re-solve without removing the whole cell. A spent budget is not evidence
-that the jump is impossible. Streaming exposes verified prefixes and stable
+that the jump is impossible. An aimed planner jump onto wide footing whose
+shifted landing centre leaves its cell (a 0.65 shift past a lone block's edge,
+with no stand at that height near the edge of the next cell) is verified the
+same way, and when it flies it is replaced by the verified program: the gait
+would steer at the edge, and a small overshoot misses the block. The first
+streamed prefix stops before such a jump until it is verified. A jump onto a
+landing that is already narrow keeps its verified gait flight (`mcc-6-1`'s rails).
+Streaming exposes verified prefixes and stable
 stitched landings while work continues, preserving the branch already flown.
 The host cuts partial paths before one-way drops and jumps onto ice, where
 a tentative route can commit the body before a continuation exists.
+
+## Narrow tops and ladder exits
+
+A touchdown on a narrow top's edge can end the tick beyond it with the
+ground flag still set. The jump gate accepts that flight because walking
+back steps the body onto the top, so the landing brake does the same when a
+rollout confirms it instead of braking and dropping.
+
+Leaving a ladder's top, the executor presses onto the 3/16 strip only when a
+rollout of the plain exit (a sprint at the next node) would not touch down
+at the top's level. An exit that lands keeps its momentum.
 
 ## Live searches and replay
 
@@ -298,6 +328,10 @@ pool arrivals must not blindly suppress their rebound.
 A damaging landing can be followed by a server velocity packet that removes
 horizontal speed. The executor waits for that update before deciding the
 next take-off, with a bounded timeout, and the gait charges for damage and
-lost speed. A teleport resets fall accounting. The oracle rejects programs
+lost speed. A server without fall damage sends no such packet, so the wait
+brakes against the velocity when a rollout says the sneak coast would leave
+the support (a fence post under a 3-block drop). `ARENA_FALL_DAMAGE=false`
+races the arena that way; `PF_UNHURT_LEARN=1` skips the wait once two such
+landings bring no reset. A teleport resets fall accounting. The oracle rejects programs
 whose touchdown costs five health points or more; deep bounces additionally
 use their commitment and live-abort checks.

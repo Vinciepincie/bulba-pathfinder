@@ -9,7 +9,7 @@ import type { Bot } from 'mineflayer'
 import { Movements, VINE_CLIMBABLES, physicsClimbsVines } from './movements.js'
 import { Move } from './move.js'
 import { Goal } from './goals.js'
-import { PhysicsSim, SEED_FAMILY, seedFamilies } from './physics.js'
+import { BRAKE_SLOW, PhysicsSim, SEED_FAMILY, seedFamilies } from './physics.js'
 import { Solver } from './solver.js'
 import type { RawSolveResult } from './solver.js'
 import { GoalAdapter } from './goalAdapter.js'
@@ -124,6 +124,18 @@ const HOLD_STILL = 1e-3
 const PROG_LINEUP_TOL = 0.02
 /** Grounded this far below a program's start, the body is past the 1.2522-block jump apex: the take-off is lost. */
 const PROG_FELL_BELOW = 1.3
+/** Feet height above a ladder's top within which a body topping out still steers onto its plate. */
+const TOPOUT_BAND = 0.6
+/** Skip the top-out press when a rollout of the plain exit lands at the top's level (physics.exitCarries). */
+const TOPOUT_GATE = process.env.PF_TOPOUT_GATE !== '0'
+/** Step back onto a narrow top after a landing that ended the tick beyond its edge (physics.relatch). */
+const RELATCH = process.env.PF_RELATCH !== '0'
+/** Learn that the server has no fall damage (no velocity reset after UNHURT_TRUST landings predicted to hurt) and stop waiting for it.
+ * Opt-in (PF_UNHURT_LEARN=1): it recovers 0.4 to 0.5 s on drop-heavy routes, but arriving earlier can outrun a live take-off search. */
+const UNHURT_LEARN = process.env.PF_UNHURT_LEARN === '1'
+const UNHURT_TRUST = 2
+/** Brake a landing wait whose sneak coast would slide off its support (no fall damage, no velocity reset). */
+const SETTLE_BRAKE = process.env.PF_SETTLE_BRAKE !== '0'
 /** How close a support top must be to the feet for the stop snap to count it as carrying the body. */
 const SNAP_LEVEL_EPS = 1e-3
 /** Enables braking when line-up controls or coasting would leave the support. */
@@ -607,6 +619,10 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     /** Timestamp of the landing that owes a velocity-packet wait, so stale waits expire. */
     let landSettleAt = 0
     let hurtSeen = false
+    /** Ticks left to see whether a landing predicted to hurt brings the server's velocity reset. */
+    let hurtProbe = 0
+    /** Consecutive such landings without one: at UNHURT_TRUST the server has no fall damage and the wait is skipped. */
+    let unhurtLandings = 0
     /** Fall-distance rule for this version, until a velocity packet indicates otherwise. */
     let wholeFall = (bot.registry as unknown as { isNewerOrEqualTo?: (v: string) => boolean }).isNewerOrEqualTo?.('1.21.5') === true
     /** Ticks after a landing that hurts only under the older rule, awaiting a confirming velocity packet. */
@@ -3569,7 +3585,9 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             const last = Math.max(0, drop)
             if (landingHurts(fallen, last, under, sneaking, wholeFall)) {
               const ping = (bot as unknown as { player?: { ping?: number } }).player?.ping ?? 0
-              landSettle = HURT_WAIT_TICKS + Math.min(4, Math.ceil(ping / 50))
+              hurtProbe = HURT_WAIT_TICKS + Math.min(4, Math.ceil(ping / 50))
+              // No reset arrives on a server without fall damage: once that is learnt, the prediction holds and nothing is awaited.
+              landSettle = UNHURT_LEARN && unhurtLandings >= UNHURT_TRUST ? 0 : hurtProbe
               landSettleAt = performance.now()
               hurtSeen = false
             } else if (wholeFall && landingHurts(fallen, last, under, sneaking, false)) {
@@ -3577,6 +3595,14 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             }
           }
           fallen = 0
+        }
+        if (hurtProbe > 0) {
+          if (hurtSeen) {
+            hurtProbe = 0
+            unhurtLandings = 0
+          } else if (--hurtProbe === 0) {
+            unhurtLandings++
+          }
         }
         if (hurtSeen) landSettle = 0
         // Expire old landing waits so time spent solving or between goals cannot delay a new path.
@@ -3594,8 +3620,17 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           bot.setControlState('forward', false)
           bot.setControlState('sprint', false)
           bot.setControlState('jump', false)
-          bot.setControlState('sneak', true)
-          bot.setControlState('back', false)
+          // The wait expects the server's velocity reset after a damaging landing. Without fall damage none
+          // comes: brake when the sneak coast would leave the support and braking keeps it.
+          const sv = bot.entity.velocity
+          const settleBrake = SETTLE_BRAKE && Math.hypot(sv.x, sv.z) > BRAKE_SLOW && physics.holdsOn !== undefined &&
+            physics.brakeHolds !== undefined && !physics.holdsOn({ sneak: true }, undefined, 0, 0.1) && physics.brakeHolds()
+          if (settleBrake) {
+            bot.look(Math.atan2(-sv.x, -sv.z), 0)
+            execBranch = 'settle-brake'
+          }
+          bot.setControlState('sneak', !settleBrake)
+          bot.setControlState('back', settleBrake)
           bot.setControlState('left', false)
           bot.setControlState('right', false)
           futile(swimming)
@@ -4725,6 +4760,35 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         }
       }
 
+      // Topping out of a ladder: the plate is the only footing, and the climb leaves the body centred beside it.
+      // Press onto the plate until the body stands on it; heading for the next node first drifts off the column.
+      if (CLIMB_HOLD_ENABLED && !swimming && !descend && airborne && !kernelHop && !biasFlight && jumpScript === null &&
+          nextPoint.y > Math.floor(p.y + 0.001) - 0.01 && p.y - Math.floor(p.y + 0.001) < TOPOUT_BAND) {
+        const fy = Math.floor(p.y + 0.001)
+        const feetT = bot.blockAt(new Vec3(p.x, fy, p.z)) as BlockLike | null
+        const below = bot.blockAt(new Vec3(p.x, fy - 1, p.z)) as BlockLike | null
+        const fromColumn = prevRetired !== null && Math.floor(prevRetired.x) === Math.floor(p.x) && Math.floor(prevRetired.z) === Math.floor(p.z)
+        // Only when the plain exit would not land: one that touches down at this level keeps its momentum.
+        if (below !== null && climbableIds.has(below.type) && below.shapes.length > 0 && fromColumn &&
+            (feetT === null || !climbableIds.has(feetT.type)) &&
+            !(TOPOUT_GATE && physics.exitCarries?.(nextPoint) === true)) {
+          const wall = climbWall(below, new Vec3(p.x, fy - 1, p.z))
+          if (wall !== null) {
+            bot.look(Math.atan2(-wall[0], -wall[1]), 0, true)
+            bot.setControlState('forward', true)
+            bot.setControlState('back', false)
+            bot.setControlState('left', false)
+            bot.setControlState('right', false)
+            bot.setControlState('jump', false)
+            bot.setControlState('sprint', false)
+            bot.setControlState('sneak', false)
+            execBranch = 'topout'
+            futile(swimming)
+            return
+          }
+        }
+      }
+
       // Hold upward catch controls before a flight branch or gate can clear them.
       if (CLIMB_HOLD_ENABLED && !swimming && !descend && nextPoint.y > p.y + 0.01 &&
           (bot.entity as { onGround?: boolean }).onGround !== true) {
@@ -5436,6 +5500,28 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         const landVel = bot.entity.velocity
         const landSpeed = Math.hypot(landVel.x, landVel.z)
         if (parkourNode && grounded && !airborne && narrowSupport && landedTicksAgo <= 3 && landSpeed > 0.1) {
+          // A touchdown on the top's edge can end the tick beyond it, onGround still set. The jump gate accepted that
+          // flight because walking back steps the body onto the top (physics.landsThere); braking would drop it.
+          // Only here: a run-off take-off is latched on purpose.
+          if (RELATCH && physics.relatch !== undefined && physics.latchedNow?.() === true) {
+            for (const c of [prevRetired, nextPoint]) {
+              if (c === null || Math.abs(c.y - p.y) > 0.6 || Math.hypot(c.x - p.x, c.z - p.z) > 1.2) continue
+              const sprint = physics.relatch(c)
+              if (sprint === null) continue
+              bot.look(Math.atan2(-(c.x - p.x), -(c.z - p.z)), 0)
+              bot.setControlState('forward', true)
+              bot.setControlState('back', false)
+              bot.setControlState('left', false)
+              bot.setControlState('right', false)
+              bot.setControlState('jump', false)
+              bot.setControlState('sneak', false)
+              bot.setControlState('sprint', sprint)
+              hopHold = false
+              execBranch = 'relatch'
+              futile(swimming)
+              return
+            }
+          }
           bot.look(Math.atan2(-landVel.x, -landVel.z), 0)
           bot.setControlState('forward', false)
           bot.setControlState('back', true)

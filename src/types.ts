@@ -327,6 +327,12 @@ export interface PhysicsLike {
   skipWalk? (path: ReadonlyArray<XYZ & { parkour?: boolean }>, allowed: (m: XYZ) => boolean): { program: import('./hopOracle.js').HopProgram, cut: number } | null
   /** Whether onGround remains set after the body leaves support; null without a kernel. */
   latchedNow? (): boolean | null
+  /** Leaving a climbable's top: whether sprinting at `node` from here lands carried at this level. */
+  exitCarries? (node: { x: number, z: number }, ticks?: number): boolean
+  /** Whether braking against the velocity, then coasting under sneak, keeps the body on its support. */
+  brakeHolds? (ticks?: number, maxDrop?: number): boolean
+  /** From a latched landing, whether walking toward `at` steps the body back onto its support: the sprint setting that does, or null. */
+  relatch? (at: { x: number, y: number, z: number }, max?: number): boolean | null
   /** Find a program from rest at a supported point in the body's current node. */
   hopLinedUp? (cell: readonly [number, number, number], budgetTicks: number): import('./hopOracle.js').HopProgram | null
   /** Find a short ground retreat followed by one jump from rest flush against an obstacle. */

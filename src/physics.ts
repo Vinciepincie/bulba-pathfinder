@@ -23,6 +23,8 @@ const SPRINTING_UUID = '662a6b8d-da3e-4c1c-8813-96ea6097278d'
 
 type Controller = (state: PlayerState, tick: number) => void
 
+/** Horizontal speed above which a landing brake holds back against the velocity; below it sneak coasts to rest. */
+export const BRAKE_SLOW = 0.1
 /** Ticks holdsOn coasts a body to rest: 0.546^20 of a speed is left on ordinary ground, a tenth of it on ice. */
 const HOLD_COAST_TICKS = 20
 type Refusal = (state: PlayerState) => boolean
@@ -823,6 +825,30 @@ export class PhysicsSim {
     return e.onGround === true && !this.carriedAt(e.position)
   }
 
+  /**
+   * A landing can touch a narrow top's edge and end the tick beyond it with onGround still set. Gravity has
+   * not acted yet, so walking back into the support steps the body onto it (landsThere assumes this).
+   * Returns the sprint setting whose rollout is carried near `at` within `max` ticks, or null.
+   */
+  relatch (at: { x: number, y: number, z: number }, max = 3): boolean | null {
+    if (this.getKernel() === null) return null
+    for (const sprint of [false, true]) {
+      const end = this.simulateUntil(s => s.onGround === true && this.carriedAt(s.pos), (s: PlayerState) => {
+        s.yaw = Math.atan2(-(at.x - s.pos.x), -(at.z - s.pos.z))
+        s.control.forward = true
+        s.control.back = false
+        s.control.left = false
+        s.control.right = false
+        s.control.jump = false
+        s.control.sneak = false
+        s.control.sprint = sprint
+      }, max)
+      if (end.onGround === true && this.carriedAt(end.pos) && Math.abs(end.pos.y - at.y) < 0.6 &&
+          Math.hypot(at.x - end.pos.x, at.z - end.pos.z) <= 1) return sprint
+    }
+    return null
+  }
+
   /** Is a body standing at `pos` carried by a block (PlayerSim.carried)? True without a kernel to ask. */
   private carriedAt (pos: { x: number, y: number, z: number }): boolean {
     const k = this.getKernel()
@@ -1521,6 +1547,47 @@ export class PhysicsSim {
       if (i === 0 && keys?.sneak !== undefined) s.control.sneak = keys.sneak
     }, ticks)
     return state.onGround === true && state.pos.y >= y0 - maxDrop
+  }
+
+  /**
+   * Brake a landing's momentum: face along the velocity with back held while faster than BRAKE_SLOW, then
+   * coast under sneak. True when the body ends carried at its level. A server without fall damage sends no
+   * velocity reset after a drop, so a narrow top needs this instead of waiting.
+   */
+  brakeHolds (ticks = 10, maxDrop = 0.1): boolean {
+    const y0 = this.bot.entity.position.y
+    const state = this.simulateUntil(() => false, (s: PlayerState) => {
+      const brake = Math.hypot(s.vel.x, s.vel.z) > BRAKE_SLOW
+      if (brake) s.yaw = Math.atan2(-s.vel.x, -s.vel.z)
+      s.control.forward = false
+      s.control.back = brake
+      s.control.left = false
+      s.control.right = false
+      s.control.jump = false
+      s.control.sprint = false
+      s.control.sneak = !brake
+    }, ticks)
+    return state.onGround === true && state.pos.y >= y0 - maxDrop && this.carriedAt(state.pos)
+  }
+
+  /**
+   * Leaving a climbable's top toward `node`: does sprinting at it from here touch down carried at this level?
+   * When it does, the exit keeps its momentum; the top-out press is only for exits that would drift off.
+   */
+  exitCarries (node: { x: number, z: number }, ticks = 10): boolean {
+    if (this.getKernel() === null) return false
+    const y0 = Math.floor(this.bot.entity.position.y + 0.001)
+    const end = this.simulateUntil(s => s.onGround === true, (s: PlayerState) => {
+      s.yaw = Math.atan2(-(node.x - s.pos.x), -(node.z - s.pos.z))
+      s.control.forward = true
+      s.control.back = false
+      s.control.left = false
+      s.control.right = false
+      s.control.jump = false
+      s.control.sneak = false
+      s.control.sprint = true
+    }, ticks)
+    return end.onGround === true && end.pos.y >= y0 - 0.01 && this.carriedAt(end.pos)
   }
 
   canBackOff (ticks = 5): boolean {

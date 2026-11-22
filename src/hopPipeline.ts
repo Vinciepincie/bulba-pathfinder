@@ -1,8 +1,9 @@
 // Judge simulated hops by follow-up search progress, since a useful hop can initially lead away from the goal.
 // Keep alternative branches and return a stitched path only when it reaches the goal.
 
-import type { HopOracle } from './hopOracle.js'
+import type { HopOracle, HopProgram } from './hopOracle.js'
 import { newBody, SIM } from './playerSim.js'
+import { AIM_VARIANTS } from './parkourTable.js'
 import type { RawPathNode } from './types.js'
 import type { RawSolveResult } from './solver.js'
 
@@ -137,6 +138,63 @@ const VANTAGES = 4
 
 type XYZ = { x: number, y: number, z: number }
 
+/** Whether an aimed planner jump's shifted landing centre leaves its cell (a 0.65 shift past a lone block's
+ * edge) over a cell that does not continue the floor: only the hitbox edge holds it, so a small overshoot misses. */
+export function offCellAimed (oracle: HopOracle, from: XYZ, n: RawPathNode): boolean {
+  const a = n.aim ?? 0
+  if (a === 0) return false
+  const v = AIM_VARIANTS[(a & 0x7f) - 1]
+  if (v === undefined) return false
+  const q = v[1] * ((a & 0x80) !== 0 ? -1 : 1)
+  const ddx = n.x - from.x
+  const ddz = n.z - from.z
+  const dl = Math.hypot(ddx, ddz)
+  if (q === 0 || dl < 1e-6) return false
+  const ox = -ddz / dl * q
+  const oz = ddx / dl * q
+  if (Math.abs(ox) <= 0.5 && Math.abs(oz) <= 0.5) return false
+  // The floor continues when the neighbouring cell carries a body at the landing height.
+  const sx = ox > 0.5 ? 1 : ox < -0.5 ? -1 : 0
+  const sz = oz > 0.5 ? 1 : oz < -0.5 ? -1 : 0
+  const land = oracle.stands(n.x, n.y, n.z).filter(s => !s.catch)
+  if (land.length === 0) return true
+  const cx = n.x + sx
+  const cz = n.z + sz
+  return !oracle.stands(cx, n.y, cz).some(s => !s.catch)
+}
+/** Whether the landing's stands span less than VERIFY_NARROW along the jump (a rail, a post top). */
+export function narrowLandingOf (oracle: HopOracle, from: XYZ, n: XYZ): boolean {
+  const along = Math.abs(n.x - from.x) >= Math.abs(n.z - from.z)
+  let lo = Infinity
+  let hi = -Infinity
+  for (const s of oracle.stands(n.x, n.y, n.z)) {
+    if (s.catch) continue
+    lo = Math.min(lo, along ? s.x : s.z)
+    hi = Math.max(hi, along ? s.x : s.z)
+  }
+  return hi - lo >= 0 && hi - lo < VERIFY_NARROW
+}
+/** Whether take-off or landing stands span less than VERIFY_NARROW along the jump.
+ * Returns false if either has no stands, since the oracle lacks a footing model. */
+export function narrowJumpOf (oracle: HopOracle, from: XYZ, n: XYZ): boolean {
+  const along = Math.abs(n.x - from.x) >= Math.abs(n.z - from.z)
+  const span = (c: XYZ): number => {
+    let lo = Infinity
+    let hi = -Infinity
+    for (const s of oracle.stands(c.x, c.y, c.z)) {
+      if (s.catch) continue
+      lo = Math.min(lo, along ? s.x : s.z)
+      hi = Math.max(hi, along ? s.x : s.z)
+    }
+    return hi - lo
+  }
+  const a = span(from)
+  const b = span(n)
+  return a >= 0 && b >= 0 && (a < VERIFY_NARROW || b < VERIFY_NARROW)
+}
+/** Leave an off-cell aimed jump onto a narrow landing to the gait instead of its verified program. */
+const AIM_KEEP_NARROW = typeof process === 'undefined' || process.env.PF_AIM_KEEP_NARROW !== '0'
+
 /** Elevated take-offs near the goal can enable hops that the partial path's lower endpoint cannot reach.
  * Returns the highest reached cell per column, ranked by proximity and height. */
 export function vantages (reached: (x: number, y: number, z: number) => boolean, goal: XYZ, end: XYZ, exclude: readonly XYZ[]): XYZ[] {
@@ -209,13 +267,16 @@ const FRONTIERS = 4
 /** Cap untested goal-side take-offs so they cannot crowd out sources with verified openings. */
 const SIDE_FRONTIERS = process.env.PF_SIDE_FRONTIERS !== undefined ? Number(process.env.PF_SIDE_FRONTIERS) : 2
 const FRONTIER_SCAN = 8
+/** The fallback scan when no frontier source finds an edge: wider, and it admits a reached cell beside a pick
+ * when it stands higher (a ledge one step up reaches catches and landings the pick cannot). */
+const FRONTIER_SCAN_WIDE = 12
 const FRONTIER_DOWN = 6
 const FRONTIER_UP = 4
 const FRONTIER_TESTS = 48
 
 /** Reached take-offs near the tail that overlook unreached landing ground, ranked nearest the goal first.
  * Separate sources by a column or two levels to cover ledges and detours the partial path misses. */
-export function frontierSources (oracle: HopOracle, reached: (x: number, y: number, z: number) => boolean, heuristic: (x: number, y: number, z: number) => number, sources: readonly XYZ[], side: GoalSide | null = null): XYZ[] {
+export function frontierSources (oracle: HopOracle, reached: (x: number, y: number, z: number) => boolean, heuristic: (x: number, y: number, z: number) => number, sources: readonly XYZ[], side: GoalSide | null = null, wide = false): XYZ[] {
   if (sources.length === 0) return []
   let x0 = Infinity; let x1 = -Infinity; let y0 = Infinity; let y1 = -Infinity; let z0 = Infinity; let z1 = -Infinity
   for (const s of sources) {
@@ -224,8 +285,9 @@ export function frontierSources (oracle: HopOracle, reached: (x: number, y: numb
     z0 = Math.min(z0, s.z); z1 = Math.max(z1, s.z)
   }
   const cells: Array<[number, number, number, number]> = []
-  for (let x = x0 - FRONTIER_SCAN; x <= x1 + FRONTIER_SCAN; x++) {
-    for (let z = z0 - FRONTIER_SCAN; z <= z1 + FRONTIER_SCAN; z++) {
+  const scan = wide ? FRONTIER_SCAN_WIDE : FRONTIER_SCAN
+  for (let x = x0 - scan; x <= x1 + scan; x++) {
+    for (let z = z0 - scan; z <= z1 + scan; z++) {
       for (let y = y0 - FRONTIER_DOWN; y <= y1 + FRONTIER_UP; y++) {
         if (reached(x, y, z)) cells.push([x, y, z, heuristic(x, y, z)])
       }
@@ -249,7 +311,7 @@ export function frontierSources (oracle: HopOracle, reached: (x: number, y: numb
   for (const [x, y, z] of cells) {
     if (picks.length >= FRONTIERS || tests >= FRONTIER_TESTS) break
     if (picks.some(p => p.x === x && p.y === y && p.z === z)) continue
-    if (!sources.every(p => apart(x, y, z, p)) || !picks.every(p => apart(x, y, z, p))) continue
+    if (!sources.every(p => apart(x, y, z, p)) || !picks.every(p => apart(x, y, z, p) || (wide && y > p.y))) continue
     if (oracle.stands(x, y, z).length === 0) continue
     tests++
     if (oracle.opens(x, y, z, heuristic, reached, side)) picks.push({ x, y, z })
@@ -262,11 +324,19 @@ export function frontierSources (oracle: HopOracle, reached: (x: number, y: numb
 export function streamablePrefix (first: RawSolveResult, start: XYZ, oracle: HopOracle, reached: (x: number, y: number, z: number) => boolean, goal: XYZ | null): RawPathNode[] {
   const path = first.path
   if (path.length === 0) return []
+  // Stop before an off-cell aimed jump: verification may replace it with a program the gait must not start.
+  let aimCut = path.length
+  let prev: XYZ = start
+  for (let i = 0; i < path.length; i++) {
+    if (path[i].parkour === true && (path[i].program === null || path[i].program === undefined) && offCellAimed(oracle, prev, path[i]) &&
+        !(AIM_KEEP_NARROW && narrowLandingOf(oracle, prev, path[i]))) { aimCut = i; break }
+    prev = path[i]
+  }
   const sources: XYZ[] = [start, ...path.map(n => ({ x: n.x, y: n.y, z: n.z }))].slice(-SOURCES)
   const end = path[path.length - 1]
   const high = goal !== null ? vantages(reached, goal, end, sources) : []
   const cands = [...high, ...vantages(reached, end, end, [...sources, ...high]), ...dropTakeoffs(oracle, reached, sources)]
-  if (cands.length === 0) return path.slice()
+  if (cands.length === 0) return path.slice(0, aimCut)
   // Cut at the earliest of each candidate's nearest path point, including the start.
   // Choosing only the single nearest pair can walk the bot past another usable take-off.
   let cut = path.length
@@ -279,7 +349,7 @@ export function streamablePrefix (first: RawSolveResult, start: XYZ, oracle: Hop
     }
     if (at < cut) cut = at
   }
-  return path.slice(0, cut)
+  return path.slice(0, Math.min(cut, aimCut))
 }
 
 /** Enables per-round hop-pipeline diagnostics on stderr. */
@@ -314,10 +384,13 @@ interface StitchState {
   deferred?: boolean
   /** Hops on this branch since one set a new best heuristic (MAX_ROUNDS); absent on start states. */
   stall?: number
+  /** Descends from a deferred landing: its expensive escalations wait behind the start-rest fallback. */
+  deferSub?: boolean
 }
 
-/** Tier offset for deferred states: after ordinary states and the start-rest fallback (tier 1). */
-const DEFER_TIER = 2
+/** Sort tier: a deferral subtree keeps its parent's tier for cheap levels (0-2) and sorts its yaw/kick/pivot/beam
+ * escalations (3+) after the start-rest fallback (tier 1), which a deferral must not starve. */
+const sortTier = (s: StitchState): number => s.tier + (s.deferSub === true && s.level >= 3 ? 1.5 : 0)
 
 /** Ticks a unit of planner cost stands for (a block at a sprint): stitchTime. */
 const TICKS_PER_COST = 3.6
@@ -350,26 +423,27 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
   const chunks = new Map<string, [number, number]>()
   const addChunks = (r: RawSolveResult): void => { for (const c of r.touchedChunks) chunks.set(`${c[0]},${c[1]}`, c) }
   addChunks(first)
-  /** Whether take-off or landing stands span less than VERIFY_NARROW along the jump.
-   * Returns false if either has no stands, since the oracle lacks a footing model. */
-  const narrowJump = (from: XYZ, n: XYZ): boolean => {
-    const along = Math.abs(n.x - from.x) >= Math.abs(n.z - from.z)
-    const span = (c: XYZ): number => {
-      let lo = Infinity
-      let hi = -Infinity
-      for (const s of ctx.oracle.stands(c.x, c.y, c.z)) {
-        if (s.catch) continue
-        lo = Math.min(lo, along ? s.x : s.z)
-        hi = Math.max(hi, along ? s.x : s.z)
-      }
-      return hi - lo
-    }
-    const a = span(from)
-    const b = span(n)
-    return a >= 0 && b >= 0 && (a < VERIFY_NARROW || b < VERIFY_NARROW)
-  }
+  const narrowJump = (from: XYZ, n: XYZ): boolean => narrowJumpOf(ctx.oracle, from, n)
+  const offCellAim = (from: XYZ, n: RawPathNode): boolean => offCellAimed(ctx.oracle, from, n)
   /** Planner jumps verifiedPath has flown (they land) or banned, by from:to cells. */
   const verifiedJumps = new Set<string>()
+  /** Verified programs for off-cell aimed landings, re-attached whenever a re-solve rebuilds the node. */
+  const aimPrograms = new Map<string, HopProgram>()
+  /** Attach every cached off-cell aim program to its jump; runs on each verified path, budget or not. */
+  const attachAims = (r: RawSolveResult, from: XYZ): RawSolveResult => {
+    if (aimPrograms.size === 0) return r
+    let prev: XYZ = from
+    for (let i = 0; i < r.path.length; i++) {
+      const n = r.path[i]
+      // Same eligibility as verification: a plain planner jump, not a chain or slime compound, still off-cell aimed.
+      const plain = n.parkour === true && (n.program === null || n.program === undefined) && n.chain !== true &&
+        (n.via === null || n.via === undefined)
+      const pg = plain && offCellAim(prev, n) ? aimPrograms.get(`${prev.x},${prev.y},${prev.z}:${n.x},${n.y},${n.z}`) : undefined
+      if (pg !== undefined) r.path[i] = { ...n, program: pg }
+      prev = n
+    }
+    return r
+  }
   let bans = 0
   /** Verify planner jumps on narrow footing, ban proven failures and re-solve the path.
    * Try the known rest first, then stand points; budget exhaustion alone is no verdict.
@@ -378,11 +452,12 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
     if (ctx.banEdge === undefined) return r
     const o = ctx.oracle
     // Track both a landed flight and an exhausted search; a timeout alone cannot disprove the jump.
-    const attempt = (ticks: number, fly: () => unknown): { found: boolean, complete: boolean } => {
+    const attempt = (ticks: number, fly: () => HopProgram | null): { found: boolean, complete: boolean, prog?: HopProgram } => {
       o.tickLimit = o.ticksFlown + ticks
       o.noVerdict = false
       try {
-        return fly() !== null ? { found: true, complete: true } : { found: false, complete: !o.noVerdict }
+        const prog = fly()
+        return prog !== null ? { found: true, complete: true, prog } : { found: false, complete: !o.noVerdict }
       } finally {
         o.tickLimit = 0
       }
@@ -396,11 +471,15 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
         if (n.parkour !== true || (n.program !== null && n.program !== undefined)) continue
         if (n.chain === true || (n.via !== null && n.via !== undefined)) continue
         const key = `${p.x},${p.y},${p.z}:${n.x},${n.y},${n.z}`
-        if (verifiedJumps.has(key) || !narrowJump(p, n)) continue
-        if (k === VERIFY_BANS || bans >= VERIFY_BANS_TOTAL || performance.now() >= ctx.deadline) return r
+        // An off-cell aimed landing onto wide footing is flown as its verified program, not by the gait toward
+        // the edge; a jump onto a landing that is already narrow keeps its verified gait flight.
+        const offAim = offCellAim(p, n)
+        const narrow = narrowJump(p, n)
+        if (verifiedJumps.has(key) || (!offAim && !narrow)) continue
+        if (k === VERIFY_BANS || bans >= VERIFY_BANS_TOTAL || performance.now() >= ctx.deadline) return attachAims(r, from)
         const tV = performance.now()
         const fromRest = i === 0 && rest !== null
-        let res = { found: false, complete: false }
+        let res: { found: boolean, complete: boolean, prog?: HopProgram } = { found: false, complete: false }
         let beamed = false
         if (fromRest) {
           const at = rest as XYZ
@@ -423,7 +502,27 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
           const via = fromRest ? ` from ${(rest as XYZ).x.toFixed(2)},${(rest as XYZ).y.toFixed(2)},${(rest as XYZ).z.toFixed(2)}` : ''
           console.warn(`[hops]   verify ${p.x},${p.y},${p.z} -> ${n.x},${n.y},${n.z}${n.run === true ? ' (run)' : ''}${via}: ${verdict}${beamed ? ' (beam)' : ''} (${(performance.now() - tV).toFixed(0)} ms)`)
         }
-        if (res.found || !res.complete) continue
+        if (res.found && offAim) {
+          // The executor drops a live program (start set) on a planned node: attach a stand-point program.
+          let prog = res.prog
+          if (prog !== undefined && prog.start !== undefined) {
+            // Keep the take-off where it was found (this side of any pane): the same flight from rest at that
+            // point, re-verified; search other stands only if it does not hold.
+            const fromRest: HopProgram = { ...prog, start: undefined }
+            const ticks = o.verify(fromRest)
+            if (ticks >= 0) {
+              prog = { ...fromRest, ticks }
+            } else {
+              const pad = attempt(VERIFY_TICKS, () => o.hop([p.x, p.y, p.z], [n.x, n.y, n.z], ctx.deadline, 'all', true))
+              prog = pad.found ? pad.prog : undefined
+            }
+          }
+          // A landing that is itself narrow (a rail, a post top) keeps its gait flight: the gait already lands those,
+          // and a from-rest program there costs the run-in it carries.
+          if (prog !== undefined && prog.start === undefined && !(AIM_KEEP_NARROW && narrowLandingOf(o, p, n))) aimPrograms.set(key, prog)
+        }
+        // An exhausted search bans only a narrow jump; an off-cell aim onto wide footing stays to the gait.
+        if (res.found || !res.complete || !narrow) continue
         ctx.banEdge(p, n)
         bans++
         r = again()
@@ -431,9 +530,9 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
         generated += r.generatedNodes
         continue scan
       }
-      return r
+      return attachAims(r, from)
     }
-    return r
+    return attachAims(r, from)
   }
   {
     const r0 = first
@@ -508,7 +607,7 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
   let bestStreamed = Infinity
   let streamedHops: RawPathNode[] = []
   while (frontier.length > 0) {
-    frontier.sort((a, b) => a.tier - b.tier || a.level - b.level || a.score - b.score || (a.time ?? 0) - (b.time ?? 0))
+    frontier.sort((a, b) => sortTier(a) - sortTier(b) || a.level - b.level || a.score - b.score || (a.time ?? 0) - (b.time ?? 0))
     const st = frontier.shift() as StitchState
     let cur = st.cur
     const curStart = st.curStart
@@ -558,6 +657,7 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
     let high: XYZ[] = []
     let drops: XYZ[] = []
     let front: XYZ[] = []
+    let wideFront: XYZ[] = []
     let tailSkipped = st.tailSkipped
     let deferNext = false
     const vantageEdges = (): ReturnType<HopOracle['discover']> => {
@@ -623,6 +723,10 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
       if (ctx.solveTo !== undefined) front = frontierSources(ctx.oracle, ctx.reached, ctx.heuristic, sources, sideNow)
       if (st.level === 2) {
         if (front.length > 0) edges = ctx.oracle.discover(front, ctx.heuristic, share(), ctx.reached, EDGES, 'simple', sideNow)
+        if (edges.length === 0 && ctx.solveTo !== undefined) {
+          wideFront = frontierSources(ctx.oracle, ctx.reached, ctx.heuristic, sources, sideNow, true).filter(w => !front.some(f => sameCell(f, w)))
+          if (wideFront.length > 0) edges = ctx.oracle.discover(wideFront, ctx.heuristic, share(), ctx.reached, EDGES, 'simple', sideNow)
+        }
       } else {
         edges = ctx.oracle.discover([...front, ...sources], ctx.heuristic, share(), ctx.reached, EDGES, 'yawKick', sideNow)
         // Precision pivots handle narrow landings when other families find no hop.
@@ -632,7 +736,7 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
       edges = ctx.oracle.discover(sources, ctx.heuristic, share(), ctx.reached, EDGES, 'beam')
     }
     if (st.rest === null && st.level < 4 && st.dropsOnly !== true) frontier.push({ ...st, cur, level: st.level + 1, tailSkipped, deferL0: deferNext, dropsOnly: undefined })
-    if (DEBUG) console.warn(`[hops] L${st.level} #${expansions} depth ${st.depth} from ${curStart.x},${curStart.y},${curStart.z}: ${cur.status} path ${cur.path.length} best h ${bestH.toFixed(1)}; ${edges.length} edges in ${(performance.now() - tD).toFixed(0)} ms (${ctx.oracle.ticksFlown} ticks)${high.length > 0 ? `; vantages ${high.map(v => `${v.x},${v.y},${v.z}`).join(' ')}` : ''}${drops.length > 0 ? `; drops ${drops.map(v => `${v.x},${v.y},${v.z}`).join(' ')}` : ''}${front.length > 0 ? `; frontier ${front.map(v => `${v.x},${v.y},${v.z}`).join(' ')}` : ''}`)
+    if (DEBUG) console.warn(`[hops] L${st.level} #${expansions} depth ${st.depth} from ${curStart.x},${curStart.y},${curStart.z}: ${cur.status} path ${cur.path.length} best h ${bestH.toFixed(1)}; ${edges.length} edges in ${(performance.now() - tD).toFixed(0)} ms (${ctx.oracle.ticksFlown} ticks)${high.length > 0 ? `; vantages ${high.map(v => `${v.x},${v.y},${v.z}`).join(' ')}` : ''}${drops.length > 0 ? `; drops ${drops.map(v => `${v.x},${v.y},${v.z}`).join(' ')}` : ''}${front.length > 0 ? `; frontier ${front.map(v => `${v.x},${v.y},${v.z}`).join(' ')}` : ''}${wideFront.length > 0 ? `; wide ${wideFront.map(v => `${v.x},${v.y},${v.z}`).join(' ')}` : ''}`)
     const seenLand = new Set<string>()
     /** The round's best kept state (ctx.onStitched). */
     let roundBest: StitchState | null = null
@@ -740,7 +844,7 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
       // Mark a deferral only once its approach exists, so a failed approach cannot block a later one.
       if (defer) deferSeen.add(dk)
       const stall = score < bestSeen - PROGRESS_MIN ? 0 : (st.stall ?? st.depth) + 1
-      const pushed: StitchState = { stitched, cur: f, curStart: target, score, depth: st.depth + 1, level: 0, tailSkipped: false, rest: (region || defer) && rest !== null ? { x: rest.x, y: rest.y, z: rest.z } : null, under, tier: st.tier + (defer ? DEFER_TIER : 0), time, deferred: defer, stall }
+      const pushed: StitchState = { stitched, cur: f, curStart: target, score, depth: st.depth + 1, level: 0, tailSkipped: false, rest: (region || defer) && rest !== null ? { x: rest.x, y: rest.y, z: rest.z } : null, under, tier: st.tier, time, deferred: defer, stall, deferSub: defer || st.deferSub === true }
       frontier.push(pushed)
       if (DEBUG && defer) console.warn(`[hops]   deferred ${target.x},${target.y},${target.z} (tier ${pushed.tier})`)
       // The host cannot continue an ordinary planner path from a region-only rest; a deferral is not progress,
@@ -755,7 +859,7 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
     // The bot may already be following those legs, so another branch must wait for the whole path.
     if (ctx.onStitched !== undefined && roundBest !== null && bestDone === Infinity && roundBest.score < bestStreamed &&
         performance.now() - t0 >= STREAM_AFTER_MS) {
-      const order = (a: StitchState, b: StitchState): number => a.tier - b.tier || a.level - b.level || a.score - b.score || (a.time ?? 0) - (b.time ?? 0)
+      const order = (a: StitchState, b: StitchState): number => sortTier(a) - sortTier(b) || a.level - b.level || a.score - b.score || (a.time ?? 0) - (b.time ?? 0)
       const nextUp = frontier.reduce((m, s) => order(s, m) < 0 ? s : m, frontier[0])
       const hops = roundBest.stitched.filter(n => n.program !== null && n.program !== undefined)
       if (nextUp === roundBest && hops.length > streamedHops.length && streamedHops.every((q, k) => hops[k] === q)) {

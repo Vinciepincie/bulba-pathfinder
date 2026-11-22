@@ -67,7 +67,8 @@ export async function prepareWorld (ref: Bot, radius: number): Promise<void> {
     ['show_advancement_messages', 'false'], // was announceAdvancements
     ['spectators_generate_chunks', 'false'],
     ['log_admin_commands', 'false'],
-    ['fall_damage', 'true'],
+    // ARENA_FALL_DAMAGE=false reproduces parkour servers that disable it: no velocity reset after a drop.
+    ['fall_damage', process.env.ARENA_FALL_DAMAGE === 'false' ? 'false' : 'true'],
     ['drowning_damage', 'true'],
     ['fire_damage', 'true'],
     // No direct successor to doFireTick; 0 stops fire spreading near players,

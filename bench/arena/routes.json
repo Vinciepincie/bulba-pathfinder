@@ -983,7 +983,23 @@
         300,
         622
       ],
-      "notes": "ManaCube BlueVsOrange (Normal Mode), live bot copy 2026-11-20; course map data is NOT committed (courses/manifest-manacube.json, gitignored)"
+      "notes": "ManaCube BlueVsOrange (Challenge Mode since 2026-11-22: one rung fewer), live bot copy 2026-11-20; course map data is NOT committed (courses/manifest-manacube.json, gitignored)"
+    },
+    {
+      "id": "manacube-barn",
+      "name": "manacube-barn",
+      "scenario": "parkour-advanced",
+      "start": [
+        -571,
+        208,
+        452
+      ],
+      "end": [
+        -553,
+        250,
+        465
+      ],
+      "notes": "ManaCube Barn (Hard, Normal Mode), live bot copy 2026-11-22; course map data is NOT committed (courses/manifest-barn.json, gitignored)"
     }
   ]
 }
