@@ -386,6 +386,8 @@ interface StitchState {
   stall?: number
   /** Descends from a deferred landing: its expensive escalations wait behind the start-rest fallback. */
   deferSub?: boolean
+  /** The clock cut this follow-up's verification: its unverified tail is dropped, and expansion verifies it again. */
+  cut?: boolean
 }
 
 /** Sort tier: a deferral subtree keeps its parent's tier for cheap levels (0-2) and sorts its yaw/kick/pivot/beam
@@ -445,6 +447,10 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
     return r
   }
   let bans = 0
+  /** Path index of the first jump the wall clock kept the last verifiedPath call from checking, or -1. */
+  let cutAt = -1
+  /** Drop a clock-cut tail: an unchecked narrow jump is never stitched, streamed or scored. */
+  const cutTail = (r: RawSolveResult): RawSolveResult => ({ ...r, status: r.status === 'success' ? 'partial' : r.status, path: r.path.slice(0, cutAt) })
   /** Verify planner jumps on narrow footing, ban proven failures and re-solve the path.
    * Try the known rest first, then stand points; budget exhaustion alone is no verdict.
    * Skip momentum chains and slime bounces because their starts depend on the preceding flight. */
@@ -462,6 +468,7 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
         o.tickLimit = 0
       }
     }
+    cutAt = -1
     scan: for (let k = 0; k <= VERIFY_BANS; k++) {
       let prev = from
       for (let i = 0; i < r.path.length; i++) {
@@ -476,7 +483,8 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
         const offAim = offCellAim(p, n)
         const narrow = narrowJump(p, n)
         if (verifiedJumps.has(key) || (!offAim && !narrow)) continue
-        if (k === VERIFY_BANS || bans >= VERIFY_BANS_TOTAL || performance.now() >= ctx.deadline) return attachAims(r, from)
+        if (k === VERIFY_BANS || bans >= VERIFY_BANS_TOTAL) return attachAims(r, from)
+        if (performance.now() >= ctx.deadline) { cutAt = i; return attachAims(r, from) }
         const tV = performance.now()
         const fromRest = i === 0 && rest !== null
         let res: { found: boolean, complete: boolean, prog?: HopProgram } = { found: false, complete: false }
@@ -496,12 +504,15 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
             res = attempt(VERIFY_BEAM_TICKS, () => o.hop([p.x, p.y, p.z], [n.x, n.y, n.z], ctx.deadline, 'beam'))
           }
         }
-        verifiedJumps.add(key)
-        const verdict = res.found ? 'flies' : !res.complete ? 'no verdict' : 'none, banned'
+        // An attempt the clock ended is no verdict of any kind: the jump stays unchecked.
+        const clockCut = !res.found && !res.complete && performance.now() >= ctx.deadline
+        if (!clockCut) verifiedJumps.add(key)
+        const verdict = res.found ? 'flies' : clockCut ? 'cut by the clock' : !res.complete ? 'no verdict' : 'none, banned'
         if (DEBUG) {
           const via = fromRest ? ` from ${(rest as XYZ).x.toFixed(2)},${(rest as XYZ).y.toFixed(2)},${(rest as XYZ).z.toFixed(2)}` : ''
           console.warn(`[hops]   verify ${p.x},${p.y},${p.z} -> ${n.x},${n.y},${n.z}${n.run === true ? ' (run)' : ''}${via}: ${verdict}${beamed ? ' (beam)' : ''} (${(performance.now() - tV).toFixed(0)} ms)`)
         }
+        if (clockCut) { cutAt = i; return attachAims(r, from) }
         if (res.found && offAim) {
           // The executor drops a live program (start set) on a planned node: attach a stand-point program.
           let prog = res.prog
@@ -611,6 +622,7 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
     const st = frontier.shift() as StitchState
     let cur = st.cur
     const curStart = st.curStart
+    let cutNow = false
     if (cur.status === 'success') {
       const path = [...st.stitched, ...cur.path]
       let cost = 0
@@ -640,7 +652,7 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
     expansions++
     // Compute goal-side candidates before a re-solve can overwrite the first search's reach.
     const sideNow = st.rest === null && (st.level === 2 || st.level === 3) ? sideOf() : null
-    if (!st.under && (reachedFor === null || !sameCell(reachedFor, curStart))) {
+    if (!st.under && (reachedFor === null || !sameCell(reachedFor, curStart) || st.cut === true)) {
       // Restore reach after follow-ups, using only a budget share so a flooding search cannot consume all remaining time.
       const resolve = (): RawSolveResult => ctx.solve(curStart, Math.max(FOLLOW_UP_MIN_MS, (ctx.deadline - performance.now()) * DISCOVER_SHARE))
       cur = resolve()
@@ -648,6 +660,7 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
       visited += cur.visitedNodes
       generated += cur.generatedNodes
       cur = verifiedPath(curStart, st.rest, cur, resolve)
+      if (cutAt >= 0) { cur = cutTail(cur); cutNow = true }
     }
     const bestH = h(last(cur, curStart))
     const sources: XYZ[] = [curStart, ...cur.path.map(n => ({ x: n.x, y: n.y, z: n.z }))].slice(-SOURCES)
@@ -735,7 +748,7 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
     } else {
       edges = ctx.oracle.discover(sources, ctx.heuristic, share(), ctx.reached, EDGES, 'beam')
     }
-    if (st.rest === null && st.level < 4 && st.dropsOnly !== true) frontier.push({ ...st, cur, level: st.level + 1, tailSkipped, deferL0: deferNext, dropsOnly: undefined })
+    if (st.rest === null && st.level < 4 && st.dropsOnly !== true) frontier.push({ ...st, cur, level: st.level + 1, tailSkipped, deferL0: deferNext, dropsOnly: undefined, cut: cutNow })
     if (DEBUG) console.warn(`[hops] L${st.level} #${expansions} depth ${st.depth} from ${curStart.x},${curStart.y},${curStart.z}: ${cur.status} path ${cur.path.length} best h ${bestH.toFixed(1)}; ${edges.length} edges in ${(performance.now() - tD).toFixed(0)} ms (${ctx.oracle.ticksFlown} ticks)${high.length > 0 ? `; vantages ${high.map(v => `${v.x},${v.y},${v.z}`).join(' ')}` : ''}${drops.length > 0 ? `; drops ${drops.map(v => `${v.x},${v.y},${v.z}`).join(' ')}` : ''}${front.length > 0 ? `; frontier ${front.map(v => `${v.x},${v.y},${v.z}`).join(' ')}` : ''}${wideFront.length > 0 ? `; wide ${wideFront.map(v => `${v.x},${v.y},${v.z}`).join(' ')}` : ''}`)
     const seenLand = new Set<string>()
     /** The round's best kept state (ctx.onStitched). */
@@ -775,7 +788,18 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
       const mayDefer = deferable && !deferSeen.has(dk)
       // Verify only keepable follow-ups; banning a move cannot improve their heuristic progress.
       // A deferral's follow-up is never stitched: its next hop takes off from the exact rest.
-      if (!under && (f.status === 'success' || h(last(f, target)) < bestH || region)) f = verifiedPath(target, rest, f, () => ctx.solve(target, Math.max(FOLLOW_UP_MIN_MS, (ctx.deadline - performance.now()) / (edges.length - ei + 1))))
+      let cut = false
+      if (!under && (f.status === 'success' || h(last(f, target)) < bestH || region)) {
+        const again = (): RawSolveResult => ctx.solve(target, Math.max(FOLLOW_UP_MIN_MS, (ctx.deadline - performance.now()) / (edges.length - ei + 1)))
+        f = verifiedPath(target, rest, f, again)
+        // A hop that already earns the progress extension (or reached the goal) takes it now, to finish the check the clock cut.
+        if (cutAt >= 0 && (f.status === 'success' || h(target) < bestSeen - PROGRESS_MIN) && performance.now() < hardDeadline) {
+          ctx.deadline = Math.max(ctx.deadline, Math.min(hardDeadline, performance.now() + PROGRESS_STEP_MS))
+          if (DEBUG) console.warn(`[hops]   verification cut at ${target.x},${target.y},${target.z}: extended`)
+          f = verifiedPath(target, rest, f, again)
+        }
+        if (cutAt >= 0) { f = cutTail(f); cut = true }
+      }
       const score = f.status === 'success' ? -Infinity : h(last(f, target))
       const pk = region && rest !== null ? placeKey(target, rest) : ''
       if (DEBUG) console.warn(`[hops]   cand ${e.fromX},${e.fromY},${e.fromZ} -> ${target.x},${target.y},${target.z} ${prog.family} ${prog.ticks}t${rest !== null ? ` rest ${rest.x.toFixed(2)},${rest.y.toFixed(2)},${rest.z.toFixed(2)}${under ? ' UNDER' : ''}` : ''}: follow-up ${f.status} visited ${f.visitedNodes} best h ${score.toFixed(1)}`)
@@ -818,7 +842,7 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
           visited += up.visitedNodes
           generated += up.generatedNodes
           up = verifiedPath(curStart, st.rest, up, way)
-          if (up.status !== 'success') continue
+          if (up.status !== 'success' || cutAt >= 0) continue
           addChunks(up)
           prefix = up.path
         }
@@ -844,7 +868,7 @@ export function stitchHops (first: RawSolveResult, start: XYZ, ctx: HopPipelineC
       // Mark a deferral only once its approach exists, so a failed approach cannot block a later one.
       if (defer) deferSeen.add(dk)
       const stall = score < bestSeen - PROGRESS_MIN ? 0 : (st.stall ?? st.depth) + 1
-      const pushed: StitchState = { stitched, cur: f, curStart: target, score, depth: st.depth + 1, level: 0, tailSkipped: false, rest: (region || defer) && rest !== null ? { x: rest.x, y: rest.y, z: rest.z } : null, under, tier: st.tier, time, deferred: defer, stall, deferSub: defer || st.deferSub === true }
+      const pushed: StitchState = { stitched, cur: f, curStart: target, score, depth: st.depth + 1, level: 0, tailSkipped: false, rest: (region || defer) && rest !== null ? { x: rest.x, y: rest.y, z: rest.z } : null, under, tier: st.tier, time, deferred: defer, stall, deferSub: defer || st.deferSub === true, cut }
       frontier.push(pushed)
       if (DEBUG && defer) console.warn(`[hops]   deferred ${target.x},${target.y},${target.z} (tier ${pushed.tier})`)
       // The host cannot continue an ordinary planner path from a region-only rest; a deferral is not progress,

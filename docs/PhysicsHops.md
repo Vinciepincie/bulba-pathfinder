@@ -221,7 +221,11 @@ Live re-searches and replans preserve that required resting region too.
 Before stitching a planner jump onto or off a narrow strip, `verifiedPath`
 tries it in physics. An exhausted search can ban that directed edge and
 re-solve without removing the whole cell. A spent budget is not evidence
-that the jump is impossible. An aimed planner jump onto wide footing whose
+that the jump is impossible. A check the wall clock ends is no verdict
+either: the jump stays unchecked, and the follow-up is cut before it so it
+is never stitched, streamed or scored. A hop that already earns the progress
+extension takes it at that point and finishes the check (`mcc-8-2` on a busy
+machine otherwise planned through a jump it had not finished disproving). An aimed planner jump onto wide footing whose
 shifted landing centre leaves its cell (a 0.65 shift past a lone block's edge,
 with no stand at that height near the edge of the next cell) is verified the
 same way, and when it flies it is replaced by the verified program: the gait
@@ -263,6 +267,13 @@ create clearance for a jump from a rest flush against a wall. Line-up only
 measures horizontal distance, so a body grounded more than a jump below the
 start (it fell off the approach) replans instead of lining up under the start
 and firing a flight it cannot fly.
+
+A planner jump without a program can leave the body with no flight from
+where it landed. Once the live search has failed and the line-up has nothing
+to do in a tick, the executor searches the support's other stands at once
+and lines up for the program it finds (`manacube-barn`'s run-up jumps off
+fence tops). It used to wait for the stall timer first. A miss changes
+nothing: the later search and its give-up verdict run as before.
 
 Replay reproduces the executor's look rounding in 0.15-degree steps. A
 kernel-selected flight uses its verified controls through touchdown;

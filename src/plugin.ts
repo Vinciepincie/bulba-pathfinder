@@ -172,6 +172,8 @@ const CHAIN_PICK_BUDGET = 250_000
 const CHAIN_LOST = process.env.PF_CHAIN_LOST !== '0'
 /** Enables abandoning a take-off when the lined-up search proves no flight lands. */
 const LINED_GIVEUP = process.env.PF_LINED_GIVEUP !== '0'
+/** Enables the lined-up search as soon as the live take-off search fails, instead of after the wedge timer. */
+const LINED_EARLY = process.env.PF_LINED_EARLY !== '0'
 /** Enables installing stitched hop legs as the search finds them. */
 const STREAM_STITCH = process.env.PF_STREAM_STITCH !== '0'
 /** Enables taking a new mid-flight path up from the committed landing. */
@@ -506,6 +508,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let linedSearched: unknown = null
     /** A program installed by the lined-up search skips a duplicate search from the same body state. */
     let linedInstalled: unknown = null
+    /** The node the early lined-up search ran for (LINED_EARLY): once per node. */
+    let linedEarly: unknown = null
     /** What a take-off search found this tick (PhysicsSim.hopNote), for the exec trace. */
     let takeoffNote = ''
     /** Sneak latched by fullStop to hold the body on a climbable (released when a path is installed). */
@@ -1354,6 +1358,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         if (PREFIX_RETRY_CAP && prefixRetried.has(n0 as Move)) prefixRetried.add(landing)
         if (takeoffSearched === n0) takeoffSearched = landing
         if (linedSearched === n0) linedSearched = landing
+        if (linedEarly === n0) linedEarly = landing
         // A chain node retains ownership of its in-flight controls.
         if (chainNode === n0) chainNode = landing
       }
@@ -5644,6 +5649,28 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         }
         if (runBack || runIn) creep = false
 
+        // The live search found no flight and the line-up has nothing to do this tick: search the
+        // support's other stands now, not after the wedge timer. This tick still waits under the support
+        // hold; a miss leaves the later lined search and its give-up verdict untouched.
+        let linedHit = false
+        if (LINED_EARLY && kernelTakeoff && parkourNode && grounded && !creep && !runBack && !runIn && !stepBack && !onIce &&
+            !climbing && !swimming && takeoffSearched === nextPoint && linedEarly !== nextPoint && linedSearched !== nextPoint &&
+            (nextPoint as Move).chain !== true && physics.hopLinedUp !== undefined) {
+          linedEarly = nextPoint
+          if (cachedLut !== null) physics.setShapeTables?.(cachedLut)
+          const lined = physics.hopLinedUp((nextPoint as Move).cell, TAKEOFF_LINED_TICKS)
+          takeoffNote += ' | early ' + (physics.hopNote ?? '')
+          if (lined !== null) {
+            ;(nextPoint as Move).program = lined
+            linedSearched = nextPoint
+            linedInstalled = nextPoint
+            progNode = null
+            jumpStillTicks = 0
+            lastNodeTime = performance.now()
+            linedHit = true
+          }
+        }
+
         // Aim along the flight's centre line to correct lateral error during line-up.
         // Mirror the rear aim through the body so backing converges on that line too.
         if (parkourNode && grounded && takeoffCap > 0 && creepCell !== null && (runBack || runIn || creep)) {
@@ -5670,7 +5697,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         const attemptsDone = runUpAttempts >= (thinTakeoff ? 0 : narrowSupport || !stateMovements.allowRunUp ? 1 : (nextPoint as Move).run ? RUN_UP_ATTEMPTS : 1)
         // An edge guard holding creep still means the requested lip is beyond the support.
         const creepStalled = creep && stillTicks >= 3
-        const lipWait = parkourNode && grounded && !inFlight && !runBack && !runIn && !stepBack &&
+        const lipWait = !linedHit && parkourNode && grounded && !inFlight && !runBack && !runIn && !stepBack &&
           (!creep || creepStalled) && takeoffCap > 0 && runUpPhase === 0 && attemptsDone
         lipWaitTicks = lipWait ? lipWaitTicks + 1 : 0
         if (lipWaitTicks > LIP_WAIT_TICKS) {
