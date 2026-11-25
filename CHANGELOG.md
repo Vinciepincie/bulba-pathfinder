@@ -3,6 +3,23 @@
 This project follows [semantic versioning](https://semver.org/). Before 1.0, a minor version can break the API.
 `bulba-pathfinder/internals` and `PF_*` environment variables carry no stability promise at any version.
 
+## Unreleased
+
+### Changed
+
+- Ladder towers are faster and fail less. The bot catches ladders around pillars and from side ledges, takes the
+  highest rung worth catching, switches to the ladder of the next column on the same wall, and no longer climbs back
+  down to a node a sideways climb has already risen past. It only presses onto a ladder's top when leaving it would
+  not land carried.
+- Jumps whose landing is narrow hold the landing on servers without fall damage, where no velocity reset stops the
+  bot.
+- A take-off that fails its first search tries the other stands at once instead of after a stall.
+- A long plan whose hop checks run out of time no longer goes through a jump that was never checked.
+
+### Fixed
+
+- `allowStopSnap` no longer centres the bot into a ladder's plate or a fence post beside it.
+
 ## 0.2.0 (2026-11-13)
 
 ### Added
