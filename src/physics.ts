@@ -7,7 +7,7 @@ import type { SimControl } from 'prismarine-physics'
 import type { Bot } from 'mineflayer'
 import { Vec3 } from 'vec3'
 import { carryCode, CARRY_W_NONE, CARRY_S_NONE } from './shapes.js'
-import { PlayerSim, SIM, newBody, simTablesFromLut, setVanillaJump } from './playerSim.js'
+import { PlayerSim, SIM, newBody, copyBody, simTablesFromLut, setVanillaJump } from './playerSim.js'
 import type { SimBody, SimGrid, SimWorld } from './playerSim.js'
 import { gaitSearch, kWalkable, GRAZE_YAW, HOP_MAX_DIP, EASE_NEVER, GAIT_CATCH, HURT_TICKS } from './gaitSearch.js'
 import type { GaitNode, GaitPick } from './gaitSearch.js'
@@ -17,6 +17,7 @@ import { HopOracle, ONE_FLIGHT_REACH, LANE_KICK_TICKS, LIVE_PREFIX, LIVE_PREFIX_
 import type { HopProgram } from './hopOracle.js'
 import { FALL_VETO } from './fallDamage.js'
 import { isVineClimbable, physicsClimbsVines } from './movements.js'
+import { climbHeading } from './climbHold.js'
 
 /** prismarine-physics' sprinting modifier id (index.js physics.sprintingUUID). */
 const SPRINTING_UUID = '662a6b8d-da3e-4c1c-8813-96ea6097278d'
@@ -25,6 +26,9 @@ type Controller = (state: PlayerState, tick: number) => void
 
 /** Horizontal speed above which a landing brake holds back against the velocity; below it sneak coasts to rest. */
 export const BRAKE_SLOW = 0.1
+/** Rollout horizon and the longest hold a ladder column switch searches before its push (climbTransfer). */
+const TRANSFER_TICKS = 40
+const TRANSFER_HOLD = 16
 /** Ticks holdsOn coasts a body to rest: 0.546^20 of a speed is left on ordinary ground, a tenth of it on ice. */
 const HOLD_COAST_TICKS = 20
 type Refusal = (state: PlayerState) => boolean
@@ -814,6 +818,75 @@ export class PhysicsSim {
   }
 
   private readonly carryProbe = newBody(0, 0, 0)
+
+  /** Jump alone climbs a ladder from 1.14 (prismarine-physics climbUsingJump); before that it needs wall contact. */
+  private jumpClimbs (): boolean {
+    const v = (this.bot as unknown as { registry?: { version?: Record<string, unknown> } }).registry?.version
+    const ge = v?.['>='] as ((x: string) => boolean) | undefined
+    return ge === undefined || ge.call(v, '1.14')
+  }
+  private readonly transferBody = newBody(0, 0, 0)
+  private readonly transferCtl = { forward: true, back: false, left: false, right: false, jump: true, sprint: false, sneak: false, hx: 0, hz: 1 }
+
+  /**
+   * Ladder column switch along wall (wx, wz) up to the climb node `node` in the neighbouring column. Kernel rollouts
+   * hold the current column for d ticks (climb hold), push across with jump held, then hold the new column. Success is
+   * the executor's arrival box for the node (0.35 across, within `dy` of its height) while still on the ladder.
+   * Returns this tick's choice from the fastest success, or null. 1.14+ only: before that a ladder climbs on wall
+   * contact alone, which the kernel's jump-held climb does not model.
+   */
+  climbTransfer (node: { x: number, y: number, z: number }, dy: number, wx: number, wz: number): { push: boolean, hx: number, hz: number, ticks: number } | null {
+    const k = this.getKernel()
+    if (k === null || !this.jumpClimbs()) return null
+    const b0 = this.kBodyNow()
+    const ax = wz !== 0 ? 1 : 0
+    const az = wx !== 0 ? 1 : 0
+    const col = [Math.floor(node.x), Math.floor(node.z)]
+    const side = ((col[0] + 0.5 - b0.x) * ax + (col[1] + 0.5 - b0.z) * az) > 0 ? 1 : -1
+    const inCol0 = Math.floor(b0.x) === col[0] && Math.floor(b0.z) === col[1]
+    const c = this.transferCtl
+    let best = -1
+    const roll = (hold: number, diag: boolean): number => {
+      const b = copyBody(this.transferBody, b0)
+      for (let t = 0; t <= TRANSFER_TICKS && (best < 0 || t < best); t++) {
+        const inCol = Math.floor(b.x) === col[0] && Math.floor(b.z) === col[1]
+        if (inCol && Math.abs(b.x - node.x) <= 0.35 && Math.abs(b.z - node.z) <= 0.35 && Math.abs(node.y - b.y) <= dy && k.onClimbable(b)) return t
+        if (t === TRANSFER_TICKS) break
+        if (inCol || t < hold) {
+          climbHeading(c as never, b, wx, wz)
+        } else {
+          const hx = ax * side + (diag ? wx : 0)
+          const hz = az * side + (diag ? wz : 0)
+          const l = Math.hypot(hx, hz)
+          c.hx = hx / l
+          c.hz = hz / l
+        }
+        k.step(b, c as never)
+        // Standing on a plate top or dropping off the ladder is not the switch.
+        if (b.onGround || b.inLiquid || b.y < b0.y - 0.5) return -1
+      }
+      return -1
+    }
+    let bestHold = 0
+    let bestDiag = false
+    for (let hold = 0; hold <= TRANSFER_HOLD; hold++) {
+      for (const diag of [false, true]) {
+        const t = roll(hold, diag)
+        if (t >= 0 && (best < 0 || t < best)) { best = t; bestHold = hold; bestDiag = diag }
+      }
+      if (best >= 0 && best <= hold) break
+    }
+    if (best < 0) return null
+    // This tick's control is tick 0 of the winner: a held climb, or the climb once inside the new column.
+    if (bestHold > 0 || inCol0) {
+      climbHeading(c as never, b0, wx, wz)
+      return { push: false, hx: c.hx, hz: c.hz, ticks: best }
+    }
+    const hx = ax * side + (bestDiag ? wx : 0)
+    const hz = az * side + (bestDiag ? wz : 0)
+    const l = Math.hypot(hx, hz)
+    return { push: true, hx: hx / l, hz: hz / l, ticks: best }
+  }
 
   /**
    * Detect onGround with no support after vertical motion hits an edge and

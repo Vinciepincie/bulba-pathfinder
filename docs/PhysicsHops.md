@@ -248,6 +248,19 @@ Leaving a ladder's top, the executor presses onto the 3/16 strip only when a
 rollout of the plain exit (a sprint at the next node) would not touch down
 at the top's level. An exit that lands keeps its momentum.
 
+Climbing into the ladder of the neighbouring column on the same wall, the
+body must cross the column boundary while its feet are at a height where both
+columns have a rung; with no shared rung (one ladder ends where the next
+begins) the crossing must coincide with the feet passing that height. Each
+tick, kernel rollouts hold the current column for 0 to 16 ticks, then push
+across with jump held, and the executor takes this tick's control from the
+fastest rollout that reaches the next node's arrival box on the ladder. The
+switch stays latched to that node until it retires, so no other ladder branch
+takes over halfway across. It runs only from 1.14 on, where jump alone climbs;
+before that the climb needs wall contact, which the kernel does not model. It
+is skipped for the final rung and for a ladder top a jump has to stand on.
+PF_CLIMB_TRANSFER=0 disables it.
+
 ## Live searches and replay
 
 [src/physics.ts](../src/physics.ts) and [src/plugin.ts](../src/plugin.ts)

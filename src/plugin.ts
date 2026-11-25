@@ -130,6 +130,10 @@ const TOPOUT_BAND = 0.6
 const TOPOUT_GATE = process.env.PF_TOPOUT_GATE !== '0'
 /** Step back onto a narrow top after a landing that ended the tick beyond its edge (physics.relatch). */
 const RELATCH = process.env.PF_RELATCH !== '0'
+/** Enables the ladder column switch chosen by kernel rollouts (physics.climbTransfer). */
+const CLIMB_TRANSFER = process.env.PF_CLIMB_TRANSFER !== '0'
+/** A climb node retires within this height under it (the executor's arrival box, abs(dy) < 1). */
+const CLIMB_TRANSFER_RETIRE = 0.99
 /** Learn that the server has no fall damage (no velocity reset after UNHURT_TRUST landings predicted to hurt) and stop waiting for it.
  * Opt-in (PF_UNHURT_LEARN=1): it recovers 0.4 to 0.5 s on drop-heavy routes, but arriving earlier can outrun a live take-off search. */
 const UNHURT_LEARN = process.env.PF_UNHURT_LEARN === '1'
@@ -510,6 +514,9 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let linedInstalled: unknown = null
     /** The node the early lined-up search ran for (LINED_EARLY): once per node. */
     let linedEarly: unknown = null
+    /** The climb node a ladder column switch is steering to, and the wall it climbs (CLIMB_TRANSFER). */
+    let xferNode: unknown = null
+    let xferWall: [number, number] | null = null
     /** What a take-off search found this tick (PhysicsSim.hopNote), for the exec trace. */
     let takeoffNote = ''
     /** Sneak latched by fullStop to hold the body on a climbable (released when a path is installed). */
@@ -4761,6 +4768,64 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             climbing = true
             traverse = true
             descend = true
+          }
+        }
+      }
+
+      // Rising into the ladder of the next column along the same wall: hold or push across, as a kernel rollout
+      // says reaches that column's climb soonest. It owns the ticks around the first column's top, so top-out waits.
+      // Once it has steered toward a node it stays latched to it until that node retires (or no rollout succeeds).
+      const xferLatched = xferNode === nextPoint && xferWall !== null
+      const after = path.length > 1 ? path[1] as Move : null
+      if (CLIMB_TRANSFER && CLIMB_HOLD_ENABLED && !swimming && !descend && !traverse && airborne && !kernelHop && !biasFlight && jumpScript === null &&
+          physics.climbTransfer !== undefined && (xferLatched || nextPoint.y > p.y + 0.5) && bot.entity.velocity.y > -0.2 &&
+          (nextPoint as Move).parkour !== true && (nextPoint as Move).chain !== true &&
+          // Not the final rung (it retires only at goal height), nor a ladder top a jump must stand on.
+          after !== null && !(after.parkour === true && (after.program === null || after.program === undefined))) {
+        let wall: [number, number] | null = xferLatched ? xferWall : null
+        if (!xferLatched) {
+          const fy = Math.floor(p.y + 0.001)
+          const px = Math.floor(p.x)
+          const pz = Math.floor(p.z)
+          const cell = (nextPoint as Move).cell
+          const nx = cell !== undefined ? cell[0] : Math.floor(nextPoint.x)
+          const nz = cell !== undefined ? cell[2] : Math.floor(nextPoint.z)
+          const cy = cell !== undefined ? cell[1] : Math.floor(nextPoint.y + 0.001)
+          // Climbing this column: the previous node retired in it.
+          const fromColumn = prevRetired !== null && Math.floor(prevRetired.x) === px && Math.floor(prevRetired.z) === pz
+          const feetT = bot.blockAt(new Vec3(p.x, fy, p.z)) as BlockLike | null
+          const below = bot.blockAt(new Vec3(p.x, fy - 1, p.z)) as BlockLike | null
+          const hold = feetT !== null && climbableIds.has(feetT.type) ? feetT : below !== null && climbableIds.has(below.type) ? below : null
+          const w = fromColumn && hold !== null ? climbWall(hold, new Vec3(p.x, hold === feetT ? fy : fy - 1, p.z)) : null
+          // A neighbour along the wall, not across it.
+          const along = w !== null && Math.abs(nx - px) + Math.abs(nz - pz) === 1 && (nx - px) * w[0] + (nz - pz) * w[1] === 0
+          // The node's rung (under its cell, or in it under a low ceiling) hangs on the same wall.
+          for (const ty of along ? [cy - 1, cy] : []) {
+            const target = bot.blockAt(new Vec3(nx, ty, nz)) as BlockLike | null
+            const tWall = target !== null && climbableIds.has(target.type) ? climbWall(target, new Vec3(nx + 0.5, ty, nz + 0.5)) : null
+            if (tWall !== null && w !== null && tWall[0] === w[0] && tWall[1] === w[1]) { wall = w; break }
+          }
+        }
+        if (wall !== null) {
+          if (cachedLut !== null) physics.setShapeTables?.(cachedLut)
+          const r = physics.climbTransfer(nextPoint, CLIMB_TRANSFER_RETIRE, wall[0], wall[1])
+          if (execTraceFile !== null) takeoffNote = `xfer ${r === null ? 'none' : `${r.push ? 'push' : 'hold'} ${r.ticks}t`}`
+          if (r !== null) {
+            xferNode = nextPoint
+            xferWall = wall
+            hopHold = false
+            bot.look(Math.atan2(-r.hx, -r.hz), 0, true)
+            bot.setControlState('forward', true)
+            bot.setControlState('back', false)
+            bot.setControlState('left', false)
+            bot.setControlState('right', false)
+            bot.setControlState('jump', true)
+            climbKeysHeld = true
+            bot.setControlState('sprint', false)
+            bot.setControlState('sneak', false)
+            execBranch = r.push ? 'transfer' : 'transfer-hold'
+            futile(swimming)
+            return
           }
         }
       }

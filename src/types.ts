@@ -332,6 +332,7 @@ export interface PhysicsLike {
   /** Whether braking against the velocity, then coasting under sneak, keeps the body on its support. */
   brakeHolds? (ticks?: number, maxDrop?: number): boolean
   /** From a latched landing, whether walking toward `at` steps the body back onto its support: the sprint setting that does, or null. */
+  climbTransfer? (node: { x: number, y: number, z: number }, dy: number, wx: number, wz: number): { push: boolean, hx: number, hz: number, ticks: number } | null
   relatch? (at: { x: number, y: number, z: number }, max?: number): boolean | null
   /** Find a program from rest at a supported point in the body's current node. */
   hopLinedUp? (cell: readonly [number, number, number], budgetTicks: number): import('./hopOracle.js').HopProgram | null
