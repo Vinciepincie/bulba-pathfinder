@@ -261,6 +261,15 @@ before that the climb needs wall contact, which the kernel does not model. It
 is skipped for the final rung and for a ladder top a jump has to stand on.
 PF_CLIMB_TRANSFER=0 disables it.
 
+A sideways move along a ladder wall keeps climbing, so the body can rise past
+a level node before it is within 0.35 of it. Such a node retires once the body
+is inside its column above it, on a climbable, when one of the next four nodes,
+reached through plain ladder nodes without a planned step down (that may be
+the way under a beam), is higher than the body, and the next node's column has
+room for the body at its present height. Without this the
+executor climbs back down to the node and then up again (mcc-3-1 10.7 s to
+9.5 s). PF_CLIMB_PAST=0 disables it.
+
 ## Live searches and replay
 
 [src/physics.ts](../src/physics.ts) and [src/plugin.ts](../src/plugin.ts)

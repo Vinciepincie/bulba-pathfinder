@@ -134,6 +134,10 @@ const RELATCH = process.env.PF_RELATCH !== '0'
 const CLIMB_TRANSFER = process.env.PF_CLIMB_TRANSFER !== '0'
 /** A climb node retires within this height under it (the executor's arrival box, abs(dy) < 1). */
 const CLIMB_TRANSFER_RETIRE = 0.99
+/** Retire a ladder node the body has risen past when the ladder nodes after it climb above the body. */
+const CLIMB_PAST = process.env.PF_CLIMB_PAST !== '0'
+/** How many following nodes CLIMB_PAST looks through for one above the body. */
+const CLIMB_PAST_NODES = 4
 /** Learn that the server has no fall damage (no velocity reset after UNHURT_TRUST landings predicted to hurt) and stop waiting for it.
  * Opt-in (PF_UNHURT_LEARN=1): it recovers 0.4 to 0.5 s on drop-heavy routes, but arriving earlier can outrun a live take-off search. */
 const UNHURT_LEARN = process.env.PF_UNHURT_LEARN === '1'
@@ -1959,6 +1963,32 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       return null
     }
 
+    function cellOf (n: Move): readonly [number, number, number] {
+      return n.cell ?? [Math.floor(n.x), Math.floor(n.y + 0.001), Math.floor(n.z)]
+    }
+
+    /** A plain climb node: its planner cell (or the one below) is climbable, nothing to dig, place or jump. */
+    function isLadderNode (n: Move): boolean {
+      if (n.parkour || n.chain === true || n.toBreak.length > 0 || n.toPlace.length > 0 ||
+          (n.program !== null && n.program !== undefined) || (n.via !== null && n.via !== undefined)) return false
+      const c = cellOf(n)
+      for (const y of [c[1], c[1] - 1]) {
+        const b = bot.blockAt(new Vec3(c[0], y, c[2])) as BlockLike | null
+        if (b !== null && climbableIds.has(b.type)) return true
+      }
+      return false
+    }
+
+    /** No solid block in the node's column over a body standing at feet height y (climbables are passable). */
+    function fitsAtHeight (n: Move, y: number): boolean {
+      const c = cellOf(n)
+      for (let yy = Math.floor(y + 0.001); yy <= Math.floor(y + 1.8); yy++) {
+        const b = bot.blockAt(new Vec3(c[0], yy, c[2])) as BlockLike | null
+        if (b !== null && !climbableIds.has(b.type) && b.shapes.length > 0) return false
+      }
+      return true
+    }
+
     function holeBeyond (node: Move, from: Vec3): boolean {
       const v = bot.entity.velocity
       let ux = v.x
@@ -3491,6 +3521,23 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             path[1].y > nextPoint.y && Math.floor(path[1].x) === Math.floor(nextPoint.x) && Math.floor(path[1].z) === Math.floor(nextPoint.z)) {
           const feet = bot.blockAt(p) as BlockLike | null
           passed = feet !== null && climbableIds.has(feet.type)
+        }
+        // A sideways climb rises past its level node; when the ladder nodes after it climb above the body anyway,
+        // going back down to that node is wasted.
+        if (CLIMB_PAST && !passed && !swimming && path.length > 1 && caughtNow && dy < 0 &&
+            Math.abs(dx) <= 0.35 && Math.abs(dz) <= 0.35 && isLadderNode(nextPoint)) {
+          const feet = bot.blockAt(p) as BlockLike | null
+          // A sideways next node must have room for the body at its present height (not only at the planned one).
+          if (feet !== null && climbableIds.has(feet.type) && fitsAtHeight(path[1] as Move, p.y)) {
+            // Stop at a planned step down: it may be the way under a beam.
+            let cy = cellOf(nextPoint as Move)[1]
+            for (let i = 1; i < path.length && i <= CLIMB_PAST_NODES && isLadderNode(path[i] as Move); i++) {
+              const ny = cellOf(path[i] as Move)[1]
+              if (ny < cy) break
+              cy = ny
+              if (path[i].y > p.y) { passed = true; break }
+            }
+          }
         }
         const overDip = !caughtNow && dy < 0 && -dy <= HOP_ARRIVE_DY && path.length > 1 &&
           (nextPoint as { parkour?: boolean }).parkour !== true &&
