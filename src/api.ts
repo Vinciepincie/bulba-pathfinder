@@ -54,6 +54,64 @@ export interface PathStoppedError extends Error {
   reason: PathStopReason
 }
 
+/** The step a route's program is on, read by pf on each route tick. */
+export interface RouteStepInfo {
+  i: number
+  kind: string
+  phase: string
+}
+
+/** What a route's program resolves with; `followRoute` resolves with this very value. */
+export interface RouteRunResult {
+  ok: boolean
+  reason?: string
+  detail?: string
+}
+
+/**
+ * A route the caller drives itself, in its own physics wrapper. pf writes nothing while it runs.
+ * `run` is called once, with a signal pf aborts when the route must end.
+ */
+export interface RouteHost<T extends RouteRunResult = RouteRunResult> {
+  run: (signal: AbortSignal) => Promise<T>
+  /** Synchronous; null once the program has ended. */
+  step: () => RouteStepInfo | null
+}
+
+export interface FollowRouteOptions {
+  /** Aborting it aborts the signal `run` was given. */
+  signal?: AbortSignal
+}
+
+/** Why `followRoute` refused to open a route. Nothing was run and nothing was written. */
+export type RouteRefusedCode =
+  /** The instance was not created with `routeHosting: true`. */
+  | 'route_hosting_off'
+  /** A route is already open. */
+  | 'route_active'
+  /** The plugin was disposed or the connection ended. */
+  | 'ended'
+  /** The `signal` was already aborted. */
+  | 'aborted'
+  /** pf has a goal, a path or a solve of its own. */
+  | 'pf_busy'
+  /** An interrupt is held. */
+  | 'interrupt_held'
+  /** An interrupt request is waiting. */
+  | 'interrupt_wanted'
+  /** A fall episode is open. */
+  | 'fall_active'
+  /** A bucket is staged for a planned clutch drop. */
+  | 'fall_staged'
+  /** pf still coasts, brakes or holds a climbable after its own last stop. */
+  | 'pf_leftover'
+
+/** The error `followRoute` rejects with when it refuses a route. */
+export interface RouteRefusedError extends Error {
+  name: 'RouteRefused'
+  code: RouteRefusedCode
+}
+
 /** Everything the pathfinder emits on the bot. */
 export interface PathfinderEvents {
   goal_reached: (goal: Goal) => void
@@ -149,6 +207,14 @@ export interface Pathfinder {
   isMining: () => boolean
   isBuilding: () => boolean
   bestHarvestTool: (block: unknown) => unknown
+
+  /** True only on an instance created with `routeHosting: true`. */
+  readonly routeHosting: boolean
+  /**
+   * Host a route the caller drives: resolves with what `host.run` resolved, or rejects with its error.
+   * Rejects with a `RouteRefused` error, before `run` is called, when pf cannot stand aside now.
+   */
+  followRoute: <T extends RouteRunResult>(host: RouteHost<T>, options?: FollowRouteOptions) => Promise<T>
 
   /** Plan on the worker without moving the bot or touching the current goal. */
   computePath: (goal: Goal, options?: ComputePathOptions) => Promise<ComputedPathResult>

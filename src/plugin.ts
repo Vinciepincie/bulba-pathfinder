@@ -52,7 +52,9 @@ import { bindLifecycle, fmt, resolveBlock, toVec3, inReach } from './actions/rea
 import { throwIfAborted } from './actions/dig.js'
 import { GoalLookAtBlock, GoalNear } from './goals.js'
 import type { ComputePathOptions, PathfinderOptions, GoalDescriptor, PhysicsLike, GotoOptions, GaitDrive } from './types.js'
-import type { PathStopReason, PathStoppedError } from './api.js'
+import type {
+  FollowRouteOptions, PathStopReason, PathStoppedError, RouteHost, RouteRefusedCode, RouteRefusedError, RouteRunResult
+} from './api.js'
 import { onLegPast, fallAim } from './gaitSearch.js'
 
 class Lock {
@@ -346,7 +348,8 @@ const DEFAULT_OPTIONS: Required<Omit<PathfinderOptions, 'physicsFactory' | 'onNo
   workerEntryPath: '',
   maxSnapshotCells: 8_000_000,
   hitboxPrecisionFix: true,
-  logger: console
+  logger: console,
+  routeHosting: false
 }
 
 const AIR_NAMES: ReadonlySet<string> = new Set(['air', 'cave_air', 'void_air'])
@@ -357,6 +360,27 @@ function pathStoppedError (reason: PathStopReason): PathStoppedError {
   const err = new Error(reason === 'stop' ? message : `${message} (${reason})`) as PathStoppedError
   err.name = 'PathStopped'
   err.reason = reason
+  return err
+}
+
+const ROUTE_REFUSED: Record<RouteRefusedCode, string> = {
+  route_hosting_off: 'this pathfinder was not created with routeHosting: true',
+  route_active: 'a route is already open',
+  ended: 'the pathfinder was disposed or the bot disconnected',
+  aborted: 'the signal was already aborted',
+  pf_busy: 'the pathfinder has a goal, a path or a solve of its own',
+  interrupt_held: 'an interrupt is held',
+  interrupt_wanted: 'an interrupt request is waiting',
+  fall_active: 'a fall is being handled',
+  fall_staged: 'a bucket is staged for a planned clutch drop',
+  pf_leftover: 'the pathfinder is still finishing its own last stop'
+}
+
+/** The error a refused `followRoute` rejects with. */
+function routeRefusedError (code: RouteRefusedCode): RouteRefusedError {
+  const err = new Error(`Route refused: ${ROUTE_REFUSED[code]}.`) as RouteRefusedError
+  err.name = 'RouteRefused'
+  err.code = code
   return err
 }
 
@@ -410,6 +434,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
   const opts = { ...DEFAULT_OPTIONS, ...given }
 
   return function inject (bot: Bot): void {
+    // A route host leaves the caller's hitbox and threads as they are: refused before anything is touched.
+    if (opts.routeHosting) {
+      if (opts.hitboxPrecisionFix) throw new Error('routeHosting needs hitboxPrecisionFix: false')
+      if (opts.useWorkerThreads) throw new Error('routeHosting needs useWorkerThreads: false')
+    }
     const registry = bot.registry
     const warn = (message: string): void => { opts.logger.warn(message) }
     /** What dispose() undoes: every listener the plugin added. */
@@ -760,6 +789,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     pf.stopOnDeath = true // end the goal on death rather than walking back after the respawn
     const fallRecovery: FallRecoveryOptions = { mode: 'observe', items: defaultFallItems, pickUpWater: true, equipTotem: true }
     Object.defineProperty(pf, 'fallRecovery', { get () { return fallRecovery }, enumerable: true })
+    Object.defineProperty(pf, 'routeHosting', { value: opts.routeHosting === true, enumerable: true })
     /** Aborted when a fall recovery takes the body, ending the user's actions in progress. */
     let fallAbort = new AbortController()
 
@@ -2542,6 +2572,42 @@ export function createPathfinder (options: PathfinderOptions = {}) {
 
     pf.goto = (goal: Goal, options?: GotoOptions) => {
       return gotoImpl(goal, options)
+    }
+
+    /** The open route: the caller's program drives the body, pf only hosts it (routeHosting). */
+    let route: { host: RouteHost, abort: AbortController } | null = null
+
+    /** Why a route cannot open now. Leftovers are refused, never cleared, so they stay visible. */
+    function routeRefusal (signal: AbortSignal | undefined): RouteRefusedCode | null {
+      if (!opts.routeHosting) return 'route_hosting_off'
+      if (route !== null) return 'route_active'
+      if (ended !== null) return 'ended'
+      if (signal?.aborted === true) return 'aborted'
+      if (goalActive()) return 'pf_busy'
+      if (interrupts.paused) return 'interrupt_held'
+      if (interrupts.wanted) return 'interrupt_wanted'
+      if (guard?.active() === true) return 'fall_active'
+      if (guard?.staged() === true) return 'fall_staged'
+      if (coastHold || climbHold || settling) return 'pf_leftover'
+      return null
+    }
+
+    pf.followRoute = async <T extends RouteRunResult>(host: RouteHost<T>, options: FollowRouteOptions = {}): Promise<T> => {
+      if (typeof host?.run !== 'function' || typeof host.step !== 'function') throw new TypeError('followRoute needs a host with run and step')
+      // Checked and reserved in this call, before any await: a second caller sees the session at once.
+      const refused = routeRefusal(options.signal)
+      if (refused !== null) throw routeRefusedError(refused)
+      const session = { host: host as RouteHost, abort: new AbortController() }
+      route = session
+      const signal = options.signal
+      const onAbort = (): void => { session.abort.abort(signal?.reason) }
+      signal?.addEventListener('abort', onAbort, { once: true })
+      try {
+        return await host.run(session.abort.signal)
+      } finally {
+        signal?.removeEventListener('abort', onAbort)
+        if (route === session) route = null
+      }
     }
 
     function gotoImpl (goal: Goal, options: GotoOptions = {}): Promise<void> {

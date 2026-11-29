@@ -37,6 +37,9 @@ bot.loadPlugin(createPathfinder({ useWorkerThreads: true }))
   ([mineflayer#3911](https://github.com/PrismarineJS/mineflayer/issues/3911)).
 - `logger` (default `console`): where warnings go. Any object with `warn(message)`.
 - `onNoPath(dump)`: called with the planner's inputs when a goal has no path, for offline debugging.
+- `routeHosting` (default `false`): allow [`followRoute`](#botpathfinderfollowroutehost-options). It needs
+  `hitboxPrecisionFix: false` and `useWorkerThreads: false`; with either left on, loading the plugin throws before it
+  changes anything.
 
 All bots in a process share one worker thread. It does not keep the process alive.
 
@@ -111,6 +114,10 @@ the goal.
 
 What the bot does when it falls in a way the path did not plan, such as a knockback or its floor being broken. Default
 `mode: 'observe'`: it reports the fall and changes nothing. See [Fall recovery](#fall-recovery).
+
+#### bot.pathfinder.routeHosting
+
+`true` only on an instance created with `routeHosting: true`. Read-only.
 
 #### bot.pathfinder.motion
 
@@ -204,6 +211,30 @@ Walk into range if needed, then right-click the block: a lever, a button, a door
 #### bot.pathfinder.interrupt(reason, [options]), bot.pathfinder.withInterrupt(reason, fn, [options])
 
 Take the bot for a moment. See [Interrupts](#interrupts).
+
+#### bot.pathfinder.followRoute(host, [options])
+
+Host a route that your own code drives, for example step programs run in your own physics wrapper. Only on an
+instance created with `routeHosting: true`. `host` is `{ run(signal), step() }`: `run` is called once, at once, with
+an `AbortSignal`, and its promise is the route; `step()` returns the step the program is on (`{ i, kind, phase }`), or
+`null` once it has ended. `followRoute` resolves with exactly what `run` resolved, and rejects with `run`'s own error.
+`options.signal`: aborting it aborts the signal `run` was given.
+
+The route is reserved in the call itself, so a second `followRoute` in the same turn is refused. A refusal rejects
+before `run` is called, writes nothing and clears nothing, with an error named `RouteRefused` whose `code` is:
+
+| `err.code` | Cause |
+|---|---|
+| `route_hosting_off` | The instance was not created with `routeHosting: true` |
+| `route_active` | A route is already open |
+| `ended` | `dispose()` was called or the connection ended |
+| `aborted` | `options.signal` was already aborted |
+| `pf_busy` | A goal, a path or a solve of the pathfinder's own |
+| `interrupt_held` | An interrupt is held |
+| `interrupt_wanted` | An interrupt request is waiting |
+| `fall_active` | A fall is being observed or recovered |
+| `fall_staged` | A bucket is staged for a planned clutch drop |
+| `pf_leftover` | The pathfinder still coasts, brakes or holds a climbable after its own last stop; retry on a later tick |
 
 #### bot.pathfinder.dispose()
 

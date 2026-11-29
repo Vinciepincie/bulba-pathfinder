@@ -220,6 +220,9 @@ export class FallGuard {
   /** A fall episode is open (observed or recovering). */
   active (): boolean { return this.episode !== null }
 
+  /** A bucket is staged for a planned clutch drop, not yet taken or put back. */
+  staged (): boolean { return this.prep !== null }
+
   /** Cells the guard placed a breaker in this fall; block updates there are its own. */
   ownsCell (x: number, y: number, z: number): boolean {
     const ep = this.episode

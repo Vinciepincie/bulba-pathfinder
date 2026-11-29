@@ -220,6 +220,9 @@ export interface PathfinderOptions {
   onNoPath?: (dump: NoPathDump) => void
   /** Where warnings go (default console). The worker thread's own rare warnings still use console. */
   logger?: PathfinderLogger
+  /** Allow `followRoute`, where the caller's own program drives the body and pf only hosts it (default false).
+   * Needs `hitboxPrecisionFix: false` and `useWorkerThreads: false`; inject throws otherwise. */
+  routeHosting?: boolean
 }
 
 export interface PathfinderLogger {
