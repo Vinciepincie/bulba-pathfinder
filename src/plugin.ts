@@ -53,7 +53,8 @@ import { throwIfAborted } from './actions/dig.js'
 import { GoalLookAtBlock, GoalNear } from './goals.js'
 import type { ComputePathOptions, PathfinderOptions, GoalDescriptor, PhysicsLike, GotoOptions, GaitDrive } from './types.js'
 import type {
-  FollowRouteOptions, PathStopReason, PathStoppedError, RouteHost, RouteRefusedCode, RouteRefusedError, RouteRunResult
+  FollowRouteOptions, PathStopReason, PathStoppedError, RouteAbortedError, RouteAbortReason, RouteHost, RouteRefusedCode,
+  RouteRefusedError, RouteRunResult
 } from './api.js'
 import { onLegPast, fallAim } from './gaitSearch.js'
 
@@ -383,6 +384,23 @@ function routeRefusedError (code: RouteRefusedCode): RouteRefusedError {
   err.code = code
   return err
 }
+
+const ROUTE_ABORTED: Record<RouteAbortReason, string> = {
+  aborted: 'The route was stopped.',
+  disposed: 'The pathfinder was disposed.',
+  disconnected: 'The bot disconnected.'
+}
+
+/** What a route's signal is aborted with when pf ends the route. */
+function routeAbortedError (reason: RouteAbortReason): RouteAbortedError {
+  const err = new Error(ROUTE_ABORTED[reason]) as RouteAbortedError
+  err.name = 'RouteAborted'
+  err.reason = reason
+  return err
+}
+
+/** An open route: the program that drives it, and the signal that ends it. */
+interface RouteSession { host: RouteHost, abort: AbortController }
 
 /** Where the route branch's counters hang on `bot.pathfinder`, for the tests: `entered` over the instance's
  * life, `ticks` of the open or last route (those with a step). */
@@ -862,7 +880,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     const guardOwns = (): boolean => guard?.owns() === true
 
     /** The open route: the caller's program drives the body, pf only hosts it (routeHosting). Set only by followRoute. */
-    let route: { host: RouteHost, abort: AbortController } | null = null
+    let route: RouteSession | null = null
     const routeStats = { entered: 0, ticks: 0 }
     Object.defineProperty(pf, ROUTE_STATS, { value: routeStats })
 
@@ -2585,6 +2603,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     }
 
     pf.stop = () => {
+      // A route is no goal of pf's: its program is told, and lets go of the keys itself.
+      if (route !== null) {
+        abortRoute('aborted')
+        return
+      }
       // Unlike mineflayer-pathfinder, an idle stop does not cancel the next goal.
       if (!stateGoal && path.length === 0 && !solveInFlight()) return
       stopPathing = true
@@ -2609,12 +2632,26 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       return null
     }
 
+    /** Tells the open route's program to end. The route stays open, and pf silent, until its run settles. */
+    function abortRoute (reason: RouteAbortReason): void {
+      route?.abort.abort(routeAbortedError(reason))
+    }
+
+    /** Closes a route, once: from here pf ticks, takes goals and grants interrupts again. */
+    function endRoute (session: RouteSession): void {
+      if (route !== session) return
+      route = null
+      // Not every change a route made is sure to be in the snapshot: the next goal reads the world again.
+      snapshotStale = true
+      deepFloorFresh = false
+    }
+
     pf.followRoute = async <T extends RouteRunResult>(host: RouteHost<T>, options: FollowRouteOptions = {}): Promise<T> => {
       if (typeof host?.run !== 'function' || typeof host.step !== 'function') throw new TypeError('followRoute needs a host with run and step')
       // Checked and reserved in this call, before any await: a second caller sees the session at once.
       const refused = routeRefusal(options.signal)
       if (refused !== null) throw routeRefusedError(refused)
-      const session = { host: host as RouteHost, abort: new AbortController() }
+      const session: RouteSession = { host: host as RouteHost, abort: new AbortController() }
       route = session
       routeStats.ticks = 0
       const signal = options.signal
@@ -2624,7 +2661,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         return await host.run(session.abort.signal)
       } finally {
         signal?.removeEventListener('abort', onAbort)
-        if (route === session) route = null
+        endRoute(session)
       }
     }
 
@@ -2991,6 +3028,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       guard?.abort('disconnect')
       ended = 'disconnected'
       interrupts.close('The bot disconnected.')
+      abortRoute('disconnected')
       if (goalActive()) {
         stopReason = 'disconnected'
         internalStop(false)
@@ -3198,7 +3236,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       inTick = true
       if (route !== null) {
         // The program drives this tick: before anything here rotates, caches, searches or writes.
-        try { routeTick(route.host) } finally { inTick = false }
+        try { routeTick(route) } finally { inTick = false }
         return
       }
       const t0 = performance.now()
@@ -3218,9 +3256,18 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     }
 
     /** A tick with a route open. A catch-up goes on after the program's end, with no step: not the route's ticks. */
-    function routeTick (host: RouteHost): void {
+    function routeTick (session: RouteSession): void {
+      // Disposed or disconnected while the program still ends: no tick is the route's any more.
+      if (ended !== null) return
       routeStats.entered++
-      if (host.step() !== null) routeStats.ticks++
+      try {
+        if (session.host.step() !== null) routeStats.ticks++
+      } catch (error) {
+        // A throw here would leave physicsTick: the route ends with it instead.
+        if (session.abort.signal.aborted) return
+        warn(`[bulba-pathfinder] a route's step() failed, ending the route: ${String(error)}`)
+        session.abort.abort(error)
+      }
     }
 
     /** Below the health floor the goal stops, once a stop cannot drop the body somewhere the plan never meant. */
@@ -6114,6 +6161,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       guard?.dispose()
       if (ended === null) ended = 'disposed'
       interrupts.close('The pathfinder was disposed.')
+      abortRoute('disposed')
       if (goalActive()) {
         stopReason = 'disposed'
         internalStop()

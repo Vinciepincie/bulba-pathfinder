@@ -15,7 +15,7 @@ export type {
 } from './types.js'
 export type {
   FollowRouteOptions, MotionView, Pathfinder, PathfinderEvents, PathResetReason, PathStoppedError, PathStopReason,
-  RouteHost, RouteRefusedCode, RouteRefusedError, RouteRunResult, RouteStepInfo
+  RouteAbortedError, RouteAbortReason, RouteHost, RouteRefusedCode, RouteRefusedError, RouteRunResult, RouteStepInfo
 } from './api.js'
 
 export type { InterruptHandle, InterruptOptions, MotionPhase } from './interrupt.js'

@@ -70,13 +70,24 @@ export interface RouteRunResult {
 
 /**
  * A route the caller drives itself, in its own physics wrapper. pf writes nothing while it runs.
- * `run` is called once, with a signal pf aborts when the route must end.
+ * `run` is called once, with a signal pf aborts when the route must end (`RouteAbortedError`). Once it is aborted
+ * `run` lets go of its keys and settles by itself: after a disconnect no tick comes.
  */
 export interface RouteHost<T extends RouteRunResult = RouteRunResult> {
   run: (signal: AbortSignal) => Promise<T>
   /** Synchronous, read by pf after each physics tick: the step that tick ran in, the tick the program ended on too;
-   * null on the ticks a catch-up runs after that. Only ticks with a step count as the route's. */
+   * null on the ticks a catch-up runs after that. Only ticks with a step count as the route's. A throw aborts
+   * `run`'s signal with that error. */
   step: () => RouteStepInfo | null
+}
+
+/** Why pf ended a route: `stop()`, `dispose()` or the end of the connection. */
+export type RouteAbortReason = 'aborted' | 'disposed' | 'disconnected'
+
+/** The reason of `run`'s signal when pf ended the route itself. */
+export interface RouteAbortedError extends Error {
+  name: 'RouteAborted'
+  reason: RouteAbortReason
 }
 
 export interface FollowRouteOptions {

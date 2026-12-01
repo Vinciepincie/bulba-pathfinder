@@ -197,9 +197,10 @@ export interface ScriptHost extends RouteHost<RouteEnd> {
 }
 
 /**
- * A program as the builder's runProgram runs one: keys in `pre`, its end in `post`, an abort at the next `pre`, the
- * move keys up on every way out, the promise settled after the synchronous run of ticks. step() is the step the last
- * tick ran in, so null only on a tick after the program's end. Each run starts the script again.
+ * A program as the builder's runProgram runs one: keys in `pre`, its end in `post`, the move keys up on every way
+ * out, the promise settled after the synchronous run of ticks. An abort ends it at the next `pre`, or between runs of
+ * ticks with no tick at all (its wait for the next tick rejects). step() is the step the last tick ran in, so null only
+ * on a tick after the program's end. Each run starts the script again.
  */
 export function scriptHost (port: RoutePort, script: readonly ScriptTick[], end: RouteEnd = { ok: true }): ScriptHost {
   let reads = 0
@@ -217,6 +218,7 @@ export function scriptHost (port: RoutePort, script: readonly ScriptTick[], end:
       let released = false
       let finish = (): void => {}
       const done = new Promise<void>(resolve => { finish = resolve })
+      signal.addEventListener('abort', () => { finish() }, { once: true })
       port.hook({
         pre: (state) => {
           if (result === null && signal.aborted) {
@@ -242,8 +244,9 @@ export function scriptHost (port: RoutePort, script: readonly ScriptTick[], end:
       })
       try {
         await done
-        return result as unknown as RouteEnd
+        return result ?? { ok: false, reason: 'aborted' }
       } finally {
+        now = null
         port.hook(null)
         port.release()
       }

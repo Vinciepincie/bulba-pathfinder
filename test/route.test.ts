@@ -7,12 +7,12 @@ import { createPathfinder } from '../src/plugin.js'
 import { Movements } from '../src/movements.js'
 import { GoalBlock } from '../src/goals.js'
 import { getSharedWorkerHost } from '../src/worker/host.js'
-import { VoxelWorld, STONE, WATER, LADDER_DRY, applyProfile, mcData } from './helpers/voxelWorld.js'
+import { VoxelWorld, STONE, WATER, SLIME, LADDER_DRY, applyProfile, mcData } from './helpers/voxelWorld.js'
 import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
 import type { DriveableBot } from './helpers/fakeBot.js'
 import { drive, fakeTime, flush, makeRouteBot, routeStats, scriptHost, spyWork, times, ROUTE_OPTIONS } from './helpers/routeBot.js'
 import type { RouteBot, ScriptHost, ScriptTick } from './helpers/routeBot.js'
-import type { Pathfinder, RouteHost, RouteRefusedError, RouteStepInfo } from '../src/api.js'
+import type { Pathfinder, RouteAbortedError, RouteHost, RouteRefusedError, RouteStepInfo } from '../src/api.js'
 import type { InterruptHandle } from '../src/interrupt.js'
 import type { PathfinderOptions } from '../src/types.js'
 
@@ -104,6 +104,43 @@ async function refusal (bot: DriveableBot, pf: Pathfinder, options?: { signal?: 
 
 function walkTicks (bot: DriveableBot, n: number): void {
   for (let i = 0; i < n; i++) bot.tick()
+}
+
+/** Walking towards +x. */
+const EAST = -Math.PI / 2
+const WALK: ScriptTick = { keys: { forward: true }, yaw: EAST, step: { i: 1, kind: 'level', phase: 'walk' } }
+const CREEP: ScriptTick = { keys: { forward: true, sneak: true }, yaw: EAST, step: { i: 2, kind: 'down', phase: 'lean' } }
+/** Ten ticks that end on the move, sneaking and off the cell's centre: all that a stop of pf's would undo. */
+const TRAVEL = [...times(7, WALK), ...times(3, CREEP)]
+const START = new Vec3(0.4, 0, 0.5)
+
+/** TRAVEL in one route and one catch-up, with nothing else going on. */
+async function travelled (rb: RouteBot): Promise<void> {
+  const going = rb.pf.followRoute(scriptHost(rb.port, TRAVEL))
+  rb.tick(TRAVEL.length)
+  expect(await going).to.deep.equal({ ok: true })
+}
+
+/** pf's own walk along z 0 to `x`, until it is there and still. */
+async function walkTo (rb: RouteBot, x: number): Promise<void> {
+  rb.pf.setGoal(new GoalBlock(x, 0, 0))
+  for (let i = 0; i < 80 && rb.pf.goal !== null; i++) {
+    rb.tick()
+    await flush()
+  }
+  expect(rb.pf.goal, `the walk to ${x}`).to.equal(null)
+  rb.tick(10)
+}
+
+/** The events the bot emits from here on, physicsTick aside. */
+function events (bot: DriveableBot): string[] {
+  const seen: string[] = []
+  const emit = bot.emit.bind(bot)
+  bot.emit = (name: string | symbol, ...args: unknown[]): boolean => {
+    if (name !== 'physicsTick') seen.push(String(name))
+    return emit(name, ...args)
+  }
+  return seen
 }
 
 describe('route hosting', function () {
@@ -386,13 +423,6 @@ describe('route hosting', function () {
   })
 
   describe('a route tick', () => {
-    /** Walking towards +x. */
-    const EAST = -Math.PI / 2
-    const WALK: ScriptTick = { keys: { forward: true }, yaw: EAST, step: { i: 1, kind: 'level', phase: 'walk' } }
-    const CREEP: ScriptTick = { keys: { forward: true, sneak: true }, yaw: EAST, step: { i: 2, kind: 'down', phase: 'lean' } }
-    /** Ten ticks that end on the move, sneaking and off the cell's centre: all that a stop of pf's would undo. */
-    const TRAVEL = [...times(7, WALK), ...times(3, CREEP)]
-    const START = new Vec3(0.4, 0, 0.5)
     /** The owner's own move after a travel: the shift key stays as the travel left it. */
     const ADJUST = times(4, { keys: { back: true } })
 
@@ -644,6 +674,162 @@ describe('route hosting', function () {
       expect(rb.bot.controlState.sneak).to.equal(false)
       ;(await asked).release()
       expect(routeStats(rb.pf)?.entered ?? 0).to.equal(0)
+    })
+  })
+
+  describe('the end of a route', () => {
+    const ABORTED = { ok: false, reason: 'aborted' }
+    /** A travel that does not end by itself within a test. */
+    const LONG = times(60, WALK)
+
+    function expectAborted (h: ScriptHost, reason: string): void {
+      expect(h.signal()!.aborted, 'the host\'s signal').to.equal(true)
+      const why = h.signal()!.reason as RouteAbortedError
+      expect({ name: why.name, reason: why.reason }).to.deep.equal({ name: 'RouteAborted', reason })
+    }
+
+    it('stop() inside a catch-up ends the route at the next tick, keys up, and writes nothing', async () => {
+      const rb = makeRouteBot(flat(), START)
+      const h = scriptHost(rb.port, LONG)
+      const going = rb.pf.followRoute(h)
+      rb.tick(4)
+      rb.bot.on('physicsTick', () => {
+        if (rb.trace.length !== 5) return // only in tick 6; twice, as a second stop changes nothing
+        rb.pf.stop()
+        rb.pf.stop()
+      })
+      rb.tick(4)
+      expectAborted(h, 'aborted')
+      expect(rb.trace.map(t => t.ran)).to.deep.equal([...new Array(6).fill('forward'), '', ''])
+      expect(await going).to.deep.equal(ABORTED)
+      expect(routeStats(rb.pf)).to.deep.equal({ entered: 8, ticks: 6 })
+      expect(rb.strays).to.deep.equal([])
+    })
+
+    it('stop() between ticks ends the route too, and leaves no stop behind for the next goal', async () => {
+      const rb = makeRouteBot(flat(), START)
+      const h = scriptHost(rb.port, LONG)
+      const going = rb.pf.followRoute(h)
+      rb.tick(4)
+      rb.pf.stop()
+      expectAborted(h, 'aborted')
+      rb.tick()
+      expect(rb.trace[4].ran).to.equal('')
+      expect(await going).to.deep.equal(ABORTED)
+      rb.tick(4)
+      expect(rb.strays).to.deep.equal([])
+      const goal = new GoalBlock(8, 0, 0)
+      rb.pf.setGoal(goal)
+      rb.tick(4)
+      expect(rb.pf.goal).to.equal(goal)
+      rb.pf.setGoal(null)
+    })
+
+    it('dispose() ends the route, with no route tick after it, and writes nothing', async () => {
+      const rb = makeRouteBot(flat(), START)
+      const h = scriptHost(rb.port, LONG)
+      const going = rb.pf.followRoute(h)
+      rb.tick(4)
+      // Ahead of pf's own listeners, which this emit still calls after the dispose.
+      rb.bot.prependListener('physicsTick', () => { if (rb.trace.length === 5) rb.pf.dispose() })
+      rb.tick(4)
+      expectAborted(h, 'disposed')
+      expect(rb.trace.slice(4).map(t => t.ran)).to.deep.equal(['forward', 'forward', '', ''])
+      expect(h.reads(), 'step() reads').to.equal(5)
+      expect(routeStats(rb.pf)).to.deep.equal({ entered: 5, ticks: 5 })
+      expect(await going).to.deep.equal(ABORTED)
+      rb.tick(4)
+      expect(h.reads()).to.equal(5)
+      expect(rb.strays).to.deep.equal([])
+    })
+
+    it('a disconnect ends the route without waiting for a tick, and writes nothing', async () => {
+      const rb = makeRouteBot(flat(), START)
+      const h = scriptHost(rb.port, LONG)
+      let end: unknown = null
+      void rb.pf.followRoute(h).then(r => { end = r })
+      rb.tick(4)
+      rb.bot.emit('end', 'socketClosed')
+      expectAborted(h, 'disconnected')
+      await flush()
+      expect(end).to.deep.equal(ABORTED)
+      expect(rb.trace).to.have.length(4)
+      expect(rb.strays).to.deep.equal([])
+    })
+
+    it('a disconnect inside a catch-up: the rest of it runs keys up and is not the route\'s', async () => {
+      const rb = makeRouteBot(flat(), START)
+      const h = scriptHost(rb.port, LONG)
+      const going = rb.pf.followRoute(h)
+      rb.bot.prependListener('physicsTick', () => { if (rb.trace.length === 1) rb.bot.emit('end', 'socketClosed') })
+      rb.tick(4)
+      expectAborted(h, 'disconnected')
+      expect(rb.trace.map(t => t.ran)).to.deep.equal(['forward', 'forward', '', ''])
+      expect(h.reads()).to.equal(1)
+      expect(await going).to.deep.equal(ABORTED)
+      expect(rb.strays).to.deep.equal([])
+    })
+
+    it('a step() that throws aborts the route with its error, and does not break the tick', async () => {
+      const warnings: string[] = []
+      const rb = makeRouteBot(flat(), START, { ...ROUTE_OPTIONS, logger: { warn: m => { warnings.push(m) } } })
+      const boom = new Error('boom')
+      const h = scriptHost(rb.port, LONG)
+      const step = h.step
+      h.step = () => {
+        if (rb.trace.length > 0) throw boom
+        return step()
+      }
+      const going = rb.pf.followRoute(h)
+      rb.tick(4)
+      expect(h.signal()!.reason).to.equal(boom)
+      expect(warnings).to.have.length(1)
+      expect(rb.trace.map(t => t.ran)).to.deep.equal(['forward', 'forward', '', ''])
+      expect(await going).to.deep.equal(ABORTED)
+      expect(routeStats(rb.pf)).to.deep.equal({ entered: 4, ticks: 1 })
+      expect(rb.strays).to.deep.equal([])
+    })
+
+    it('makes the first goal after a route read the world again, and only that one', async () => {
+      const rb = makeRouteBot(flat(), new Vec3(0.5, 0, 0.5))
+      const work = spyWork(rb)
+      /** World columns read by a walk to x. */
+      const walk = async (x: number): Promise<number> => {
+        const before = work.count()['snapshot column']
+        await walkTo(rb, x)
+        return work.count()['snapshot column'] - before
+      }
+      try {
+        expect(await walk(4)).to.be.greaterThan(0)
+        expect(await walk(0)).to.equal(0)
+        const going = rb.pf.followRoute(scriptHost(rb.port, times(4, WALK)))
+        rb.tick(4)
+        await going
+        rb.tick(10)
+        expect(await walk(4), 'after the route').to.be.greaterThan(0)
+        expect(await walk(0)).to.equal(0)
+      } finally {
+        work.restore()
+      }
+    })
+
+    it('pin: a death and a respawn do not end the route', async () => {
+      const alone = makeRouteBot(flat(), START)
+      await travelled(alone)
+      const rb = makeRouteBot(flat(), START)
+      const h = scriptHost(rb.port, TRAVEL)
+      const going = rb.pf.followRoute(h)
+      rb.tick(4)
+      rb.bot.emit('death')
+      await flush()
+      rb.tick()
+      for (const event of ['respawn', 'spawn', 'forcedMove']) rb.bot.emit(event)
+      await flush()
+      expect(h.signal()!.aborted).to.equal(false)
+      expect(await refusal(rb.bot, rb.pf)).to.equal('route_active')
+      rb.tick(5)
+      expect(await going).to.deep.equal({ ok: true })
+      expect({ strays: rb.strays, trace: rb.trace }).to.deep.equal({ strays: [], trace: alone.trace })
     })
   })
 })

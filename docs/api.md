@@ -221,7 +221,12 @@ with `run`'s own error. `options.signal`: aborting it aborts the signal `run` wa
 
 `step()` is read after every physics tick while the route is open. Return the step that tick ran in
 (`{ i, kind, phase }`), also on the tick the program ended on, and `null` on the ticks a catch-up still runs after
-that. Only ticks with a step count as the route's.
+that. Only ticks with a step count as the route's. If `step()` throws, the route's signal is aborted with that error.
+
+`stop()`, `dispose()` and the end of the connection abort `run`'s signal with an error named `RouteAborted`, whose
+`reason` is `aborted`, `disposed` or `disconnected`. The pathfinder writes nothing itself: once aborted, `run` lets go
+of its keys and settles, without waiting for a tick if none comes. The route stays open until then. The first goal
+after a route plans on a fresh read of the world.
 
 While the route is open the pathfinder's tick writes no key, look, velocity or position and plans nothing, and a death
 does not end the route. An interrupt asked for during a route, `force` and an expired `timeout` included, waits for the
