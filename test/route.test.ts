@@ -962,6 +962,51 @@ describe('route hosting', function () {
         expect(await going).to.deep.equal({ ok: true })
       }
     })
+
+    it('refuses a route with pf_busy from a listener inside pf\'s own stop, and the stop lets go of its keys', async () => {
+      const ways: Array<[event: string, stop: (pf: Pathfinder) => void]> = [
+        ['path_stop', pf => { pf.stop() }],
+        ['goal_updated', pf => { pf.setGoal(null) }],
+        // A stop still pending when the next goal comes is told before that goal is set.
+        ['path_stop', pf => { pf.stop(); pf.setGoal(FAR) }],
+        ['path_stop', pf => { pf.stop(); pf.goto(FAR).catch(() => {}) }]
+      ]
+      for (const [event, stop] of ways) {
+        const rb = makeRouteBot(flat(), START)
+        rb.pf.setGoal(new GoalBlock(12, 0, 0))
+        rb.tick(8)
+        expect(rb.bot.controlState.forward).to.equal(true)
+        const h = host()
+        let code = ''
+        let inside: Record<string, boolean> = {}
+        rb.bot.once(event, () => {
+          inside = { ...rb.bot.controlState }
+          rb.pf.followRoute(h).catch((e: unknown) => { code = (e as RouteRefusedError).code })
+          h.finish({ ok: true })
+        })
+        const from = rb.strays.length
+        stop(rb.pf)
+        if (code === '' && h.runs === 0) rb.tick()
+        await flush()
+        expect(inside.forward, 'keys still down in the listener').to.equal(true)
+        const released = rb.strays.slice(from).some(s => s.includes('clearControlStates() with forward'))
+        expect({ runs: h.runs, code, released }, event).to.deep.equal({ runs: 0, code: 'pf_busy', released: true })
+        rb.pf.setGoal(null)
+      }
+    })
+
+    it('refuses a route with pf_busy from a listener inside pf\'s tick', async () => {
+      const rb = makeRouteBot(flat(), START)
+      const h = host()
+      let code = ''
+      rb.bot.once('goal_reached', () => {
+        rb.pf.followRoute(h).catch((e: unknown) => { code = (e as RouteRefusedError).code })
+        h.finish({ ok: true })
+      })
+      await walkTo(rb, 4)
+      expect({ runs: h.runs, code }).to.deep.equal({ runs: 0, code: 'pf_busy' })
+      expect(rb.bot.controlState.forward).to.equal(false)
+    })
   })
 
   describe('pf\'s listeners and an open route', () => {

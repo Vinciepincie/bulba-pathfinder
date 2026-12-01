@@ -248,7 +248,7 @@ before `run` is called, writes nothing and clears nothing, with an error named `
 | `route_active` | A route is open |
 | `ended` | `dispose()` was called or the connection ended |
 | `aborted` | `options.signal` was already aborted |
-| `pf_busy` | A goal, a path or a solve of the pathfinder's own, or a `settle`, `unstick`, `centreInCell` or `jumpOnce` still running |
+| `pf_busy` | A goal, a path or a solve of the pathfinder's own, or a `settle`, `unstick`, `centreInCell` or `jumpOnce` still running. Also a call from a listener of one of its own events, such as `path_stop` or `goal_reached`, before its last key writes: call after an `await` |
 | `interrupt_held` | An interrupt is held |
 | `interrupt_wanted` | An interrupt request is waiting |
 | `fall_active` | A fall is being observed or recovered |

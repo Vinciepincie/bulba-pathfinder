@@ -106,7 +106,8 @@ export type RouteRefusedCode =
   | 'ended'
   /** The `signal` was already aborted. */
   | 'aborted'
-  /** pf has a goal, a path or a solve of its own, or one of its helpers still runs. */
+  /** pf has a goal, a path or a solve of its own, one of its helpers still runs, or the call came from inside its
+   * own tick or stop. */
   | 'pf_busy'
   /** An interrupt is held. */
   | 'interrupt_held'

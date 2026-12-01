@@ -929,6 +929,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
 
     /** True only inside onPause, whose writes release the executor's keys before the holder takes over. */
     let handingOver = false
+    /** Inside this plugin's own stop or goal change: its listeners run before its last key writes. */
+    let stopping = 0
     /** The body is still moving from this plugin's own stop, so idle ticks keep braking it. */
     let settling = false
     /** Keys of this plugin's own past goal that idle ticks still write: a coast, a climb hold, a brake, a one-tick key. */
@@ -2470,8 +2472,13 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       placing = false
       placingBlock = null
       cancelActiveSolve()
-      bot.emit('path_stop' as never, reason as never)
-      if (controls) fullStop()
+      stopping++
+      try {
+        bot.emit('path_stop' as never, reason as never)
+        if (controls) fullStop()
+      } finally {
+        stopping--
+      }
     }
 
     function forgetDigListeners (): void {
@@ -2585,8 +2592,13 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       growFactor = 1
       growAttempts = 0
       awaitingChunks = false
-      bot.emit('goal_updated' as never, goal as never, dynamic as never)
-      resetPath('goal_updated')
+      stopping++
+      try {
+        bot.emit('goal_updated' as never, goal as never, dynamic as never)
+        resetPath('goal_updated')
+      } finally {
+        stopping--
+      }
       // Solve immediately once the entity is in the world; the usual goal and in-flight guards still apply.
       if (eagerStart && stateGoal !== null && stateMovements !== undefined && !stopPathing &&
           bot.entity?.position !== undefined && Number.isFinite(bot.entity.position.x) &&
@@ -2639,7 +2651,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (route !== null) return 'route_active'
       if (ended !== null) return 'ended'
       if (signal?.aborted === true) return 'aborted'
-      if (goalActive() || helping > 0) return 'pf_busy'
+      // Inside pf's own tick or stop its last key writes are still to come, and a route would hold them back.
+      if (goalActive() || helping > 0 || inTick || stopping > 0) return 'pf_busy'
       if (interrupts.paused) return 'interrupt_held'
       if (interrupts.wanted) return 'interrupt_wanted'
       if (guard?.active() === true) return 'fall_active'
