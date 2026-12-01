@@ -942,6 +942,28 @@ describe('route hosting', function () {
       expect(rb.strays).to.deep.equal([])
     })
 
+    it('ends a search that would go on in a larger snapshot: none is built in the route', async () => {
+      // A floor wider than the first snapshot, and no way up to the goal.
+      const world = new VoxelWorld({ x0: -90, y0: -2, z0: -90, x1: 90, y1: 24, z1: 90 })
+      world.fill(-90, -1, -90, 90, -1, 90, STONE)
+      const rb = makeRouteBot(world, START)
+      rb.pf.tickTimeout = 10000 // the whole search in one slice, inside the call
+      const work = spyWork(rb)
+      try {
+        const codes: string[] = []
+        const query = rb.pf.computePath(new GoalBlock(4, 12, 0)).then(r => { codes.push(r.status) }, (e: RouteRefusedError) => { codes.push(e.code) })
+        const read = work.count()['snapshot column']
+        expect(read).to.be.greaterThan(0)
+        const going = rb.pf.followRoute(scriptHost(rb.port, TRAVEL))
+        await query
+        expect({ codes, more: work.count()['snapshot column'] - read }).to.deep.equal({ codes: ['route_active'], more: 0 })
+        rb.tick(10)
+        expect(await going).to.deep.equal({ ok: true })
+      } finally {
+        work.restore()
+      }
+    })
+
     it('refuses a route with pf_busy while one of pf\'s helpers still runs, and is free right after it', async () => {
       const helpers: Array<(pf: Pathfinder) => Promise<unknown>> =
         [pf => pf.jumpOnce(), pf => pf.settle(), pf => pf.centreInCell(new Vec3(1, 0, 0))]
