@@ -74,7 +74,8 @@ export interface RouteRunResult {
  */
 export interface RouteHost<T extends RouteRunResult = RouteRunResult> {
   run: (signal: AbortSignal) => Promise<T>
-  /** Synchronous; null once the program has ended. */
+  /** Synchronous, read by pf after each physics tick: the step that tick ran in, the tick the program ended on too;
+   * null on the ticks a catch-up runs after that. Only ticks with a step count as the route's. */
   step: () => RouteStepInfo | null
 }
 

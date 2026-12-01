@@ -384,6 +384,10 @@ function routeRefusedError (code: RouteRefusedCode): RouteRefusedError {
   return err
 }
 
+/** Where the route branch's counters hang on `bot.pathfinder`, for the tests: `entered` over the instance's
+ * life, `ticks` of the open or last route (those with a step). */
+const ROUTE_STATS = Symbol.for('bulba-pathfinder.routeStats')
+
 /** What a cancelled operation rejects with: the signal's own reason, or an AbortError. */
 function abortReason (signal: AbortSignal): Error {
   const reason = (signal as { reason?: unknown }).reason
@@ -857,11 +861,17 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let guard = null as FallGuard | null
     const guardOwns = (): boolean => guard?.owns() === true
 
+    /** The open route: the caller's program drives the body, pf only hosts it (routeHosting). Set only by followRoute. */
+    let route: { host: RouteHost, abort: AbortController } | null = null
+    const routeStats = { entered: 0, ticks: 0 }
+    Object.defineProperty(pf, ROUTE_STATS, { value: routeStats })
+
     // Yield only when the body is supported and no interaction is half-finished.
     const interrupts = new InterruptController(bot as unknown as { emit: (e: string, ...a: unknown[]) => boolean }, {
       isSafe: () => !digging && !placing && !guardOwns() && bodySupported(),
-      blocked: guardOwns,
+      blocked: () => guardOwns() || route !== null,
       onPause: () => {
+        if (ownersBody()) return
         // The last writes before the holder owns the controls: release every executor key, with no
         // coast, so nothing stays held for the length of the pause. Before login there is nothing to release.
         handingOver = true
@@ -889,9 +899,19 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let handingOver = false
     /** The body is still moving from this plugin's own stop, so idle ticks keep braking it. */
     let settling = false
-    /** An exclusive interrupt holder owns every control: the executor writes none until release. */
+    /** Keys of this plugin's own past goal that idle ticks still write: a coast, a climb hold, a brake, a one-tick key. */
+    function leftover (): boolean {
+      return coastHold || climbHold || settling || holdKeyed || gaitStrafed
+    }
+    /** A route-hosting instance with nothing of its own to stop: its body is the route owner's between routes too,
+     * so a pause writes nothing. */
+    function ownersBody (): boolean {
+      return opts.routeHosting && !goalActive() && !leftover()
+    }
+    /** An open route, an exclusive interrupt holder, or the route owner during any pause of its body has every
+     * control: the executor writes none until it ends. */
     function handedOver (): boolean {
-      return guardOwns() || (!handingOver && interrupts.exclusive)
+      return guardOwns() || route !== null || (!handingOver && (interrupts.exclusive || (interrupts.paused && ownersBody())))
     }
 
     pf.interrupt = async (reason: string, options?: InterruptOptions): Promise<InterruptHandle> =>
@@ -2574,9 +2594,6 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       return gotoImpl(goal, options)
     }
 
-    /** The open route: the caller's program drives the body, pf only hosts it (routeHosting). */
-    let route: { host: RouteHost, abort: AbortController } | null = null
-
     /** Why a route cannot open now. Leftovers are refused, never cleared, so they stay visible. */
     function routeRefusal (signal: AbortSignal | undefined): RouteRefusedCode | null {
       if (!opts.routeHosting) return 'route_hosting_off'
@@ -2588,7 +2605,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (interrupts.wanted) return 'interrupt_wanted'
       if (guard?.active() === true) return 'fall_active'
       if (guard?.staged() === true) return 'fall_staged'
-      if (coastHold || climbHold || settling) return 'pf_leftover'
+      if (leftover()) return 'pf_leftover'
       return null
     }
 
@@ -2599,6 +2616,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (refused !== null) throw routeRefusedError(refused)
       const session = { host: host as RouteHost, abort: new AbortController() }
       route = session
+      routeStats.ticks = 0
       const signal = options.signal
       const onAbort = (): void => { session.abort.abort(signal?.reason) }
       signal?.addEventListener('abort', onAbort, { once: true })
@@ -3178,6 +3196,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       // from inside it — never run two tick bodies nested.
       if (inTick) return
       inTick = true
+      if (route !== null) {
+        // The program drives this tick: before anything here rotates, caches, searches or writes.
+        try { routeTick(route.host) } finally { inTick = false }
+        return
+      }
       const t0 = performance.now()
       // Only the tick that renews the climb hold owns its control keys.
       climbHeldPrev = climbKeysHeld
@@ -3192,6 +3215,12 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         inTick = false
         lastTickMs = performance.now() - t0
       }
+    }
+
+    /** A tick with a route open. A catch-up goes on after the program's end, with no step: not the route's ticks. */
+    function routeTick (host: RouteHost): void {
+      routeStats.entered++
+      if (host.step() !== null) routeStats.ticks++
     }
 
     /** Below the health floor the goal stops, once a stop cannot drop the body somewhere the plan never meant. */

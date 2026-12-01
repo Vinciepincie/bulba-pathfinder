@@ -1,5 +1,5 @@
-// Route hosting (createPathfinder({ routeHosting: true }) and followRoute): the opt-in, the inject check, and
-// admission. A route's program runs in the caller's own physics wrapper; pf only holds the session.
+// Route hosting (createPathfinder({ routeHosting: true }) and followRoute): the opt-in, the inject check, admission,
+// and the route's ticks. A route's program runs in the caller's own physics wrapper; pf only holds the session.
 import { expect } from 'chai'
 import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
@@ -7,12 +7,14 @@ import { createPathfinder } from '../src/plugin.js'
 import { Movements } from '../src/movements.js'
 import { GoalBlock } from '../src/goals.js'
 import { getSharedWorkerHost } from '../src/worker/host.js'
-import { VoxelWorld, STONE, LADDER_DRY, applyProfile, mcData } from './helpers/voxelWorld.js'
+import { VoxelWorld, STONE, WATER, LADDER_DRY, applyProfile, mcData } from './helpers/voxelWorld.js'
 import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
 import type { DriveableBot } from './helpers/fakeBot.js'
+import { drive, fakeTime, flush, makeRouteBot, routeStats, scriptHost, spyWork, times, ROUTE_OPTIONS } from './helpers/routeBot.js'
+import type { RouteBot, ScriptHost, ScriptTick } from './helpers/routeBot.js'
 import type { Pathfinder, RouteHost, RouteRefusedError, RouteStepInfo } from '../src/api.js'
-
-const ROUTE_OPTIONS = { routeHosting: true, hitboxPrecisionFix: false, useWorkerThreads: false }
+import type { InterruptHandle } from '../src/interrupt.js'
+import type { PathfinderOptions } from '../src/types.js'
 
 function flat (): VoxelWorld {
   const world = new VoxelWorld({ x0: -8, y0: -12, z0: -8, x1: 24, y1: 24, z1: 24 })
@@ -26,7 +28,7 @@ function makeBot (world: VoxelWorld, start = new Vec3(0.5, 0, 0.5)): DriveableBo
   return bot
 }
 
-function setup (world: VoxelWorld, options: Record<string, unknown> = ROUTE_OPTIONS, start?: Vec3): { bot: DriveableBot, pf: Pathfinder } {
+function setup (world: VoxelWorld, options: PathfinderOptions = ROUTE_OPTIONS, start?: Vec3): { bot: DriveableBot, pf: Pathfinder } {
   const bot = makeBot(world, start)
   bot.loadPlugin(createPathfinder({ physicsFactory: () => makeFakePhysics(world, bot), ...options }) as unknown as (b: unknown) => void)
   const pf = (bot as unknown as { pathfinder: Pathfinder }).pathfinder
@@ -85,7 +87,9 @@ async function refusal (bot: DriveableBot, pf: Pathfinder, options?: { signal?: 
   const spy = spyWrites(bot)
   let error: RouteRefusedError | null = null
   try {
-    await pf.followRoute(h, options)
+    const going = pf.followRoute(h, options)
+    h.finish({ ok: true }) // an admitted route ends, and fails below
+    await going
   } catch (e) {
     error = e as RouteRefusedError
   } finally {
@@ -378,6 +382,268 @@ describe('route hosting', function () {
       bot.tick()
       expect(pf.goal).to.equal(null)
       expect(await refusal(bot, pf)).to.equal('fall_staged')
+    })
+  })
+
+  describe('a route tick', () => {
+    /** Walking towards +x. */
+    const EAST = -Math.PI / 2
+    const WALK: ScriptTick = { keys: { forward: true }, yaw: EAST, step: { i: 1, kind: 'level', phase: 'walk' } }
+    const CREEP: ScriptTick = { keys: { forward: true, sneak: true }, yaw: EAST, step: { i: 2, kind: 'down', phase: 'lean' } }
+    /** Ten ticks that end on the move, sneaking and off the cell's centre: all that a stop of pf's would undo. */
+    const TRAVEL = [...times(7, WALK), ...times(3, CREEP)]
+    const START = new Vec3(0.4, 0, 0.5)
+    /** The owner's own move after a travel: the shift key stays as the travel left it. */
+    const ADJUST = times(4, { keys: { back: true } })
+
+    /** The scripted travel in 4-tick catch-ups, up to followRoute's continuation. */
+    async function travel (rb: RouteBot, during: (pump: number) => void = () => {}): Promise<ScriptHost> {
+      const h = scriptHost(rb.port, TRAVEL)
+      const going = rb.pf.followRoute(h)
+      for (let pump = 0; pump < 3; pump++) {
+        rb.tick(4)
+        during(pump)
+        await flush()
+      }
+      expect(await going).to.deep.equal({ ok: true })
+      return h
+    }
+
+    it('takes every tick while the route is open, and counts only the ticks with a step', async () => {
+      const rb = makeRouteBot(flat(), START)
+      const work = spyWork(rb)
+      const full = scriptHost(rb.port, times(12, WALK))
+      let going = rb.pf.followRoute(full)
+      try {
+        for (let pump = 0; pump < 3; pump++) {
+          rb.tick(4)
+          await flush()
+        }
+      } finally {
+        work.restore()
+      }
+      expect(await going).to.deep.equal({ ok: true })
+      expect(full.reads()).to.equal(12)
+      expect(work.count()['tick opened']).to.equal(0)
+      expect(routeStats(rb.pf)).to.deep.equal({ entered: 12, ticks: 12 })
+      // Idle ticks are no route ticks.
+      rb.tick(4)
+      expect(full.reads()).to.equal(12)
+      expect(routeStats(rb.pf)).to.deep.equal({ entered: 12, ticks: 12 })
+
+      // Five ticks of program in two catch-ups: the branch takes the three tail ticks too, and does not count them.
+      const short = scriptHost(rb.port, times(5, WALK))
+      going = rb.pf.followRoute(short)
+      rb.tick(4)
+      await flush()
+      rb.tick(4)
+      expect(await going).to.deep.equal({ ok: true })
+      expect(short.reads()).to.equal(8)
+      expect(routeStats(rb.pf)).to.deep.equal({ entered: 20, ticks: 5 })
+      expect(rb.strays).to.deep.equal([])
+    })
+
+    it('grants no interrupt while the route is open: not the gate, not force, not the deadline timer', async () => {
+      const rb = makeRouteBot(flat(), START)
+      const clock = fakeTime()
+      try {
+        const h = scriptHost(rb.port, TRAVEL)
+        const going = rb.pf.followRoute(h)
+        rb.tick(4)
+        const granted: string[] = []
+        const asked = rb.pf.interrupt('asked mid-route')
+        const forced = rb.pf.interrupt('forced mid-route', { force: true })
+        void asked.then(() => { granted.push('asked') })
+        void forced.then(() => { granted.push('forced') })
+        await flush()
+        rb.tick(4)
+        await flush()
+        expect(granted, 'by the gate').to.deep.equal([])
+        clock.advance(6000)
+        await flush()
+        expect(granted, 'by the deadline timer').to.deep.equal([])
+        rb.tick(4) // past its deadline now
+        expect(rb.pf.motion.paused).to.equal(false)
+        expect(await going).to.deep.equal({ ok: true })
+        await flush()
+        expect(granted, 'before a tick after the route').to.deep.equal([])
+        rb.tick()
+        expect(rb.pf.motion.paused).to.equal(true)
+        await flush()
+        expect(granted).to.deep.equal(['asked'])
+        ;(await asked).release()
+        ;(await forced).release()
+        expect(rb.strays).to.deep.equal([])
+      } finally {
+        clock.restore()
+      }
+    })
+
+    it('hands over after a route without a write: the owner\'s next move runs as with no waiter', async () => {
+      const run = async (waiter: boolean): Promise<RouteBot> => {
+        const rb = makeRouteBot(flat(), START)
+        let asked: Promise<InterruptHandle> | null = null
+        await travel(rb, (pump) => { if (waiter && pump === 0) asked = rb.pf.interrupt('another plugin') })
+        // What a stop would undo: the shift key, the drift, and a body more than 0.2 off its cell's centre.
+        if (!waiter) {
+          const { position: p, velocity: v } = rb.bot.entity
+          expect(rb.bot.controlState.sneak).to.equal(true)
+          expect(Math.abs(v.x)).to.be.greaterThan(0.01)
+          expect(Math.abs(p.x - Math.floor(p.x) - 0.5)).to.be.greaterThan(0.25)
+        }
+
+        rb.tick() // the first tick after the route
+        expect(rb.pf.motion.paused).to.equal(waiter)
+        const handle = asked === null ? null : await (asked as Promise<InterruptHandle>)
+        const adjusted = drive(rb.port, ADJUST)
+        rb.tick(4)
+        expect(await adjusted).to.deep.equal({ ok: true })
+        handle?.release()
+        rb.tick(5)
+        return rb
+      }
+      const alone = await run(false)
+      const waited = await run(true)
+      expect(waited.trace).to.have.length(22)
+      expect({ strays: waited.strays, trace: waited.trace }).to.deep.equal({ strays: [], trace: alone.trace })
+      expect(alone.strays).to.deep.equal([])
+    })
+
+    it('admits the next route as soon as such a waiter lets go: the hand-over left nothing to brake', async () => {
+      const rb = makeRouteBot(flat(), START)
+      const asked = rb.pf.interrupt('another plugin')
+      rb.tick()
+      ;(await asked).release()
+      await travel(rb)
+      expect(rb.strays).to.deep.equal([])
+    })
+
+    it('hands over to a shared holder in water without pressing jump, but still floats a body pf stopped itself', async () => {
+      const pool = (): VoxelWorld => {
+        const world = flat()
+        world.fill(-8, 0, -8, 24, 2, 24, WATER)
+        return world
+      }
+      const rb = makeRouteBot(pool(), START)
+      await travel(rb, (pump) => { if (pump === 0) void rb.pf.interrupt('watcher', { exclusive: false }) })
+      rb.tick(3)
+      expect(rb.pf.motion.paused).to.equal(true)
+      expect((rb.bot.entity as { isInWater?: boolean }).isInWater).to.equal(true)
+      expect(rb.strays).to.deep.equal([])
+
+      const own = makeRouteBot(pool(), START)
+      own.pf.setGoal(new GoalBlock(12, 0, 0))
+      own.tick(4)
+      void own.pf.interrupt('watcher', { exclusive: false })
+      own.tick()
+      expect(own.pf.motion.paused).to.equal(true)
+      own.tick()
+      expect(own.bot.controlState.jump).to.equal(true)
+    })
+
+    it('writes nothing on a death mid-route, and the route goes on', async () => {
+      const alone = makeRouteBot(flat(), START)
+      await travel(alone)
+      const rb = makeRouteBot(flat(), START)
+      const h = await travel(rb, (pump) => { if (pump === 1) rb.bot.emit('death') })
+      expect({ strays: rb.strays, trace: rb.trace }).to.deep.equal({ strays: [], trace: alone.trace })
+      expect(h.signal()!.aborted).to.equal(false)
+      expect(h.reads()).to.equal(12)
+    })
+
+    it('refuses pf_leftover over a one-tick key of pf\'s own brake, which the next idle tick would release', async () => {
+      // A goal with no path yet, on a body whose drift only a back key keeps on its support.
+      const world = flat()
+      const bot = makeBot(world)
+      const physics = Object.assign(makeFakePhysics(world, bot), { holdsOn: (k: { back?: boolean } | null) => k?.back === true })
+      bot.loadPlugin(createPathfinder({ ...ROUTE_OPTIONS, physicsFactory: () => physics }) as unknown as (b: unknown) => void)
+      const pf = (bot as unknown as { pathfinder: Pathfinder }).pathfinder
+      pf.setMovements(applyProfile(new Movements(bot as never) as never) as unknown as Movements)
+      bot.frozen = true
+      bot.entity.velocity.x = 0.1
+      pf.setGoal(new GoalBlock(0, 12, 0)) // no way up
+      for (let i = 0; i < 20 && !bot.controlState.back; i++) bot.tick()
+      expect(bot.controlState.back).to.equal(true)
+      pf.setGoal(null)
+      expect(bot.controlState.back).to.equal(false)
+      expect(await refusal(bot, pf)).to.equal('pf_leftover')
+      bot.tick()
+      const h = host()
+      const going = pf.followRoute(h)
+      h.finish({ ok: true })
+      await going
+      const spy = spyWrites(bot)
+      bot.tick()
+      expect(spy.count()).to.equal(0)
+    })
+
+    // Pins: green before the branch too.
+
+    it('pin: pf writes nothing and does no work on a route\'s ticks or the 5 idle ticks after it', async () => {
+      const rb = makeRouteBot(flat(), START)
+      const work = spyWork(rb)
+      try {
+        await travel(rb)
+        rb.tick(5)
+      } finally {
+        work.restore()
+      }
+      expect(rb.strays).to.deep.equal([])
+      expect(rb.calls).to.deep.equal({ real: 17, copies: 0 })
+      for (const [name, n] of Object.entries(work.count())) if (name !== 'tick opened') expect(n, name).to.equal(0)
+    })
+
+    it('pin: the harness sees pf\'s own writes and work', () => {
+      const rb = makeRouteBot(flat(), START)
+      const work = spyWork(rb)
+      try {
+        rb.pf.setGoal(new GoalBlock(8, 0, 0))
+        rb.tick(8)
+      } finally {
+        work.restore()
+      }
+      expect(rb.strays.some(s => s.includes('setControlState(forward, true)'))).to.equal(true)
+      expect(rb.trace[7].pos[0]).to.be.greaterThan(START.x)
+      const n = work.count()
+      expect(n['solver slice']).to.be.greaterThan(0)
+      expect(n['snapshot column']).to.be.greaterThan(0)
+      expect(n['reset or replan']).to.be.greaterThan(0)
+    })
+
+    it('pin: a grant still stops pf\'s own walk, and its brake, on a route-hosting instance', async () => {
+      const rb = makeRouteBot(flat(), START)
+      rb.pf.setGoal(new GoalBlock(12, 0, 0))
+      rb.tick(8)
+      expect(rb.bot.controlState.forward).to.equal(true)
+      let asked = rb.pf.interrupt('mid-walk')
+      rb.tick()
+      expect(rb.bot.controlState.forward).to.equal(false)
+      expect(rb.strays.filter(s => s.includes('clearControlStates()'))).to.have.length(2) // setGoal's, and the hand-over's
+      ;(await asked).release()
+      rb.tick(8)
+      rb.pf.stop()
+      asked = rb.pf.interrupt('right after the stop')
+      rb.tick() // the stop; the grant waits a tick, over a body still settling
+      const before = rb.strays.length
+      rb.tick()
+      expect((await asked).active).to.equal(true)
+      expect(rb.strays.slice(before).some(s => s.includes('clearControlStates()'))).to.equal(true)
+      ;(await asked).release()
+    })
+
+    it('pin: without routeHosting an idle grant still stops the body', async () => {
+      const rb = makeRouteBot(flat(), START, { useWorkerThreads: false })
+      const moving = drive(rb.port, TRAVEL)
+      rb.tick(12)
+      await moving
+      const asked = rb.pf.interrupt('another plugin')
+      rb.tick()
+      expect((await asked).active).to.equal(true)
+      expect(rb.strays.some(s => s.includes('clearControlStates() with sneak held'))).to.equal(true)
+      expect(rb.bot.entity.velocity.x).to.equal(0)
+      expect(rb.bot.controlState.sneak).to.equal(false)
+      ;(await asked).release()
+      expect(routeStats(rb.pf)?.entered ?? 0).to.equal(0)
     })
   })
 })

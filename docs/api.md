@@ -216,9 +216,17 @@ Take the bot for a moment. See [Interrupts](#interrupts).
 
 Host a route that your own code drives, for example step programs run in your own physics wrapper. Only on an
 instance created with `routeHosting: true`. `host` is `{ run(signal), step() }`: `run` is called once, at once, with
-an `AbortSignal`, and its promise is the route; `step()` returns the step the program is on (`{ i, kind, phase }`), or
-`null` once it has ended. `followRoute` resolves with exactly what `run` resolved, and rejects with `run`'s own error.
-`options.signal`: aborting it aborts the signal `run` was given.
+an `AbortSignal`, and its promise is the route. `followRoute` resolves with exactly what `run` resolved, and rejects
+with `run`'s own error. `options.signal`: aborting it aborts the signal `run` was given.
+
+`step()` is read after every physics tick while the route is open. Return the step that tick ran in
+(`{ i, kind, phase }`), also on the tick the program ended on, and `null` on the ticks a catch-up still runs after
+that. Only ticks with a step count as the route's.
+
+While the route is open the pathfinder's tick writes no key, look, velocity or position and plans nothing, and a death
+does not end the route. An interrupt asked for during a route, `force` and an expired `timeout` included, waits for the
+route to end and is granted on a tick after it. On a route-hosting instance a pause writes nothing, not even jump in
+water, unless the pathfinder has something of its own to stop: a goal, a path, a solve or one of the leftovers below.
 
 The route is reserved in the call itself, so a second `followRoute` in the same turn is refused. A refusal rejects
 before `run` is called, writes nothing and clears nothing, with an error named `RouteRefused` whose `code` is:
@@ -234,7 +242,7 @@ before `run` is called, writes nothing and clears nothing, with an error named `
 | `interrupt_wanted` | An interrupt request is waiting |
 | `fall_active` | A fall is being observed or recovered |
 | `fall_staged` | A bucket is staged for a planned clutch drop |
-| `pf_leftover` | The pathfinder still coasts, brakes or holds a climbable after its own last stop; retry on a later tick |
+| `pf_leftover` | The pathfinder still coasts, brakes, holds a climbable or has a one-tick key to release after its own last goal; retry on a later tick |
 
 #### bot.pathfinder.dispose()
 
