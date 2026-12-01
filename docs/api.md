@@ -233,16 +233,22 @@ does not end the route. An interrupt asked for during a route, `force` and an ex
 route to end and is granted on a tick after it. On a route-hosting instance a pause writes nothing, not even jump in
 water, unless the pathfinder has something of its own to stop: a goal, a path, a solve or one of the leftovers below.
 
+While it is open, `setGoal` (`null` too), `goto`, `setMovements`, `computePath`, `getPathTo`, `getPathFromTo`,
+`settle`, `unstick`, `centreInCell` and `jumpOnce` do nothing and fail with a `RouteRefused` error, code
+`route_active`. Those that return a promise reject, the others throw, `getPathFromTo` when its generator is advanced.
+A `computePath` or a `getPathFromTo` search already under way fails the same way instead of going on. To end a route,
+call `stop()`.
+
 The route is reserved in the call itself, so a second `followRoute` in the same turn is refused. A refusal rejects
 before `run` is called, writes nothing and clears nothing, with an error named `RouteRefused` whose `code` is:
 
 | `err.code` | Cause |
 |---|---|
 | `route_hosting_off` | The instance was not created with `routeHosting: true` |
-| `route_active` | A route is already open |
+| `route_active` | A route is open |
 | `ended` | `dispose()` was called or the connection ended |
 | `aborted` | `options.signal` was already aborted |
-| `pf_busy` | A goal, a path or a solve of the pathfinder's own |
+| `pf_busy` | A goal, a path or a solve of the pathfinder's own, or a `settle`, `unstick`, `centreInCell` or `jumpOnce` still running |
 | `interrupt_held` | An interrupt is held |
 | `interrupt_wanted` | An interrupt request is waiting |
 | `fall_active` | A fall is being observed or recovered |

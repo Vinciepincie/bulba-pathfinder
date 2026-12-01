@@ -366,10 +366,10 @@ function pathStoppedError (reason: PathStopReason): PathStoppedError {
 
 const ROUTE_REFUSED: Record<RouteRefusedCode, string> = {
   route_hosting_off: 'this pathfinder was not created with routeHosting: true',
-  route_active: 'a route is already open',
+  route_active: 'a route is open',
   ended: 'the pathfinder was disposed or the bot disconnected',
   aborted: 'the signal was already aborted',
-  pf_busy: 'the pathfinder has a goal, a path or a solve of its own',
+  pf_busy: 'the pathfinder has a goal, a path, a solve or a helper of its own',
   interrupt_held: 'an interrupt is held',
   interrupt_wanted: 'an interrupt request is waiting',
   fall_active: 'a fall is being handled',
@@ -377,9 +377,9 @@ const ROUTE_REFUSED: Record<RouteRefusedCode, string> = {
   pf_leftover: 'the pathfinder is still finishing its own last stop'
 }
 
-/** The error a refused `followRoute` rejects with. */
-function routeRefusedError (code: RouteRefusedCode): RouteRefusedError {
-  const err = new Error(`Route refused: ${ROUTE_REFUSED[code]}.`) as RouteRefusedError
+/** The error a refused `followRoute`, or a call refused while a route is open, fails with. */
+function routeRefusedError (code: RouteRefusedCode, what = 'followRoute'): RouteRefusedError {
+  const err = new Error(`${what} refused: ${ROUTE_REFUSED[code]}.`) as RouteRefusedError
   err.name = 'RouteRefused'
   err.code = code
   return err
@@ -845,16 +845,26 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     pf.canStandAt = (pos: Vec3) => geometry.canStandAt(bot, pos)
     pf.findEscape = (radius?: number) => geometry.findEscape(bot, radius)
     pf.findNearestOpenStandable = (radius?: number) => geometry.findNearestOpenStandable(bot, radius)
-    pf.unstick = async (): Promise<boolean> => {
+    /** Public helpers still running. Each writes keys until it settles, so no route opens over one. */
+    let helping = 0
+    function helper<T> (what: string, run: () => Promise<T>): Promise<T> {
+      if (route !== null) return Promise.reject(routeRefusedError('route_active', what))
+      helping++
+      const running = run()
+      const done = (): void => { helping-- }
+      running.then(done, done)
+      return running
+    }
+    pf.unstick = (): Promise<boolean> => helper('unstick', async () => {
       // An active goal's tick loop would override the escape controls.
       if (stateGoal || path.length > 0 || solveInFlight()) {
         (pf.setGoal as (g: Goal | null) => void)(null)
       }
       return geometry.unstick(bot)
-    }
-    pf.centreInCell = (cell: Vec3, tolerance?: number) => geometry.centreInCell(bot, cell, tolerance)
-    pf.jumpOnce = () => geometry.jumpOnce(bot)
-    pf.settle = async (): Promise<boolean> => {
+    })
+    pf.centreInCell = (cell: Vec3, tolerance?: number) => helper('centreInCell', () => geometry.centreInCell(bot, cell, tolerance))
+    pf.jumpOnce = () => helper('jumpOnce', () => geometry.jumpOnce(bot))
+    pf.settle = (): Promise<boolean> => helper('settle', async () => {
       // Clear the goal so the movement loop cannot fight settling or escape controls.
       if (stateGoal || path.length > 0 || solveInFlight()) {
         (pf.setGoal as (g: Goal | null) => void)(null)
@@ -862,7 +872,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       bot.clearControlStates()
       if (geometry.isStuck(bot)) await geometry.unstick(bot)
       return geometry.settle(bot)
-    }
+    })
 
     /** On the ground, in water or on a climbable: letting go of the keys here drops the body nowhere. */
     function bodySupported (): boolean {
@@ -883,6 +893,10 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let route: RouteSession | null = null
     const routeStats = { entered: 0, ticks: 0 }
     Object.defineProperty(pf, ROUTE_STATS, { value: routeStats })
+    /** Refuses a call of pf's own users while a route is open, before it does anything. */
+    function refuseInRoute (what: string): void {
+      if (route !== null) throw routeRefusedError('route_active', what)
+    }
 
     // Yield only when the body is supported and no interaction is half-finished.
     const interrupts = new InterruptController(bot as unknown as { emit: (e: string, ...a: unknown[]) => boolean }, {
@@ -2556,6 +2570,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
 
 
     pf.setGoal = (goal: Goal | null, dynamic = false) => {
+      refuseInRoute('setGoal')
       // A stop still pending belongs to the old goal, not this one.
       if (stopPathing) internalStop()
       pendingStop = null
@@ -2581,6 +2596,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     }
 
     pf.setMovements = (movements: Movements) => {
+      refuseInRoute('setMovements')
       movements.assertSupported(warn)
       stateMovements = movements
       snapshotStale = true
@@ -2623,7 +2639,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (route !== null) return 'route_active'
       if (ended !== null) return 'ended'
       if (signal?.aborted === true) return 'aborted'
-      if (goalActive()) return 'pf_busy'
+      if (goalActive() || helping > 0) return 'pf_busy'
       if (interrupts.paused) return 'interrupt_held'
       if (interrupts.wanted) return 'interrupt_wanted'
       if (guard?.active() === true) return 'fall_active'
@@ -2671,7 +2687,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const maxLegs = options.maxBestEffortLegs ?? 3
       const signal = options.signal
       let legs = 0
-      const refused = (): Error | null => signal?.aborted === true ? abortReason(signal) : ended !== null ? pathStoppedError(ended) : null
+      const refused = (): Error | null => {
+        if (route !== null) return routeRefusedError('route_active', 'goto')
+        if (signal?.aborted === true) return abortReason(signal)
+        return ended !== null ? pathStoppedError(ended) : null
+      }
       let refusal = refused()
       // Before the listeners below: a stop still pending is the old goal's to report.
       // Its listeners can do anything, including abort this signal.
@@ -2761,6 +2781,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       searchRadius?: number
       startMove?: { x: number, y: number, z: number }
     } = {}): Generator<{ result: ComputedPathResult, astarContext: unknown }> {
+      refuseInRoute('getPathFromTo')
       movements.assertSupported(warn)
       const optimizePath = options.optimizePath ?? true
       const resetEntityIntersects = options.resetEntityIntersects ?? true
@@ -2811,7 +2832,10 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const solver = new Solver(snap, solveConfig(movements), new GoalAdapter(goal), start, { timeout, searchRadius }, stepExclusion, queryDig)
       const astarContext = {
         get visitedChunks () { return solver.visitedChunks },
-        compute: () => toResult(solver.compute(tickTimeout), null)
+        compute: () => {
+          refuseInRoute('getPathFromTo')
+          return toResult(solver.compute(tickTimeout), null)
+        }
       }
 
       // Read-only queries must not change lastTouchedChunks, which controls movement replans on chunk loads.
@@ -2820,6 +2844,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (optimizePath) result.path = postProcessPath(result.path, startPos, movements)
       yield { result, astarContext }
       while (result.status === 'partial') {
+        // A route may have opened since the last slice.
+        refuseInRoute('getPathFromTo')
         raw = solver.compute(tickTimeout)
         result = toResult(raw, { visitedChunks: solver.visitedChunks })
         if (optimizePath) result.path = postProcessPath(result.path, startPos, movements)
@@ -2828,6 +2854,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     }
 
     pf.getPathTo = (movements: Movements, goal: Goal, timeout?: number) => {
+      refuseInRoute('getPathTo')
       const generator = (pf.getPathFromTo as (...args: unknown[]) => Generator<{ result: ComputedPathResult, astarContext: unknown }>)(
         movements, bot.entity.position, goal, { timeout }
       )
@@ -2915,6 +2942,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           : null
       )
       for (;;) {
+        refuseInRoute('computePath')
         if (signal?.aborted === true) throw abortReason(signal)
         const raw = solver.compute(pf.tickTimeout as number)
         if (raw.status !== 'partial') return raw
@@ -2923,6 +2951,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     }
 
     pf.computePath = async (goal: Goal, options: ComputePathOptions = {}): Promise<ComputedPathResult> => {
+      refuseInRoute('computePath')
       const signal = options.signal
       if (signal?.aborted === true) throw abortReason(signal)
       const movements = options.movements ?? stateMovements
@@ -2954,6 +2983,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         bakeEntityIndex(snapshot, movements)
         applyBans(snapshot)
         const raw = await runQuery({ movements, snapshot, lut, goal, descriptor, start, startPos, timeout, searchRadius, first: attempt === 0, signal })
+        // Before a larger snapshot, or the checks of the path found.
+        refuseInRoute('computePath')
         if (raw.status === 'noPath' && raw.boundaryLimited && attempt < 5 &&
             performance.now() - startedAt < timeout && snapshot.cellCount < opts.maxSnapshotCells) {
           grow *= 1.8

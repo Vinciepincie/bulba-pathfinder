@@ -743,6 +743,21 @@ describe('route hosting', function () {
       expect(rb.strays).to.deep.equal([])
     })
 
+    it('a helper of the disposed pf still writes nothing while the route\'s program ends', async () => {
+      const rb = makeRouteBot(flat(), START)
+      const going = rb.pf.followRoute(scriptHost(rb.port, LONG))
+      rb.tick(4)
+      rb.pf.dispose()
+      const codes: string[] = []
+      for (const call of [() => rb.pf.settle(), () => rb.pf.jumpOnce()]) {
+        void call().then(() => { codes.push('ran') }, (e: RouteRefusedError) => { codes.push(e.code) })
+      }
+      rb.tick()
+      await flush()
+      expect({ strays: rb.strays, codes }).to.deep.equal({ strays: [], codes: ['route_active', 'route_active'] })
+      expect(await going).to.deep.equal(ABORTED)
+    })
+
     it('a disconnect ends the route without waiting for a tick, and writes nothing', async () => {
       const rb = makeRouteBot(flat(), START)
       const h = scriptHost(rb.port, LONG)
@@ -830,6 +845,204 @@ describe('route hosting', function () {
       rb.tick(5)
       expect(await going).to.deep.equal({ ok: true })
       expect({ strays: rb.strays, trace: rb.trace }).to.deep.equal({ strays: [], trace: alone.trace })
+    })
+  })
+
+  describe('pf\'s own users and an open route', () => {
+    const FAR = new GoalBlock(8, 0, 0)
+    const CALLS: Record<string, (pf: Pathfinder, bot: DriveableBot) => unknown> = {
+      'setGoal(goal)': pf => { pf.setGoal(FAR) },
+      'setGoal(null)': pf => { pf.setGoal(null) },
+      setMovements: (pf, bot) => { pf.setMovements(applyProfile(new Movements(bot as never) as never) as unknown as Movements) },
+      getPathTo: pf => { pf.getPathTo(pf.movements, FAR) },
+      getPathFromTo: (pf, bot) => { pf.getPathFromTo(pf.movements, bot.entity.position, FAR).next() },
+      goto: pf => pf.goto(FAR),
+      computePath: pf => pf.computePath(FAR),
+      settle: pf => pf.settle(),
+      unstick: pf => pf.unstick(),
+      centreInCell: pf => pf.centreInCell(new Vec3(3, 0, 0)),
+      jumpOnce: pf => pf.jumpOnce()
+    }
+    const PROMISED = ['goto', 'computePath', 'settle', 'unstick', 'centreInCell', 'jumpOnce']
+    const GOTO_EVENTS = ['path_stop', 'goal_reached', 'goal_updated', 'path_update']
+
+    for (const [name, call] of Object.entries(CALLS)) {
+      it(`${name} is refused with route_active, and writes, plans and emits nothing`, async () => {
+        const alone = makeRouteBot(flat(), START)
+        await travelled(alone)
+
+        const rb = makeRouteBot(flat(), START)
+        const movements = rb.pf.movements
+        const going = rb.pf.followRoute(scriptHost(rb.port, TRAVEL))
+        rb.tick(4)
+        const seen = events(rb.bot)
+        const listeners = (): number[] => GOTO_EVENTS.map(e => rb.bot.listenerCount(e))
+        const before = listeners()
+        const work = spyWork(rb)
+        let error = null as RouteRefusedError | null
+        let promised = false
+        try {
+          try {
+            const out = call(rb.pf, rb.bot)
+            promised = out instanceof Promise
+            if (out instanceof Promise) out.catch((e: unknown) => { error = e as RouteRefusedError })
+          } catch (e) {
+            error = e as RouteRefusedError
+          }
+          await flush()
+          rb.tick(6)
+          await flush()
+        } finally {
+          work.restore()
+        }
+        // Judged first: what an accepted call would have done in the route.
+        const did = Object.entries(work.count()).filter(([what, n]) => what !== 'tick opened' && n > 0).map(([what]) => what)
+        expect({ strays: rb.strays, seen, did, refused: error !== null }).to.deep.equal({ strays: [], seen: [], did: [], refused: true })
+        expect({ name: error!.name, code: error!.code }).to.deep.equal({ name: 'RouteRefused', code: 'route_active' })
+        expect(promised, 'as a rejected promise').to.equal(PROMISED.includes(name))
+        expect(await going).to.deep.equal({ ok: true })
+        expect(rb.trace).to.deep.equal(alone.trace)
+        expect(rb.pf.goal).to.equal(null)
+        expect(rb.pf.movements).to.equal(movements)
+        expect(listeners()).to.deep.equal(before)
+      })
+    }
+
+    it('ends a search already under way with route_active: no slice of it runs in the route', async () => {
+      const rb = makeRouteBot(flat(), START)
+      const away = new GoalBlock(20, 12, 20) // no way up: the search has to see the whole floor
+      rb.pf.tickTimeout = -1 // every slice ends at its first clock check
+      let error = null as RouteRefusedError | null
+      const over = new AbortController()
+      const query = rb.pf.computePath(away, { signal: over.signal }).catch((e: unknown) => { error = e as RouteRefusedError })
+      const search = rb.pf.getPathFromTo(rb.pf.movements, rb.bot.entity.position, away)
+      const first = search.next().value as { result: { status: string }, astarContext: { compute: () => unknown } }
+      expect(first.result.status).to.equal('partial')
+
+      const going = rb.pf.followRoute(scriptHost(rb.port, TRAVEL))
+      const work = spyWork(rb)
+      const codes: string[] = []
+      try {
+        rb.tick(4)
+        for (const more of [() => first.astarContext.compute(), () => search.next()]) {
+          try { more() } catch (e) { codes.push((e as RouteRefusedError).code) }
+        }
+        for (let i = 0; i < 10; i++) await flush()
+      } finally {
+        work.restore()
+        over.abort()
+      }
+      expect(work.count()['solver slice']).to.equal(0)
+      expect(codes).to.deep.equal(['route_active', 'route_active'])
+      await query
+      expect(error?.code).to.equal('route_active')
+      rb.tick(6)
+      expect(await going).to.deep.equal({ ok: true })
+      expect((await rb.pf.computePath(away)).status).to.equal('noPath')
+      expect(rb.strays).to.deep.equal([])
+    })
+
+    it('refuses a route with pf_busy while one of pf\'s helpers still runs, and is free right after it', async () => {
+      const helpers: Array<(pf: Pathfinder) => Promise<unknown>> =
+        [pf => pf.jumpOnce(), pf => pf.settle(), pf => pf.centreInCell(new Vec3(1, 0, 0))]
+      for (const start of helpers) {
+        const rb = makeRouteBot(flat(), START)
+        const h = host()
+        let going: Promise<unknown> | null = null
+        const helping = start(rb.pf)
+        void helping.then(() => { going = rb.pf.followRoute(h) })
+        await flush() // past its first writes, to its first wait for a tick
+        expect(await refusal(rb.bot, rb.pf)).to.equal('pf_busy')
+        for (let i = 0; i < 60 && going === null; i++) {
+          rb.tick()
+          await flush()
+        }
+        expect(h.runs).to.equal(1)
+        h.finish({ ok: true })
+        expect(await going).to.deep.equal({ ok: true })
+      }
+    })
+  })
+
+  describe('pf\'s listeners and an open route', () => {
+    /** A bot whose pf has walked before: its listeners have a snapshot and touched chunks to act on. */
+    async function walked (world: VoxelWorld): Promise<RouteBot> {
+      const rb = makeRouteBot(world, new Vec3(0.5, 0, 0.5))
+      await walkTo(rb, 2)
+      rb.strays.length = 0
+      rb.trace.length = 0
+      return rb
+    }
+
+    /** A block beside the row the body walks turns to stone, told as mineflayer tells it: the body never touches it. */
+    function build (world: VoxelWorld, rb: RouteBot): void {
+      const at = new Vec3(Math.floor(rb.bot.entity.position.x) + 1, 0, 1)
+      const before = rb.bot.blockAt(at)
+      world.set(at.x, at.y, at.z, STONE)
+      rb.bot.emit('blockUpdate', before, rb.bot.blockAt(at))
+    }
+
+    it('pin: a block update, a forced move and a chunk load in a route cause no write, event or work', async () => {
+      const alone = await walked(flat())
+      await travelled(alone)
+
+      const world = flat()
+      const rb = await walked(world)
+      const going = rb.pf.followRoute(scriptHost(rb.port, TRAVEL))
+      const provoke = (): void => {
+        build(world, rb)
+        rb.bot.emit('forcedMove')
+        for (const [x, z] of [[0, 0], [16, 0], [0, 16], [-16, 0]]) rb.bot.emit('chunkColumnLoad', new Vec3(x, 0, z))
+      }
+      rb.bot.on('physicsTick', () => { if (rb.trace.length === 5) provoke() }) // between two ticks of a catch-up
+      const seen = events(rb.bot)
+      const work = spyWork(rb)
+      try {
+        rb.tick(4)
+        await flush()
+        provoke()
+        rb.tick(6)
+        expect(await going).to.deep.equal({ ok: true })
+      } finally {
+        work.restore()
+      }
+      expect({ strays: rb.strays, trace: rb.trace }).to.deep.equal({ strays: [], trace: alone.trace })
+      const provoked = ['blockUpdate', 'forcedMove', 'chunkColumnLoad', 'chunkColumnLoad', 'chunkColumnLoad', 'chunkColumnLoad']
+      expect(seen).to.deep.equal([...provoked, ...provoked])
+      for (const [what, n] of Object.entries(work.count())) if (what !== 'tick opened') expect(n, what).to.equal(0)
+    })
+
+    it('pin: the same block update, forced move and chunk load do act on pf\'s own walk', async () => {
+      const acts: Array<(world: VoxelWorld, rb: RouteBot) => void> = [
+        build,
+        (_world, rb) => { rb.bot.entity.position.z += 4; rb.bot.emit('forcedMove') },
+        (_world, rb) => { rb.bot.emit('chunkColumnLoad', new Vec3(16, 0, 0)) }
+      ]
+      for (const [i, act] of acts.entries()) {
+        const world = flat()
+        const rb = await walked(world)
+        rb.pf.setGoal(new GoalBlock(12, 0, 0))
+        rb.tick(4)
+        expect(rb.pf.isMoving()).to.equal(true)
+        const seen = events(rb.bot)
+        act(world, rb)
+        expect(seen, `act ${i}`).to.include('path_reset')
+        rb.pf.setGoal(null)
+      }
+    })
+
+    it('pin: a hop on slime in a route lands and rebounds with no sneak of pf\'s', async () => {
+      const world = flat()
+      world.fill(1, -1, -1, 8, -1, 2, SLIME)
+      const rb = makeRouteBot(world, new Vec3(2.5, 0, 0.5))
+      const going = rb.pf.followRoute(scriptHost(rb.port, [{ keys: { jump: true } }, ...times(29, { keys: {} })]))
+      rb.tick(30)
+      expect(await going).to.deep.equal({ ok: true })
+      const down = rb.trace.findIndex((t, i) => i > 5 && t.onGround)
+      expect(down, 'a landing').to.be.greaterThan(5)
+      expect(rb.trace.slice(down).some(t => t.vel[1] > 0.1), 'a rebound').to.equal(true)
+      expect(rb.trace.every(t => !t.ran.includes('sneak') && !t.after.includes('sneak'))).to.equal(true)
+      expect(rb.strays).to.deep.equal([])
     })
   })
 })

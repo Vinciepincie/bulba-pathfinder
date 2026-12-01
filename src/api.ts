@@ -95,17 +95,18 @@ export interface FollowRouteOptions {
   signal?: AbortSignal
 }
 
-/** Why `followRoute` refused to open a route. Nothing was run and nothing was written. */
+/** Why `followRoute` refused to open a route. Nothing was run and nothing was written. While a route is open, pf's
+ * goal, query and helper calls are refused with `route_active` too. */
 export type RouteRefusedCode =
   /** The instance was not created with `routeHosting: true`. */
   | 'route_hosting_off'
-  /** A route is already open. */
+  /** A route is open. */
   | 'route_active'
   /** The plugin was disposed or the connection ended. */
   | 'ended'
   /** The `signal` was already aborted. */
   | 'aborted'
-  /** pf has a goal, a path or a solve of its own. */
+  /** pf has a goal, a path or a solve of its own, or one of its helpers still runs. */
   | 'pf_busy'
   /** An interrupt is held. */
   | 'interrupt_held'
@@ -118,7 +119,7 @@ export type RouteRefusedCode =
   /** pf still coasts, brakes or holds a climbable after its own last stop. */
   | 'pf_leftover'
 
-/** The error `followRoute` rejects with when it refuses a route. */
+/** The error of a refused `followRoute`, or of a call refused while a route is open. */
 export interface RouteRefusedError extends Error {
   name: 'RouteRefused'
   code: RouteRefusedCode
