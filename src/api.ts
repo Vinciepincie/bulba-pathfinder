@@ -74,11 +74,18 @@ export interface RouteRunResult {
  * `run` lets go of its keys and settles by itself: after a disconnect no tick comes.
  */
 export interface RouteHost<T extends RouteRunResult = RouteRunResult> {
-  run: (signal: AbortSignal) => Promise<T>
+  /** `route` is this route's number, as its events and `openRoute` carry it. */
+  run: (signal: AbortSignal, route: number) => Promise<T>
   /** Synchronous, read by pf after each physics tick: the step that tick ran in, the tick the program ended on too;
    * null on the ticks a catch-up runs after that. Only ticks with a step count as the route's. A throw aborts
    * `run`'s signal with that error. */
   step: () => RouteStepInfo | null
+}
+
+/** `pathfinder:route_start`: a route was admitted. */
+export interface RouteStartEvent {
+  /** The route's number: 1 for the instance's first admitted route, then 2, 3 and so on, never reused. */
+  route: number
 }
 
 /**
@@ -86,6 +93,8 @@ export interface RouteHost<T extends RouteRunResult = RouteRunResult> {
  * change within it is not. `start` carries its first tick's phase, `end` its last tick's phase.
  */
 export interface RouteStepEvent extends RouteStepInfo {
+  /** The route's number, as in `route_start`. */
+  route: number
   edge: 'start' | 'end'
   /** The step's own route ticks: 0 at its start. */
   ticks: number
@@ -94,6 +103,8 @@ export interface RouteStepEvent extends RouteStepInfo {
 /** `pathfinder:route_end`: what `run` resolved (`reason` `thrown` and the error's message when it threw), and the
  * route's ticks, those with a step. */
 export interface RouteEndEvent extends RouteRunResult {
+  /** The route's number, as in `route_start`. */
+  route: number
   ticks: number
 }
 
@@ -177,7 +188,7 @@ export interface PathfinderEvents {
   /** The fall is over: what it cost and what recovery did. */
   'pathfinder:fall_finish': (outcome: FallOutcome) => void
   /** A route was admitted (`followRoute`). Route events are told on a microtask after the tick, never inside it. */
-  'pathfinder:route_start': () => void
+  'pathfinder:route_start': (start: RouteStartEvent) => void
   'pathfinder:route_step': (step: RouteStepEvent) => void
   /** Once per admitted route, after its last step's end and before `followRoute`'s caller goes on. */
   'pathfinder:route_end': (end: RouteEndEvent) => void
@@ -245,6 +256,8 @@ export interface Pathfinder {
 
   /** True only on an instance created with `routeHosting: true`. */
   readonly routeHosting: boolean
+  /** The open route's number, from its admission until its `run` settles; null when no route is open. */
+  readonly openRoute: number | null
   /**
    * Host a route the caller drives: resolves with what `host.run` resolved, or rejects with its error.
    * Rejects with a `RouteRefused` error, before `run` is called, when pf cannot stand aside now.

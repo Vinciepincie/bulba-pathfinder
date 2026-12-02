@@ -41,16 +41,18 @@ function setup (world: VoxelWorld, options: PathfinderOptions = ROUTE_OPTIONS, s
 
 interface End { ok: boolean, reason?: string, thrown?: unknown }
 
-/** A host whose run waits for finish(); it counts its runs and keeps the signal it was given. */
-function host (): RouteHost<End> & { runs: number, signal: AbortSignal | null, finish: (end: End) => void, fail: (e: unknown) => void } {
+/** A host whose run waits for finish(); it counts its runs and keeps the signal and route number it was given. */
+function host (): RouteHost<End> & { runs: number, signal: AbortSignal | null, route: unknown, finish: (end: End) => void, fail: (e: unknown) => void } {
   let resolve: (end: End) => void = () => {}
   let reject: (e: unknown) => void = () => {}
   const h = {
     runs: 0,
     signal: null as AbortSignal | null,
-    run: async (signal: AbortSignal): Promise<End> => {
+    route: null as unknown,
+    run: async (signal: AbortSignal, route?: number): Promise<End> => {
       h.runs++
       h.signal = signal
+      h.route = route
       return await new Promise<End>((res, rej) => { resolve = res; reject = rej })
     },
     step: (): RouteStepInfo | null => null,
@@ -1537,15 +1539,15 @@ describe('route hosting', function () {
       expect(await going).to.deep.equal({ ok: true })
       const at = (n: number): { at: number, pumping: boolean } => ({ at: n, pumping: false })
       expect(heard).to.deep.equal([
-        { event: 'route_start', ...at(4) },
-        { event: 'route_step', i: 1, kind: 'level', phase: 'walk', edge: 'start', ticks: 0, ...at(4) },
-        { event: 'route_step', i: 1, kind: 'level', phase: 'walk', edge: 'end', ticks: 2, ...at(4) },
-        { event: 'route_step', i: 2, kind: 'diagonal', phase: 'walk', edge: 'start', ticks: 0, ...at(4) },
-        { event: 'route_step', i: 2, kind: 'diagonal', phase: 'walk', edge: 'end', ticks: 1, ...at(4) },
-        { event: 'route_step', i: 3, kind: 'down', phase: 'lean', edge: 'start', ticks: 0, ...at(4) },
+        { event: 'route_start', route: 1, ...at(4) },
+        { event: 'route_step', route: 1, i: 1, kind: 'level', phase: 'walk', edge: 'start', ticks: 0, ...at(4) },
+        { event: 'route_step', route: 1, i: 1, kind: 'level', phase: 'walk', edge: 'end', ticks: 2, ...at(4) },
+        { event: 'route_step', route: 1, i: 2, kind: 'diagonal', phase: 'walk', edge: 'start', ticks: 0, ...at(4) },
+        { event: 'route_step', route: 1, i: 2, kind: 'diagonal', phase: 'walk', edge: 'end', ticks: 1, ...at(4) },
+        { event: 'route_step', route: 1, i: 3, kind: 'down', phase: 'lean', edge: 'start', ticks: 0, ...at(4) },
         // A phase change is no new step; its end names the phase it ended in.
-        { event: 'route_step', i: 3, kind: 'down', phase: 'drop', edge: 'end', ticks: 3, ...at(8) },
-        { event: 'route_end', ok: true, ticks: 6, ...at(8) }
+        { event: 'route_step', route: 1, i: 3, kind: 'down', phase: 'drop', edge: 'end', ticks: 3, ...at(8) },
+        { event: 'route_end', route: 1, ok: true, ticks: 6, ...at(8) }
       ])
       expect(rb.strays).to.deep.equal([])
     })
@@ -1567,8 +1569,8 @@ describe('route hosting', function () {
       expect(rb.trace.map(t => t.ran)).to.deep.equal([...new Array(4).fill('forward'), '', '', '', ''])
       expect(await going).to.deep.equal({ ok: false, reason: 'aborted' })
       expect(heard.slice(-2)).to.deep.equal([
-        { event: 'route_step', i: 2, kind: 'level', phase: 'walk', edge: 'end', ticks: 3, at: 4, pumping: false },
-        { event: 'route_end', ok: false, reason: 'aborted', ticks: 4, at: 4, pumping: false }
+        { event: 'route_step', route: 1, i: 2, kind: 'level', phase: 'walk', edge: 'end', ticks: 3, at: 4, pumping: false },
+        { event: 'route_end', route: 1, ok: false, reason: 'aborted', ticks: 4, at: 4, pumping: false }
       ])
       expect(rb.strays).to.deep.equal([])
     })
@@ -1611,12 +1613,12 @@ describe('route hosting', function () {
       expect(thrown).to.deep.equal(['boom', 'at once'])
       const ended = ends().map(({ at: _at, pumping, event: _e, ...end }) => ({ ...end, pumping }))
       expect(ended).to.deep.equal([
-        { ok: true, ticks: 10, pumping: false },
-        { ok: false, reason: 'stuck', detail: 'the step program threw: x', ticks: 3, pumping: false },
-        { ok: false, reason: 'thrown', detail: 'boom', ticks: 2, pumping: false },
-        { ok: false, reason: 'thrown', detail: 'at once', ticks: 0, pumping: false },
-        { ok: false, reason: 'aborted', ticks: 4, pumping: false },
-        { ok: false, reason: 'aborted', ticks: 4, pumping: false }
+        { route: 1, ok: true, ticks: 10, pumping: false },
+        { route: 2, ok: false, reason: 'stuck', detail: 'the step program threw: x', ticks: 3, pumping: false },
+        { route: 3, ok: false, reason: 'thrown', detail: 'boom', ticks: 2, pumping: false },
+        { route: 4, ok: false, reason: 'thrown', detail: 'at once', ticks: 0, pumping: false },
+        { route: 5, ok: false, reason: 'aborted', ticks: 4, pumping: false },
+        { route: 6, ok: false, reason: 'aborted', ticks: 4, pumping: false }
       ])
       // Each route's start, then its end, before the next route's start.
       const bounds = heard.filter(h => h.event !== 'route_step').map(h => h.event)
@@ -1668,6 +1670,107 @@ describe('route hosting', function () {
       // Only promise continuations: no timer, no setImmediate.
       for (let i = 0; i < 50 && resumed === null; i++) await Promise.resolve()
       expect(resumed).to.deep.equal({ at: 4, ends: 1 })
+    })
+
+    describe('route numbers', () => {
+      it('numbers the admitted routes 1, 2, 3, tells one number on a route\'s start, steps and end, and hands it to run', async () => {
+        const rb = makeRouteBot(flat(), START)
+        const { heard, pump } = hear(rb)
+        const given: unknown[] = []
+        for (let n = 0; n < 3; n++) {
+          const sh = scriptHost(rb.port, [step(1, 'level', 'walk'), step(2, 'down', 'lean')])
+          const going = rb.pf.followRoute({ step: sh.step, run: async (signal, route) => { given.push(route); return await sh.run(signal) } })
+          pump(4)
+          expect(await going).to.deep.equal({ ok: true })
+          await flush()
+        }
+        expect(given).to.deep.equal([1, 2, 3])
+        expect(heard.map(h => [h.event, h.edge, h.route])).to.deep.equal([1, 2, 3].flatMap(r => [
+          ['route_start', undefined, r],
+          ['route_step', 'start', r], ['route_step', 'end', r], ['route_step', 'start', r], ['route_step', 'end', r],
+          ['route_end', undefined, r]
+        ]))
+      })
+
+      it('takes no number for a refused followRoute, nor for a call with no host or no signal', async () => {
+        const off = makeRouteBot(flat(), START, { useWorkerThreads: false })
+        expect(await refusal(off.bot, off.pf)).to.equal('route_hosting_off')
+        expect(off.pf.openRoute).to.equal(null)
+
+        const rb = makeRouteBot(flat(), START)
+        const { heard } = hear(rb)
+        const aborted = new AbortController()
+        aborted.abort()
+        expect(await refusal(rb.bot, rb.pf, { signal: aborted.signal })).to.equal('aborted')
+        const first = host()
+        const going = rb.pf.followRoute(first)
+        expect(await refusal(rb.bot, rb.pf)).to.equal('route_active')
+        const typeErrors: string[] = []
+        for (const call of [() => rb.pf.followRoute({} as never), () => rb.pf.followRoute(host(), { signal: {} as never })]) {
+          await call().catch((e: Error) => { typeErrors.push(e.name) })
+        }
+        expect(typeErrors).to.deep.equal(['TypeError', 'TypeError'])
+        expect(rb.pf.openRoute).to.equal(1)
+        first.finish({ ok: true })
+        await going
+        const second = host()
+        const next = rb.pf.followRoute(second)
+        second.finish({ ok: true })
+        await next
+        rb.pf.dispose()
+        expect(await refusal(rb.bot, rb.pf)).to.equal('ended')
+        await flush()
+        expect([first.route, second.route]).to.deep.equal([1, 2])
+        expect(heard.map(h => [h.event, h.route])).to.deep.equal([['route_start', 1], ['route_end', 1], ['route_start', 2], ['route_end', 2]])
+      })
+
+      it('reads the open route\'s number as openRoute: null before, the number until its run settles, null from its end', async () => {
+        const rb = makeRouteBot(flat(), START)
+        const pf = rb.pf
+        expect(pf.openRoute).to.equal(null)
+        const seen: unknown[] = []
+        rb.bot.on('pathfinder:route_start', (e?: { route?: number }) => { seen.push(['start', e?.route, pf.openRoute]) })
+        rb.bot.on('pathfinder:route_end', (e?: { route?: number }) => { seen.push(['end', e?.route, pf.openRoute]) })
+        const h = host()
+        const going = pf.followRoute(h)
+        expect(pf.openRoute).to.equal(1)
+        pf.stop()
+        expect(h.signal!.aborted).to.equal(true)
+        await flush()
+        expect(pf.openRoute, 'aborted, its run not yet settled').to.equal(1)
+        h.finish({ ok: false, reason: 'aborted' })
+        await going
+        expect(pf.openRoute).to.equal(null)
+        await flush()
+        expect(seen).to.deep.equal([['start', 1, 1], ['end', 1, null]])
+        expect(() => { (pf as unknown as { openRoute: number }).openRoute = 5 }).to.throw(TypeError)
+        expect(pf.openRoute).to.equal(null)
+      })
+
+      it('lets a late route_start listener tell its route from the next: run throws at once, the next route stays open', async () => {
+        // astra's P8: A ends inside its own call, B is admitted in the same turn, A's start is told after that.
+        const rb = makeRouteBot(flat(), START)
+        const { heard, pump } = hear(rb)
+        rb.bot.once('pathfinder:route_start', (e?: { route?: number }) => {
+          if (e?.route === rb.pf.openRoute) rb.pf.stop()
+        })
+        let aRoute: unknown = null
+        const a = rb.pf.followRoute({ step: () => null, run: (_signal: AbortSignal, route: number) => { aRoute = route; throw new Error('at once') } })
+          .catch((e: Error) => e.message)
+        const b = scriptHost(rb.port, times(5, WALK))
+        const going = rb.pf.followRoute(b)
+        expect(await a).to.equal('at once')
+        await flush()
+        expect(b.signal()!.aborted, 'the second route was stopped by the first one\'s listener').to.equal(false)
+        expect(aRoute).to.equal(1)
+        expect(rb.pf.openRoute).to.equal(2)
+        pump(5)
+        expect(await going).to.deep.equal({ ok: true })
+        await flush()
+        expect(heard.filter(h => h.event !== 'route_step').map(h => [h.event, h.route])).to.deep.equal(
+          [['route_start', 1], ['route_end', 1], ['route_start', 2], ['route_end', 2]])
+        expect(rb.strays).to.deep.equal([])
+      })
     })
   })
 

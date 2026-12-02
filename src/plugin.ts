@@ -399,13 +399,15 @@ function routeAbortedError (reason: RouteAbortReason): RouteAbortedError {
   return err
 }
 
-/** An open route: the program that drives it, the signal that ends it, and the step it is on with its ticks so far. */
-interface RouteSession { host: RouteHost, abort: AbortController, step: (RouteStepInfo & { ticks: number }) | null }
+/** An open route: its number, the program that drives it, the signal that ends it, and the step it is on with its
+ * ticks so far. */
+interface RouteSession { id: number, host: RouteHost, abort: AbortController, step: (RouteStepInfo & { ticks: number }) | null }
 
 /** What `route_end` tells of what `run` settled with. */
-function routeEndOf (value: unknown, ticks: number): RouteEndEvent {
+function routeEndOf (route: number, value: unknown, ticks: number): RouteEndEvent {
   const v = value as Partial<RouteRunResult> | null | undefined
   return {
+    route,
     ok: v?.ok === true,
     ...(typeof v?.reason === 'string' ? { reason: v.reason } : {}),
     ...(typeof v?.detail === 'string' ? { detail: v.detail } : {}),
@@ -902,7 +904,9 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let route: RouteSession | null = null
     const routeStats = { entered: 0, ticks: 0 }
     Object.defineProperty(pf, ROUTE_STATS, { value: routeStats })
-    /** Routes opened so far: a search begun before one reads a world the route may have changed. */
+    Object.defineProperty(pf, 'openRoute', { get () { return route?.id ?? null }, enumerable: true })
+    /** Routes opened so far, so also the last route's number: a search begun before one reads a world the route may
+     * have changed. */
     let routeEpoch = 0
     /** Refuses a call of pf's own users while a route is open, before it does anything; with `since`, also a search
      * whose next slice comes after a route that opened and ended since it began. */
@@ -910,9 +914,9 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (route !== null || (since !== undefined && since !== routeEpoch)) throw routeRefusedError('route_active', what)
     }
     /** Route events not yet told, in order. They go out on a microtask, never inside a tick. */
-    const routeEvents: Array<[name: string, payload?: object]> = []
+    const routeEvents: Array<[name: string, payload: object]> = []
     let routeFlushQueued = false
-    function tellRoute (name: string, payload?: object): void {
+    function tellRoute (name: string, payload: object): void {
       routeEvents.push([name, payload])
       if (routeFlushQueued) return
       routeFlushQueued = true
@@ -920,10 +924,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     }
     function flushRouteEvents (): void {
       try {
-        for (let next = routeEvents.shift(); next !== undefined; next = routeEvents.shift()) {
-          if (next[1] === undefined) bot.emit(next[0] as never)
-          else bot.emit(next[0] as never, next[1] as never)
-        }
+        for (let next = routeEvents.shift(); next !== undefined; next = routeEvents.shift()) bot.emit(next[0] as never, next[1] as never)
       } finally {
         routeFlushQueued = false
         // A listener threw: the events after it still go, on the next microtask.
@@ -938,7 +939,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const s = session.step
       if (s === null) return
       session.step = null
-      tellRoute('pathfinder:route_step', { i: s.i, kind: s.kind, phase: s.phase, edge: 'end', ticks: s.ticks })
+      tellRoute('pathfinder:route_step', { route: session.id, i: s.i, kind: s.kind, phase: s.phase, edge: 'end', ticks: s.ticks })
     }
 
     // Yield only when the body is supported and no interaction is half-finished.
@@ -2751,30 +2752,31 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       // Checked and reserved in this call, before any await: a second caller sees the session at once.
       const refused = routeRefusal(signal)
       if (refused !== null) throw routeRefusedError(refused)
-      const session: RouteSession = { host: host as RouteHost, abort: new AbortController(), step: null }
+      // An admitted route's number: one per route, never reused; a refusal above takes none.
+      const id = ++routeEpoch
+      const session: RouteSession = { id, host: host as RouteHost, abort: new AbortController(), step: null }
       route = session
-      routeEpoch++
       routeStats.ticks = 0
       // The route's end marks it stale anyway: let it go now, so no block update in the route patches it.
       cachedSnapshot = null
       pendingPatches.length = 0
-      tellRoute('pathfinder:route_start')
+      tellRoute('pathfinder:route_start', { route: id })
       const onAbort = (): void => { session.abort.abort(signal?.reason) }
       let end: RouteEndEvent | null = null
       try {
         // Inside the try: a signal that throws here still ends the session it reserved.
         signal?.addEventListener('abort', onAbort, { once: true })
-        const value = await host.run(session.abort.signal)
-        end = routeEndOf(value, routeStats.ticks)
+        const value = await host.run(session.abort.signal, id)
+        end = routeEndOf(id, value, routeStats.ticks)
         return value
       } catch (error) {
-        end = { ok: false, reason: 'thrown', detail: error instanceof Error ? error.message : String(error), ticks: routeStats.ticks }
+        end = { route: id, ok: false, reason: 'thrown', detail: error instanceof Error ? error.message : String(error), ticks: routeStats.ticks }
         throw error
       } finally {
         try {
           signal?.removeEventListener('abort', onAbort)
         } finally {
-          endRoute(session, end ?? { ok: false, reason: 'thrown', ticks: routeStats.ticks })
+          endRoute(session, end ?? { route: id, ok: false, reason: 'thrown', ticks: routeStats.ticks })
         }
       }
     }
@@ -3418,7 +3420,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (session.step !== null && (session.step.i !== now.i || session.step.kind !== now.kind)) closeRouteStep(session)
       if (session.step === null) {
         session.step = { i: now.i, kind: now.kind, phase: now.phase, ticks: 0 }
-        tellRoute('pathfinder:route_step', { i: now.i, kind: now.kind, phase: now.phase, edge: 'start', ticks: 0 })
+        tellRoute('pathfinder:route_step', { route: session.id, i: now.i, kind: now.kind, phase: now.phase, edge: 'start', ticks: 0 })
       }
       session.step.ticks++
       session.step.phase = now.phase

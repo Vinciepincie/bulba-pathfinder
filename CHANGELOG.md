@@ -5,6 +5,13 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 
 ## Unreleased
 
+### Added
+
+- Route numbers: each admitted route gets the instance's next number (1, 2, 3, never reused; a refused
+  `followRoute` takes none). `run` gets it as its second argument, `pathfinder:route_start` now passes `{ route }`,
+  `route_step` and `route_end` carry `route` too, and `bot.pathfinder.openRoute` reads the open route's number or
+  `null`. A late listener can tell whether the route it hears is still the open one.
+
 ### Fixed
 
 - A bucket staged for a planned clutch drop is put back once `fallRecovery.mode` is set to `'off'` and the bot stands
