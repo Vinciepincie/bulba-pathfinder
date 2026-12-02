@@ -3391,8 +3391,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       } catch (error) {
         // A throw here would leave physicsTick: the route ends with it instead.
         if (session.abort.signal.aborted) return
-        warn(`[bulba-pathfinder] a route's step() failed, ending the route: ${String(error)}`)
         session.abort.abort(error)
+        // After the abort: a logger that throws, or a value String() cannot print, must not keep the route open.
+        try {
+          warn(`[bulba-pathfinder] a route's step() failed, ending the route: ${String(error)}`)
+        } catch {}
         return
       }
       // (an undefined step too: a host's slip must not throw out of physicsTick)

@@ -955,6 +955,26 @@ describe('route hosting', function () {
       expect(rb.strays).to.deep.equal([])
     })
 
+    it('still aborts the route when the warning about a step() throw fails too', async () => {
+      // A logger that throws, and a thrown value that String() cannot print.
+      const odd = Object.create(null) as object
+      for (const [logger, thrown] of [[{ warn: () => { throw new Error('logger down') } }, new Error('boom')], [{ warn: () => {} }, odd]] as const) {
+        const rb = makeRouteBot(flat(), START, { ...ROUTE_OPTIONS, logger })
+        const h = scriptHost(rb.port, LONG)
+        const step = h.step
+        h.step = () => {
+          if (rb.trace.length > 0) throw thrown
+          return step()
+        }
+        const going = rb.pf.followRoute(h)
+        let escaped: unknown = null
+        try { rb.tick(4) } catch (e) { escaped = e }
+        expect({ escaped, aborted: h.signal()!.aborted, reason: h.signal()!.reason === thrown }).to.deep.equal({ escaped: null, aborted: true, reason: true })
+        expect(await going).to.deep.equal(ABORTED)
+        expect(rb.strays).to.deep.equal([])
+      }
+    })
+
     it('makes the first goal after a route read the world again, and only that one', async () => {
       const rb = makeRouteBot(flat(), new Vec3(0.5, 0, 0.5))
       const work = spyWork(rb)
