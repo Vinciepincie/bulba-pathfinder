@@ -975,7 +975,9 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let settling = false
     /** Keys of this plugin's own past goal that idle ticks still write: a coast, a climb hold, a brake, a one-tick key. */
     function leftover (): boolean {
-      return coastHold || climbHold || settling || holdKeyed || gaitStrafed
+      // A climb hold is only its sneak key: once someone else lets go of that, nothing of it is left.
+      const climbing = climbHold && (bot.controlState as unknown as Record<string, boolean>).sneak === true
+      return coastHold || climbing || settling || holdKeyed || gaitStrafed
     }
     /** A route-hosting instance with nothing of its own to stop: its body is the route owner's between routes too,
      * so a pause writes nothing. */

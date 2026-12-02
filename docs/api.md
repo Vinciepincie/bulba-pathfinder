@@ -263,7 +263,7 @@ before `run` is called, writes nothing and clears nothing, with an error named `
 | `interrupt_wanted` | An interrupt request is waiting |
 | `fall_active` | A fall is being observed or recovered |
 | `fall_staged` | A bucket is staged for a planned clutch drop |
-| `pf_leftover` | The pathfinder still coasts, brakes, holds a climbable or has a one-tick key to release after its own last goal; retry on a later tick |
+| `pf_leftover` | The pathfinder still coasts, brakes, holds sneak on a climbable or has a one-tick key to release after its own last goal. A coast, a brake and a one-tick key end by themselves on later ticks; a climb hold lasts until sneak is released or the pathfinder's next goal |
 
 The types are exported from the package: `RouteHost`, `RouteStepInfo`, `RouteRunResult`, `FollowRouteOptions`,
 `RouteRefusedError` and `RouteRefusedCode`, `RouteAbortedError` and `RouteAbortReason`, and the event payloads

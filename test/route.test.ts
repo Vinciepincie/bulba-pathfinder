@@ -400,6 +400,35 @@ describe('route hosting', function () {
       expect(await refusal(bot, pf)).to.equal('pf_leftover')
     })
 
+    it('admits a route once that climb hold\'s sneak is up: a hold that holds nothing is no leftover', async () => {
+      const world = flat()
+      world.fill(13, 0, -1, 13, 8, -1, STONE)
+      world.fill(13, 0, 0, 13, 8, 0, LADDER_DRY)
+      const { bot, pf } = setup(world)
+      pf.setGoal(new GoalBlock(12, 0, 0))
+      walkTicks(bot, 8)
+      bot.frozen = true
+      bot.entity.position.set(13.5, 2, 0.5)
+      bot.entity.onGround = false
+      bot.entity.velocity.set(0, 0, 0)
+      pf.stop()
+      bot.tick()
+      expect(bot.controlState.sneak).to.equal(true)
+      // Someone else takes the body off the ladder, onto the ground, and lets go of sneak.
+      bot.entity.position.set(5.5, 0, 0.5)
+      bot.entity.onGround = true
+      bot.setControlState('sneak', false)
+      walkTicks(bot, 3)
+      const h = host()
+      const spy = spyWrites(bot)
+      const going = pf.followRoute(h)
+      expect(h.runs).to.equal(1)
+      h.finish({ ok: true })
+      await going
+      spy.restore()
+      expect(spy.count()).to.equal(0)
+    })
+
     it('refuses with interrupt_wanted while an interrupt waits, and interrupt_held while one is held', async () => {
       const { bot, pf } = setup(flat())
       const asked = pf.interrupt('test')
