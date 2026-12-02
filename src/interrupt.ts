@@ -204,6 +204,17 @@ export class InterruptController {
     for (const { waiter, handle } of granted) waiter.resolve(handle)
   }
 
+  /** The blocked hook has turned false: a deadline whose timer fired while blocked gets a timer again. */
+  rearm (): void {
+    const now = performance.now()
+    for (const w of this.waiters) {
+      if (now < w.deadline) continue
+      if (w.timer) clearTimeout(w.timer)
+      w.timer = setTimeout(() => { this.gate() }, 0)
+      ;(w.timer as unknown as { unref?: () => void }).unref?.()
+    }
+  }
+
   private hasExclusiveHolder (): boolean {
     for (const h of this.held) if (h.exclusive) return true
     return false

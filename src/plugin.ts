@@ -2735,6 +2735,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       // The route's descent is no fall of pf's: count from the body on the next tick.
       reseedFallTally = true
       guard?.forgetTakeoff()
+      // A deadline that ran out in the route is enforced by a timer again, should no tick come.
+      interrupts.rearm()
       closeRouteStep(session)
       tellRoute('pathfinder:route_end', end)
     }

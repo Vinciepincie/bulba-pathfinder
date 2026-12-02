@@ -622,6 +622,31 @@ describe('route hosting', function () {
       }
     })
 
+    it('gives a deadline that passed in the route its timer again at the route\'s end: no tick needed after it', async () => {
+      const rb = makeRouteBot(flat(), START)
+      const clock = fakeTime()
+      try {
+        const going = rb.pf.followRoute(scriptHost(rb.port, times(8, WALK)))
+        rb.tick(2)
+        let granted = false
+        void rb.pf.interrupt('other', { timeout: 5000 }).then((h) => { granted = true; h.release() })
+        await flush()
+        clock.advance(6000)
+        await flush()
+        expect(granted, 'in the route').to.equal(false)
+        rb.tick(6)
+        expect(await going).to.deep.equal({ ok: true })
+        await flush()
+        expect(granted, 'at the route\'s end').to.equal(false)
+        // No tick comes (dead, or the connection stalls): the timer still grants it.
+        clock.advance(1)
+        await flush()
+        expect({ granted, strays: rb.strays }).to.deep.equal({ granted: true, strays: [] })
+      } finally {
+        clock.restore()
+      }
+    })
+
     it('hands over after a route without a write: the owner\'s next move runs as with no waiter', async () => {
       const run = async (waiter: boolean): Promise<RouteBot> => {
         const rb = makeRouteBot(flat(), START)
