@@ -1,0 +1,214 @@
+// A bucket staged for a planned clutch drop, then fall recovery turned 'off': no drop can come any more, so the
+// staging is put back once the body stands, the way an unused staging is put back in the other modes.
+// Its own file: fallRecovery.test.ts is a golden fixture, and a new test there would be missing from the golden.
+import { expect } from 'chai'
+import { EventEmitter } from 'node:events'
+import { Vec3 } from 'vec3'
+import prismarineItem from 'prismarine-item'
+import { FallGuard } from '../src/fall/guard.js'
+import type { FallRecoveryOptions } from '../src/fall/guard.js'
+import { defaultFallItems } from '../src/fall/items.js'
+import { mcData } from './helpers/voxelWorld.js'
+
+const Item = prismarineItem(mcData.version.minecraftVersion as string) as unknown as new (type: number, count: number) => { name: string, type: number, count: number, slot: number }
+const id = (name: string): number => (mcData.itemsByName as Record<string, { id: number }>)[name].id
+
+interface Rig {
+  bot: Record<string, any>
+  guard: FallGuard
+  options: FallRecoveryOptions
+  /** Every write to the bot, in order. */
+  writes: string[]
+  /** The user's exclusive hold, and an open route (the guard suspended). */
+  state: { holds: boolean, suspended: boolean }
+  tick: (n?: number) => void
+  stand: () => void
+  fly: () => void
+  slot: (i: number) => string | null
+}
+
+/** A guard on a bare bot standing on the ground; the body only moves when a test says so. */
+function rig (items: Array<[number, string]>, mode: FallRecoveryOptions['mode'] = 'recover'): Rig {
+  const writes: string[] = []
+  const state = { holds: false, suspended: false }
+  const slots: any[] = new Array(46).fill(null)
+  for (const [slot, name] of items) {
+    const it = new Item(id(name), 1)
+    it.slot = slot
+    slots[slot] = it
+  }
+  const bot = Object.assign(new EventEmitter(), {
+    entity: { position: new Vec3(0.5, 1, 0.5), velocity: new Vec3(0, 0, 0), onGround: true, isInWater: false, yaw: 0, pitch: 0, effects: {} },
+    health: 20,
+    food: 20,
+    quickBarSlot: 0,
+    currentWindow: null as unknown,
+    game: { dimension: 'overworld', minY: -64, height: 384 },
+    registry: mcData,
+    inventory: { slots },
+    world: { getColumn: () => null },
+    blockAt: () => null
+  }) as Record<string, any>
+  for (const k of ['look', 'lookAt', 'activateItem', 'deactivateItem', 'swingArm', 'equip', 'clearControlStates']) bot[k] = (...a: unknown[]) => { writes.push(`${k} ${a.join(' ')}`) }
+  bot.setControlState = (k: string, v: boolean) => { writes.push(`key ${k} ${String(v)}`) }
+  bot.setQuickBarSlot = (i: number) => { writes.push(`held ${i}`); bot.quickBarSlot = i }
+  bot.clickWindow = async (slot: number, button: number, mode: number) => {
+    writes.push(`click ${slot} ${button} ${mode}`)
+    const a = slots[slot]; const b = slots[36 + button]
+    slots[slot] = b; slots[36 + button] = a
+    if (a !== null) a.slot = 36 + button
+    if (b !== null) b.slot = slot
+  }
+  bot._client = { write: (name: string) => { writes.push(`packet ${name}`) } }
+  const options: FallRecoveryOptions = { mode, items: defaultFallItems, pickUpWater: true, equipTotem: true }
+  const guard = new FallGuard({
+    bot: bot as never,
+    options,
+    tables: () => null,
+    wholeFall: () => true,
+    minHealth: () => 0,
+    flight: () => ({ driving: false, floorY: null, clutch: null }),
+    userHolds: () => state.holds,
+    takeOver: () => { writes.push('takeOver') },
+    released: () => { writes.push('released') },
+    warn: () => {},
+    suspended: () => state.suspended
+  })
+  return {
+    bot,
+    guard,
+    options,
+    writes,
+    state,
+    tick: (n = 1) => { for (let i = 0; i < n; i++) guard.tick() },
+    stand: () => { bot.entity.onGround = true; bot.entity.position.y = 1 },
+    fly: () => { bot.entity.onGround = false; bot.entity.position.y = 1.5 },
+    slot: (i) => slots[i]?.name ?? null
+  }
+}
+
+/** Stands two ticks, then stages the bucket as the executor does at a clutch drop's edge. */
+function staged (items: Array<[number, string]>): Rig {
+  const r = rig(items)
+  r.tick(2)
+  r.guard.prepareClutch()
+  expect(r.guard.staged()).to.equal(true)
+  r.writes.length = 0
+  return r
+}
+
+describe('a clutch staged for a planned drop, then fall recovery off', () => {
+  it('clicks a bucket swapped in from the main inventory back on the next supported tick', () => {
+    const r = rig([[14, 'water_bucket']])
+    r.tick(2)
+    expect(r.guard.prepareClutch()).to.equal('staging')
+    expect({ writes: r.writes, at36: r.slot(36) }).to.deep.equal({ writes: ['click 14 0 2'], at36: 'water_bucket' })
+    r.writes.length = 0
+    r.options.mode = 'off'
+    r.tick()
+    expect({ staged: r.guard.staged(), writes: r.writes, at14: r.slot(14), at36: r.slot(36) })
+      .to.deep.equal({ staged: false, writes: ['click 14 0 2'], at14: 'water_bucket', at36: null })
+    r.tick(5)
+    expect(r.writes).to.deep.equal(['click 14 0 2'])
+  })
+
+  it('selects the held slot again for a bucket that was already in the hotbar', () => {
+    const r = staged([[38, 'water_bucket']])
+    expect(r.bot.quickBarSlot).to.equal(2)
+    r.options.mode = 'off'
+    r.tick()
+    expect({ staged: r.guard.staged(), writes: r.writes, held: r.bot.quickBarSlot }).to.deep.equal({ staged: false, writes: ['held 0'], held: 0 })
+  })
+
+  it('clicks back only while the staged item, or its emptied bucket, is still where staging put it', () => {
+    const moved = staged([[14, 'water_bucket']])
+    const stone = new Item(id('stone'), 1)
+    stone.slot = 36
+    moved.bot.inventory.slots[36] = stone
+    moved.options.mode = 'off'
+    moved.tick()
+    expect({ staged: moved.guard.staged(), writes: moved.writes }).to.deep.equal({ staged: false, writes: [] })
+    const emptied = staged([[14, 'water_bucket']])
+    const bucket = emptied.bot.inventory.slots[36]
+    bucket.name = 'bucket'
+    bucket.type = id('bucket')
+    emptied.options.mode = 'off'
+    emptied.tick()
+    expect({ staged: emptied.guard.staged(), writes: emptied.writes, at14: emptied.slot(14) }).to.deep.equal({ staged: false, writes: ['click 14 0 2'], at14: 'bucket' })
+  })
+
+  it('waits for the body to stand, the user\'s hold to end and the window to close, then puts it back', () => {
+    const r = staged([[14, 'water_bucket']])
+    r.options.mode = 'off'
+    r.fly()
+    r.tick(3)
+    r.stand()
+    r.state.holds = true
+    r.bot.currentWindow = {}
+    r.tick(3)
+    r.state.holds = false
+    r.tick(3)
+    r.state.holds = true
+    r.bot.currentWindow = null
+    r.tick(3)
+    expect({ staged: r.guard.staged(), writes: r.writes }).to.deep.equal({ staged: true, writes: [] })
+    r.state.holds = false
+    r.tick()
+    expect({ staged: r.guard.staged(), writes: r.writes }).to.deep.equal({ staged: false, writes: ['click 14 0 2'] })
+  })
+
+  describe('pins', () => {
+    it('pin: nothing is put back while the body is not supported', () => {
+      const r = staged([[14, 'water_bucket']])
+      r.options.mode = 'off'
+      r.fly()
+      r.tick(150)
+      expect({ staged: r.guard.staged(), writes: r.writes, at36: r.slot(36) }).to.deep.equal({ staged: true, writes: [], at36: 'water_bucket' })
+    })
+
+    it('pin: nothing is put back while the user holds the controls', () => {
+      const r = staged([[14, 'water_bucket']])
+      r.options.mode = 'off'
+      r.state.holds = true
+      r.tick(150)
+      expect({ staged: r.guard.staged(), writes: r.writes, at36: r.slot(36) }).to.deep.equal({ staged: true, writes: [], at36: 'water_bucket' })
+    })
+
+    it('pin: nothing is put back, nor the staging dropped, while a window is open', () => {
+      const r = staged([[14, 'water_bucket']])
+      r.options.mode = 'off'
+      r.bot.currentWindow = {}
+      r.tick(150)
+      expect({ staged: r.guard.staged(), writes: r.writes, at36: r.slot(36) }).to.deep.equal({ staged: true, writes: [], at36: 'water_bucket' })
+    })
+
+    it('pin: nothing is put back while a route is open (the guard suspended)', () => {
+      const r = staged([[14, 'water_bucket']])
+      r.options.mode = 'off'
+      r.state.suspended = true
+      r.tick(150)
+      expect({ staged: r.guard.staged(), writes: r.writes, at36: r.slot(36) }).to.deep.equal({ staged: true, writes: [], at36: 'water_bucket' })
+    })
+
+    it('pin: mode off with nothing staged writes nothing, standing, flying and landing', () => {
+      const r = rig([[14, 'water_bucket'], [38, 'water_bucket']], 'off')
+      r.tick(5)
+      r.fly()
+      r.tick(5)
+      r.stand()
+      r.tick(150)
+      expect({ staged: r.guard.staged(), writes: r.writes }).to.deep.equal({ staged: false, writes: [] })
+    })
+
+    it('pin: observe and recover still wait PREP_TICKS (100) before an unused staging is put back', () => {
+      for (const mode of ['observe', 'recover'] as const) {
+        const r = staged([[14, 'water_bucket']])
+        r.options.mode = mode
+        r.tick(100)
+        expect({ mode, staged: r.guard.staged(), writes: r.writes }).to.deep.equal({ mode, staged: true, writes: [] })
+        r.tick()
+        expect({ mode, staged: r.guard.staged(), writes: r.writes }).to.deep.equal({ mode, staged: false, writes: ['click 14 0 2'] })
+      }
+    })
+  })
+})

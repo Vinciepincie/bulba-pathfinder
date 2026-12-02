@@ -10,7 +10,8 @@ import { Vec3 } from 'vec3'
 import { createPathfinder } from '../src/plugin.js'
 import { Movements } from '../src/movements.js'
 import { GoalBlock } from '../src/goals.js'
-import { VoxelWorld, STONE, WATER, applyProfile } from './helpers/voxelWorld.js'
+import prismarineItem from 'prismarine-item'
+import { VoxelWorld, STONE, WATER, applyProfile, mcData } from './helpers/voxelWorld.js'
 import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
 import { makeRouteBot } from './helpers/routeBot.js'
 import type { DriveableBot } from './helpers/fakeBot.js'
@@ -241,6 +242,44 @@ describe('the default stays the default (route hosting, F6)', function () {
     bot.on('pathfinder:fall_start', () => { started = true })
     for (let i = 0; i < 10 && !started; i++) bot.tick()
     expect(started).to.equal(true)
+  })
+
+  it('pin: on a default instance, a bucket staged for a clutch drop is put back on the first tick after fall recovery is turned off', async () => {
+    // A ledge 12 up (stand y 14) over a stone floor (stand y 2), the goal down on the floor.
+    const world = new VoxelWorld({ x0: -4, y0: 0, z0: -4, x1: 8, y1: 20, z1: 4 })
+    world.fill(1, 1, -4, 8, 1, 4, STONE)
+    world.fill(-4, 13, -4, 0, 13, 4, STONE)
+    const bot = makeDriveableBot(world, new Vec3(0.5, 14, 0.5))
+    Object.assign(bot.physics, { playerHalfWidth: 0.3, playerHeight: 1.8 })
+    const pf = load(bot, world, DEFAULT)
+    const Item = (prismarineItem as unknown as (v: string) => new (type: number, count: number) => { slot: number })(mcData.version.minecraftVersion as string)
+    const slots: unknown[] = new Array(46).fill(null)
+    const bucket = new Item((mcData.itemsByName as Record<string, { id: number }>).water_bucket.id, 1)
+    bucket.slot = 38
+    slots[38] = bucket
+    const held: number[] = []
+    Object.assign(bot, {
+      inventory: { slots, items: () => slots.filter(s => s !== null) },
+      quickBarSlot: 0,
+      currentWindow: null,
+      setQuickBarSlot: (i: number) => { (bot as unknown as { quickBarSlot: number }).quickBarSlot = i; held.push(i) }
+    })
+    pf.fallRecovery.mode = 'recover'
+    pf.movements.maxClutchDropDown = 30
+    pf.setGoal(new GoalBlock(4, 2, 0))
+    for (let i = 0; i < 200 && held.length === 0; i++) {
+      bot.tick()
+      await new Promise(resolve => setTimeout(resolve, 1))
+    }
+    expect(held).to.deep.equal([2])
+    pf.stop()
+    for (let i = 0; i < 3; i++) bot.tick()
+    expect(held).to.deep.equal([2])
+    pf.fallRecovery.mode = 'off'
+    bot.tick()
+    expect(held).to.deep.equal([2, 0])
+    for (let i = 0; i < 150; i++) bot.tick()
+    expect(held).to.deep.equal([2, 0])
   })
 
   it('pin: a helper\'s rejection its caller drops still reaches unhandledRejection, as before route hosting', async () => {

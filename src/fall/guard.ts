@@ -287,6 +287,8 @@ export class FallGuard {
     if (this.host.suspended?.() === true) return
     if (opts.mode === 'off') {
       if (this.episode !== null) this.abort('mode_off')
+      // No drop can come any more: put a staged clutch back without the PREP_TICKS wait, kept while a window is open.
+      if (this.prep !== null && this.episode === null && this.supported() && !this.host.userHolds() && !this.windowOpen()) this.undoPrep()
       return
     }
     const ep = this.episode
@@ -297,6 +299,10 @@ export class FallGuard {
       return
     }
     this.step(ep)
+  }
+
+  private windowOpen (): boolean {
+    return this.bot.currentWindow !== null && this.bot.currentWindow !== undefined
   }
 
   private undoPrep (): void {

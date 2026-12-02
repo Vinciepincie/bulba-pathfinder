@@ -5,6 +5,12 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 
 ## Unreleased
 
+### Fixed
+
+- A bucket staged for a planned clutch drop is put back once `fallRecovery.mode` is set to `'off'` and the bot stands
+  with no exclusive interrupt of yours held and no window open. Before, it stayed in hand for good, and a
+  route-hosting instance refused every `followRoute` with `fall_staged`.
+
 ## 0.3.0-route.1 (2026-12-02)
 
 A prerelease from the `route-host` branch, packed for the litematica builder's tests. Not published on npm.

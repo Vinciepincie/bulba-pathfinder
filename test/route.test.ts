@@ -546,6 +546,44 @@ describe('route hosting', function () {
       expect(pf.goal).to.equal(null)
       expect(await refusal(bot, pf)).to.equal('fall_staged')
     })
+
+    it('admits a route once fall recovery is off and the staged bucket was put back', async () => {
+      const world = new VoxelWorld({ x0: -4, y0: 0, z0: -4, x1: 8, y1: 20, z1: 4 })
+      world.fill(1, 1, -4, 8, 1, 4, STONE)
+      world.fill(-4, 13, -4, 0, 13, 4, STONE)
+      const { bot, pf } = setup(world, ROUTE_OPTIONS, new Vec3(0.5, 14, 0.5))
+      const Item = (prismarineItem as unknown as (v: string) => new (type: number, count: number) => { slot: number })(mcData.version.minecraftVersion as string)
+      const slots: unknown[] = new Array(46).fill(null)
+      const bucket = new Item((mcData.itemsByName as Record<string, { id: number }>).water_bucket.id, 1)
+      bucket.slot = 38
+      slots[38] = bucket
+      const held: number[] = []
+      Object.assign(bot, {
+        inventory: { slots, items: () => slots.filter(s => s !== null) },
+        quickBarSlot: 0,
+        currentWindow: null,
+        setQuickBarSlot: (i: number) => { (bot as unknown as { quickBarSlot: number }).quickBarSlot = i; held.push(i) }
+      })
+      pf.fallRecovery.mode = 'recover'
+      pf.movements.maxClutchDropDown = 30
+      pf.setGoal(new GoalBlock(4, 2, 0))
+      for (let i = 0; i < 200 && held.length === 0; i++) {
+        bot.tick()
+        await new Promise(resolve => setTimeout(resolve, 1))
+      }
+      expect(held).to.deep.equal([2])
+      pf.stop()
+      bot.tick()
+      expect(await refusal(bot, pf)).to.equal('fall_staged')
+      pf.fallRecovery.mode = 'off'
+      bot.tick()
+      expect({ held, slot: (bot as unknown as { quickBarSlot: number }).quickBarSlot }).to.deep.equal({ held: [2, 0], slot: 0 })
+      const h = host()
+      const going = pf.followRoute(h)
+      expect(h.runs).to.equal(1)
+      h.finish({ ok: true })
+      expect(await going).to.deep.equal({ ok: true })
+    })
   })
 
   describe('a route tick', () => {
