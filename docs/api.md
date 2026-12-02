@@ -667,9 +667,10 @@ Such a drop is only planned with a usable water-type bucket (through `items` and
 solid ground, and outside the Nether. The drop costs its height plus `clutchCost`, so a staircase still wins unless the
 drop saves real distance. The executor puts the bucket in hand before stepping off, places the water, and takes it back
 before walking on. A bucket put in hand for a drop that does not follow goes back about 5 s later, or at once in `'off'`
-mode. A partial path never ends past such a drop. The planner cannot tell a full block that holds water
-(leaves, a top slab) from stone, so a drop onto one is planned, then refused before stepping off (`path_reset`, reason
-`'clutch_unfit'`), and the path is planned again without that landing.
+mode; the slot held before is selected again only if staging selected another and that one is still selected. A
+partial path never ends past such a drop. The planner cannot tell a full block that holds water (leaves, a top slab)
+from stone, so a drop onto one is planned, then refused before stepping off (`path_reset`, reason `'clutch_unfit'`),
+and the path is planned again without that landing.
 
 A failed clutch takes the whole fall. That can happen with a lag spike, an anticheat that rejects the placement, or a
 mob in the landing cell. `minHealth` does not limit these drops; set `maxClutchDropDown` to what you are willing to risk.

@@ -171,6 +171,30 @@ describe('a clutch staged for a planned drop, then fall recovery off', () => {
     }
   })
 
+  it('selects the old held slot again only if staging selected one and nobody changed it since, in every mode', () => {
+    for (const mode of ['off', 'recover'] as const) {
+      const wait = mode === 'off' ? 1 : 101
+      // A hotbar bucket: staging selected 2, then the user selected 5.
+      const hot = staged([[38, 'water_bucket']])
+      hot.bot.quickBarSlot = 5
+      hot.options.mode = mode
+      hot.tick(wait)
+      expect({ mode, staged: hot.guard.staged(), writes: hot.writes, held: hot.bot.quickBarSlot }).to.deep.equal({ mode, staged: false, writes: [], held: 5 })
+      // Swapped from slot 14 into the held slot 0, then the user selected 4.
+      const swap = staged([[14, 'water_bucket']])
+      swap.bot.quickBarSlot = 4
+      swap.options.mode = mode
+      swap.tick(wait)
+      expect({ mode, staged: swap.guard.staged(), writes: swap.writes, held: swap.bot.quickBarSlot }).to.deep.equal({ mode, staged: false, writes: ['click 14 0 2'], held: 4 })
+      // Already in the offhand: staging selected nothing.
+      const offhand = staged([[45, 'water_bucket']])
+      offhand.bot.quickBarSlot = 4
+      offhand.options.mode = mode
+      offhand.tick(wait)
+      expect({ mode, staged: offhand.guard.staged(), writes: offhand.writes, held: offhand.bot.quickBarSlot }).to.deep.equal({ mode, staged: false, writes: [], held: 4 })
+    }
+  })
+
   describe('pins', () => {
     it('pin: nothing is put back while the body is not supported', () => {
       const r = staged([[14, 'water_bucket']])

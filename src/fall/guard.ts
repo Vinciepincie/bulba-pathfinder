@@ -322,7 +322,8 @@ export class FallGuard {
       // Only if the staged item is still where staging put it.
       const there = b.inventory?.slots?.[36 + (p.swap?.hotbar ?? 0)]?.name
       if (p.swap !== null && (there === p.item || there === 'bucket')) void b.clickWindow(p.swap.slot, p.swap.hotbar, 2).catch(() => {})
-      if (b.quickBarSlot !== p.prevQuickBar) b.setQuickBarSlot(p.prevQuickBar)
+      // Only a selection staging made, and nobody changed since.
+      if (p.selected !== null && b.quickBarSlot === p.selected && p.selected !== p.prevQuickBar) b.setQuickBarSlot(p.prevQuickBar)
     } catch {}
   }
 
@@ -989,11 +990,14 @@ export class FallGuard {
     const b = this.bot
     const ref = this.refs(null).filter(r => r.kind === 'water').sort((x, y) => x.cost - y.cost)[0]
     const h = handFor(ref.slot)
-    this.prep ??= { prevQuickBar: b.quickBarSlot ?? 0, swap: null, at: this.ticks, item: ref.item.name }
+    this.prep ??= { prevQuickBar: b.quickBarSlot ?? 0, selected: null, swap: null, at: this.ticks, item: ref.item.name }
     this.prep.at = this.ticks
     if (h.hand === 1) return 'ready'
     if (h.hotbar !== null) {
-      if (b.quickBarSlot !== h.hotbar) b.setQuickBarSlot(h.hotbar)
+      if (b.quickBarSlot !== h.hotbar) {
+        b.setQuickBarSlot(h.hotbar)
+        this.prep.selected = h.hotbar
+      }
       return 'ready'
     }
     if (this.ticks - this.stagedAt < 20) return 'staging'
@@ -1010,7 +1014,7 @@ export class FallGuard {
 
   private stagedAt = -100
   /** What staging a planned drop's bucket changed, undone if no drop follows (PREP_TICKS) or after it. */
-  private prep: { prevQuickBar: number, swap: { slot: number, hotbar: number } | null, at: number, item: string } | null = null
+  private prep: { prevQuickBar: number, selected: number | null, swap: { slot: number, hotbar: number } | null, at: number, item: string } | null = null
   /** The guard tick the predictor's world memo was last reset on. */
   private memoTick = -1
 
