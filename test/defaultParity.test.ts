@@ -211,6 +211,28 @@ describe('the default stays the default (route hosting, F6)', function () {
     expect(Object.values(bot.controlState).some(v => v)).to.equal(false)
   })
 
+  it('pin: a helper\'s rejection its caller drops still reaches unhandledRejection, as before route hosting', async () => {
+    const world = flat()
+    const bot = makeBot(world)
+    const pf = load(bot, world, DEFAULT)
+    ;(bot as unknown as { waitForTicks: () => Promise<void> }).waitForTicks = async () => { throw new Error('the bot went away') }
+    // Mocha's own listener would fail the test: counted here instead, then put back.
+    const theirs = process.listeners('unhandledRejection')
+    process.removeAllListeners('unhandledRejection')
+    const seen: string[] = []
+    const count = (reason: unknown): void => { seen.push((reason as Error).message) }
+    process.on('unhandledRejection', count)
+    try {
+      void pf.jumpOnce()
+      void pf.settle()
+      await new Promise(resolve => setTimeout(resolve, 50))
+    } finally {
+      process.removeListener('unhandledRejection', count)
+      for (const l of theirs) process.on('unhandledRejection', l)
+    }
+    expect(seen).to.deep.equal(['the bot went away', 'the bot went away'])
+  })
+
   describe('no entry: a route opens only through followRoute, on an instance created with routeHosting', () => {
     const src = readFileSync(join(root, 'src', 'plugin.ts'), 'utf8').replace(/\r\n/g, '\n')
     /** The text of the body that starts at the first `opener` after `head`. */

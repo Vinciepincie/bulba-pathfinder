@@ -861,10 +861,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     function helper<T> (what: string, run: () => Promise<T>): Promise<T> {
       if (route !== null) return Promise.reject(routeRefusedError('route_active', what))
       helping++
-      const running = run()
-      const done = (): void => { helping-- }
-      running.then(done, done)
-      return running
+      // Counted on a promise of its own: one the caller drops still rejects unhandled, as before.
+      return run().finally(() => { helping-- })
     }
     pf.unstick = (): Promise<boolean> => helper('unstick', async () => {
       // An active goal's tick loop would override the escape controls.

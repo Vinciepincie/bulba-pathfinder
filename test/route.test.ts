@@ -1055,6 +1055,19 @@ describe('route hosting', function () {
       }
     })
 
+    it('is free right after a helper that failed, and leaves that failure to its caller', async () => {
+      const rb = makeRouteBot(flat(), START)
+      ;(rb.bot as unknown as { waitForTicks: () => Promise<void> }).waitForTicks = async () => { throw new Error('the bot went away') }
+      let failed = ''
+      await rb.pf.jumpOnce().catch((e: Error) => { failed = e.message })
+      expect(failed).to.equal('the bot went away')
+      const h = host()
+      const going = rb.pf.followRoute(h)
+      expect(h.runs).to.equal(1)
+      h.finish({ ok: true })
+      await going
+    })
+
     it('refuses a route with pf_busy from a listener inside pf\'s own stop, and the stop lets go of its keys', async () => {
       const ways: Array<[event: string, stop: (pf: Pathfinder) => void]> = [
         ['path_stop', pf => { pf.stop() }],
