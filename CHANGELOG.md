@@ -5,6 +5,10 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 
 ## Unreleased
 
+## 0.3.0-route.2 (2026-12-02)
+
+A prerelease from the `route-host` branch, packed for the litematica builder's tests. Not published on npm.
+
 ### Added
 
 - Route numbers: each admitted route gets the instance's next number (1, 2, 3, never reused; a refused

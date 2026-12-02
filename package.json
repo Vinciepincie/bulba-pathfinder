@@ -1,6 +1,6 @@
 {
   "name": "bulba-pathfinder",
-  "version": "0.3.0-route.1",
+  "version": "0.3.0-route.2",
   "description": "Pathfinder for mineflayer bots: A* on a worker thread, physics-verified parkour, and interruptible movement. API-compatible with mineflayer-pathfinder.",
   "license": "MIT",
   "repository": {
