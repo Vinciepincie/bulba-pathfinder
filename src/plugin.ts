@@ -1098,6 +1098,15 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     interface ActionSession { reason: string, handle: InterruptHandle | null }
     let activeSession: ActionSession | null = null
     let actionChain: Promise<unknown> = Promise.resolve()
+    /** pf's own actions queued or running (pf.dig and friends, the executor's digs and doors): each can walk, look
+     * or swing until it settles, so no route opens over one. */
+    let acting = 0
+    function counted<T> (p: Promise<T>): Promise<T> {
+      acting++
+      const done = (): void => { acting-- }
+      p.then(done, done)
+      return p
+    }
 
     /** Fires when the bot goes away, so that nothing keeps swinging or walking for an action. */
     const lifecycle = new AbortController()
@@ -1113,10 +1122,15 @@ export function createPathfinder (options: PathfinderOptions = {}) {
 
     async function runAction<T> (reason: string, signal: AbortSignal, fn: () => Promise<T>): Promise<T> {
       const abortedWaiting = (): ActionError => new ActionError(ActionErrors.ABORTED, `'${reason}' was aborted while waiting for its turn.`)
-      // Queueing behind the caller's own hold would wait forever.
-      if (holding.getStore() === true) {
+      // Queueing behind the caller's own hold would wait forever. No one holds one in a route: that mark is stale.
+      if (holding.getStore() === true && route === null) {
         if (signal.aborted) throw abortedWaiting()
-        return await fn()
+        acting++
+        try {
+          return await fn()
+        } finally {
+          acting--
+        }
       }
       let started = false
       const start = async (): Promise<T> => {
@@ -1132,7 +1146,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           session.handle?.release()
         }
       }
-      const run = actionChain.then(start, start)
+      const run = counted(actionChain.then(start, start))
       actionChain = run.then(() => undefined, () => undefined)
       // An abort needs no turn. Once running, the action answers the signal itself.
       let onAbort = (): void => {}
@@ -2694,7 +2708,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (ended !== null) return 'ended'
       if (signal?.aborted === true) return 'aborted'
       // Inside pf's own tick or stop its last key writes are still to come, and a route would hold them back.
-      if (goalActive() || helping > 0 || inTick || stopping > 0) return 'pf_busy'
+      if (goalActive() || helping > 0 || acting > 0 || inTick || stopping > 0) return 'pf_busy'
       if (interrupts.paused) return 'interrupt_held'
       if (interrupts.wanted) return 'interrupt_wanted'
       if (guard?.active() === true) return 'fall_active'
@@ -3597,7 +3611,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           const pathToken = path
           // Use the action table so application overrides and digging guards apply.
           // Disable approach because the planner has already chosen the standing position.
-          actions.dig(block as never, { approach: false, equipTool: true, signal: execSignal() })
+          counted(actions.dig(block as never, { approach: false, equipTool: true, signal: execSignal() }))
             .then(() => {
               if (path !== pathToken) return
               lastNodeTime = performance.now()
@@ -3631,7 +3645,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           const pathToken = path
           // Use the action table so application overrides also apply to doors.
           // Disable settling because re-aiming during traversal can stall at the door.
-          actions.activate(block as never, { approach: false, retries: 1, settle: false, signal: execSignal() }).then(() => {
+          counted(actions.activate(block as never, { approach: false, retries: 1, settle: false, signal: execSignal() })).then(() => {
             lockUseBlock.release()
             if (path !== pathToken) return
             placingBlock = nextPoint.toPlace.shift() ?? null

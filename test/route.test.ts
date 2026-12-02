@@ -1050,6 +1050,109 @@ describe('route hosting', function () {
       }
     })
 
+    it('refuses a route with pf_busy while a pf.dig is between its approach walk and its turn, and is free after it', async () => {
+      const world = flat()
+      world.set(9, 0, 0, STONE)
+      const rb = makeRouteBot(world, new Vec3(0.5, 0, 0.5))
+      const target = new Vec3(9, 0, 0)
+      ;(rb.bot.world as unknown as { raycast: unknown }).raycast = (from: Vec3, _dir: Vec3, reach: number) =>
+        from.distanceTo(target.offset(0.5, 0.5, 0.5)) <= reach ? { position: target.clone() } : null
+      let goals = 0
+      rb.bot.on('goal_updated', (g: unknown) => { if (g !== null) goals++ })
+      const cancel = new AbortController()
+      const dug = rb.pf.dig(target, { signal: cancel.signal }).then(() => 'dug', (e: Error) => e.name)
+      // Only microtasks between ticks: the walk's own settle, on a timer, has not run when its goal clears.
+      const micro = async (): Promise<void> => { for (let i = 0; i < 50; i++) await Promise.resolve() }
+      for (let i = 0; i < 200 && !(goals > 0 && rb.pf.goal === null); i++) {
+        rb.tick()
+        await micro()
+      }
+      expect({ walked: goals > 0, goal: rb.pf.goal }).to.deep.equal({ walked: true, goal: null })
+      rb.tick(2)
+      await micro()
+      expect(await refusal(rb.bot, rb.pf)).to.equal('pf_busy')
+      cancel.abort()
+      await dug
+      const h = host()
+      const going = rb.pf.followRoute(h)
+      expect(h.runs).to.equal(1)
+      h.finish({ ok: true })
+      await going
+    })
+
+    it('refuses a route with pf_busy while a dig of pf\'s own walk still aims after its stop: no look in the route', async () => {
+      const world = flat()
+      world.fill(2, 0, -8, 2, 8, 24, STONE)
+      const { bot, pf } = setup(world)
+      pf.movements.canDig = true
+      pf.setMovements(pf.movements)
+      pf.setGoal(new GoalBlock(4, 0, 0))
+      for (let i = 0; i < 400 && !pf.isMining(); i++) {
+        bot.tick()
+        await new Promise(resolve => setTimeout(resolve, 1))
+      }
+      expect(pf.isMining()).to.equal(true)
+      pf.stop()
+      const h = host()
+      let going: Promise<End> | null = null
+      const codes = new Set<string>()
+      for (let i = 0; i < 100 && going === null; i++) {
+        bot.tick()
+        await new Promise(resolve => setTimeout(resolve, 5))
+        const asked = pf.followRoute(h)
+        if (h.runs > 0) going = asked
+        else codes.add(await asked.then(() => 'resolved', (e: RouteRefusedError) => e.code))
+      }
+      expect(going, 'a route opens once the dig has let go').to.not.equal(null)
+      const spy = spyWrites(bot)
+      try {
+        for (let i = 0; i < 20; i++) {
+          bot.tick()
+          await new Promise(resolve => setTimeout(resolve, 20))
+        }
+      } finally {
+        spy.restore()
+      }
+      h.finish({ ok: true })
+      await going
+      expect({ writes: spy.count(), busy: codes.has('pf_busy') }).to.deep.equal({ writes: 0, busy: true })
+    })
+
+    it('queues a pf action from a context that once held an interrupt: it waits for the route, as any other', async () => {
+      const rb = makeRouteBot(flat(), START)
+      let go: () => void = () => {}
+      const gate = new Promise<void>(resolve => { go = resolve })
+      let late: Promise<unknown> = Promise.resolve()
+      // Work started inside a hold and still pending after it: AsyncLocalStorage keeps the hold's mark on it.
+      const held = rb.pf.withInterrupt('setup', async () => {
+        late = (async () => {
+          await gate
+          await rb.pf.activate(new Vec3(1, -1, 0), { approach: false, settle: false, sneak: true })
+        })()
+      })
+      rb.tick()
+      await held
+      rb.tick(3)
+      const activations = (rb.bot as unknown as { activations: unknown[] }).activations
+      // The owner holds the body still, so the block stays in reach after the route.
+      const going = rb.pf.followRoute(scriptHost(rb.port, times(40, { keys: {}, step: { i: 0, kind: 'level', phase: 'wait' } })))
+      rb.tick(2)
+      go()
+      await flush()
+      await new Promise(resolve => setTimeout(resolve, 100))
+      await flush()
+      const inRoute = { strays: [...rb.strays], activations: activations.length }
+      rb.tick(38)
+      await going
+      for (let i = 0; i < 10 && activations.length === 0; i++) {
+        rb.tick()
+        await flush()
+      }
+      await late
+      expect(inRoute).to.deep.equal({ strays: [], activations: 0 })
+      expect(activations.length, 'after the route').to.equal(1)
+    })
+
     it('refuses a route with pf_busy from a listener inside pf\'s tick', async () => {
       const rb = makeRouteBot(flat(), START)
       const h = host()
