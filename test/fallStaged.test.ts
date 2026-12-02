@@ -195,6 +195,19 @@ describe('a clutch staged for a planned drop, then fall recovery off', () => {
     }
   })
 
+  it('keeps the staging while a window is open in observe and recover too, and puts it back once it closes', () => {
+    for (const mode of ['observe', 'recover'] as const) {
+      const r = staged([[14, 'water_bucket']])
+      r.options.mode = mode
+      r.bot.currentWindow = {}
+      r.tick(150)
+      expect({ mode, staged: r.guard.staged(), writes: r.writes }).to.deep.equal({ mode, staged: true, writes: [] })
+      r.bot.currentWindow = null
+      r.tick()
+      expect({ mode, staged: r.guard.staged(), writes: r.writes, at14: r.slot(14) }).to.deep.equal({ mode, staged: false, writes: ['click 14 0 2'], at14: 'water_bucket' })
+    }
+  })
+
   describe('pins', () => {
     it('pin: nothing is put back while the body is not supported', () => {
       const r = staged([[14, 'water_bucket']])

@@ -289,8 +289,8 @@ export class FallGuard {
     if (this.host.suspended?.() === true) return
     if (opts.mode === 'off') {
       if (this.episode !== null) this.abort('mode_off')
-      // No drop can come any more: put a staged clutch back without the PREP_TICKS wait, kept while a window is open.
-      if (this.prep !== null && this.episode === null && this.handsFree() && !this.windowOpen()) this.undoPrep()
+      // No drop can come any more: put a staged clutch back without the PREP_TICKS wait.
+      if (this.prep !== null && this.episode === null && this.handsFree()) this.undoPrep()
       return
     }
     const ep = this.episode
@@ -303,9 +303,9 @@ export class FallGuard {
     this.step(ep)
   }
 
-  /** Standing, and nobody else has the hands: an unused staging may be put back. */
+  /** Standing, nobody else has the hands and no window is open (its slot numbers mean other slots): put back now. */
   private handsFree (): boolean {
-    return this.supported() && !this.host.userHolds() && this.host.handsBusy?.() !== true
+    return this.supported() && !this.host.userHolds() && this.host.handsBusy?.() !== true && !this.windowOpen()
   }
 
   private windowOpen (): boolean {
@@ -314,10 +314,10 @@ export class FallGuard {
 
   private undoPrep (): void {
     const p = this.prep
+    // A window open keeps the staging for later, never drops it.
+    if (p === null || this.windowOpen()) return
     this.prep = null
-    if (p === null) return
     const b = this.bot
-    if (b.currentWindow !== null && b.currentWindow !== undefined) return
     try {
       // Only if the staged item is still where staging put it.
       const there = b.inventory?.slots?.[36 + (p.swap?.hotbar ?? 0)]?.name

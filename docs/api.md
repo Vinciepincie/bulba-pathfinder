@@ -277,7 +277,7 @@ before `run` is called, writes nothing and clears nothing, with an error named `
 | `interrupt_held` | An interrupt is held |
 | `interrupt_wanted` | An interrupt request is waiting |
 | `fall_active` | A fall is being observed or recovered |
-| `fall_staged` | A bucket is staged for a planned clutch drop. It is put back by itself once the bot stands, no exclusive interrupt is held (auto-eat's included) and no action of the pathfinder's is in flight: about 5 s after the drop did not come, or on the first such tick with no window open once `fallRecovery.mode` is `'off'` |
+| `fall_staged` | A bucket is staged for a planned clutch drop. It is put back by itself once the bot stands, no window is open, no exclusive interrupt is held (auto-eat's included) and no action of the pathfinder's is in flight: about 5 s after the drop did not come, or at once when `fallRecovery.mode` is `'off'` |
 | `pf_leftover` | The pathfinder still coasts, brakes, holds sneak on a climbable or has a one-tick key to release after its own last goal. A coast, a brake and a one-tick key end by themselves on later ticks; a climb hold lasts until sneak is released or the pathfinder's next goal |
 
 The types are exported from the package: `RouteHost`, `RouteStepInfo`, `RouteRunResult`, `FollowRouteOptions`,
@@ -667,10 +667,10 @@ Such a drop is only planned with a usable water-type bucket (through `items` and
 solid ground, and outside the Nether. The drop costs its height plus `clutchCost`, so a staircase still wins unless the
 drop saves real distance. The executor puts the bucket in hand before stepping off, places the water, and takes it back
 before walking on. A bucket put in hand for a drop that does not follow goes back about 5 s later, or at once in `'off'`
-mode; the slot held before is selected again only if staging selected another and that one is still selected. A
-partial path never ends past such a drop. The planner cannot tell a full block that holds water (leaves, a top slab)
-from stone, so a drop onto one is planned, then refused before stepping off (`path_reset`, reason `'clutch_unfit'`),
-and the path is planned again without that landing.
+mode, in both cases once no window is open; the slot held before is selected again only if staging selected another
+and that one is still selected. A partial path never ends past such a drop. The planner cannot tell a full block that
+holds water (leaves, a top slab) from stone, so a drop onto one is planned, then refused before stepping off
+(`path_reset`, reason `'clutch_unfit'`), and the path is planned again without that landing.
 
 A failed clutch takes the whole fall. That can happen with a lag spike, an anticheat that rejects the placement, or a
 mob in the landing cell. `minHealth` does not limit these drops; set `maxClutchDropDown` to what you are willing to risk.

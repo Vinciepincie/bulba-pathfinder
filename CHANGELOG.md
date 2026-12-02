@@ -20,6 +20,8 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 - The put-back of a staging whose drop did not come, in every mode, waits while auto-eat holds the controls or an
   action of the pathfinder's is in flight, so it no longer changes the held item under them. It selects the slot held
   before staging again only if staging selected another and that one is still selected, so a slot chosen since stays.
+- An unused staging is no longer lost when a window is open at the 5 s mark: it waits for the window to close. Before,
+  the bucket stayed in the hotbar for good.
 
 ## 0.3.0-route.1 (2026-12-02)
 
