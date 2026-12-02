@@ -1112,6 +1112,32 @@ describe('route hosting', function () {
       expect(rb.strays).to.deep.equal([])
     })
 
+    it('ends a search under way when a whole route came and went between two of its slices', async () => {
+      const rb = makeRouteBot(flat(), START)
+      const away = new GoalBlock(20, 12, 20)
+      rb.pf.tickTimeout = -1
+      let error = null as RouteRefusedError | null
+      const query = rb.pf.computePath(away).catch((e: unknown) => { error = e as RouteRefusedError })
+      const search = rb.pf.getPathFromTo(rb.pf.movements, rb.bot.entity.position, away)
+      const first = search.next().value as { result: { status: string }, astarContext: { compute: () => unknown } }
+      expect(first.result.status).to.equal('partial')
+      // A route that opens and ends before computePath's next slice (it waits for setImmediate).
+      expect(await rb.pf.followRoute({ run: async () => ({ ok: true }), step: () => null })).to.deep.equal({ ok: true })
+      const work = spyWork(rb)
+      const codes: string[] = []
+      try {
+        for (const more of [() => first.astarContext.compute(), () => search.next()]) {
+          try { more() } catch (e) { codes.push((e as RouteRefusedError).code) }
+        }
+        await query
+      } finally {
+        work.restore()
+      }
+      expect({ codes, error: error?.code, slices: work.count()['solver slice'] }).to.deep.equal({ codes: ['route_active', 'route_active'], error: 'route_active', slices: 0 })
+      // A search begun after the route goes on as usual.
+      expect(rb.pf.getPathFromTo(rb.pf.movements, rb.bot.entity.position, away).next().value?.result.status).to.equal('partial')
+    })
+
     it('ends a search that would go on in a larger snapshot: none is built in the route', async () => {
       // A floor wider than the first snapshot, and no way up to the goal.
       const world = new VoxelWorld({ x0: -90, y0: -2, z0: -90, x1: 90, y1: 24, z1: 90 })

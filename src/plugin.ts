@@ -902,9 +902,12 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let route: RouteSession | null = null
     const routeStats = { entered: 0, ticks: 0 }
     Object.defineProperty(pf, ROUTE_STATS, { value: routeStats })
-    /** Refuses a call of pf's own users while a route is open, before it does anything. */
-    function refuseInRoute (what: string): void {
-      if (route !== null) throw routeRefusedError('route_active', what)
+    /** Routes opened so far: a search begun before one reads a world the route may have changed. */
+    let routeEpoch = 0
+    /** Refuses a call of pf's own users while a route is open, before it does anything; with `since`, also a search
+     * whose next slice comes after a route that opened and ended since it began. */
+    function refuseInRoute (what: string, since?: number): void {
+      if (route !== null || (since !== undefined && since !== routeEpoch)) throw routeRefusedError('route_active', what)
     }
     /** Route events not yet told, in order. They go out on a microtask, never inside a tick. */
     const routeEvents: Array<[name: string, payload?: object]> = []
@@ -2748,6 +2751,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (refused !== null) throw routeRefusedError(refused)
       const session: RouteSession = { host: host as RouteHost, abort: new AbortController(), step: null }
       route = session
+      routeEpoch++
       routeStats.ticks = 0
       // The route's end marks it stale anyway: let it go now, so no block update in the route patches it.
       cachedSnapshot = null
@@ -2874,6 +2878,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       startMove?: { x: number, y: number, z: number }
     } = {}): Generator<{ result: ComputedPathResult, astarContext: unknown }> {
       refuseInRoute('getPathFromTo')
+      const epoch = routeEpoch
       movements.assertSupported(warn)
       const optimizePath = options.optimizePath ?? true
       const resetEntityIntersects = options.resetEntityIntersects ?? true
@@ -2925,7 +2930,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const astarContext = {
         get visitedChunks () { return solver.visitedChunks },
         compute: () => {
-          refuseInRoute('getPathFromTo')
+          refuseInRoute('getPathFromTo', epoch)
           return toResult(solver.compute(tickTimeout), null)
         }
       }
@@ -2937,7 +2942,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       yield { result, astarContext }
       while (result.status === 'partial') {
         // A route may have opened since the last slice.
-        refuseInRoute('getPathFromTo')
+        refuseInRoute('getPathFromTo', epoch)
         raw = solver.compute(tickTimeout)
         result = toResult(raw, { visitedChunks: solver.visitedChunks })
         if (optimizePath) result.path = postProcessPath(result.path, startPos, movements)
@@ -2967,6 +2972,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       searchRadius: number
       first: boolean
       signal?: AbortSignal
+      /** routeEpoch when the query began. */
+      epoch: number
     }): Promise<RawSolveResult> {
       const { movements, snapshot, descriptor, signal } = q
       const cfg = solveConfig(movements)
@@ -3034,7 +3041,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           : null
       )
       for (;;) {
-        refuseInRoute('computePath')
+        refuseInRoute('computePath', q.epoch)
         if (signal?.aborted === true) throw abortReason(signal)
         const raw = solver.compute(pf.tickTimeout as number)
         if (raw.status !== 'partial') return raw
@@ -3044,6 +3051,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
 
     pf.computePath = async (goal: Goal, options: ComputePathOptions = {}): Promise<ComputedPathResult> => {
       refuseInRoute('computePath')
+      const epoch = routeEpoch
       const signal = options.signal
       if (signal?.aborted === true) throw abortReason(signal)
       const movements = options.movements ?? stateMovements
@@ -3074,9 +3082,9 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         const snapshot = buildSnapshot(bot, lut, box, needStates, nextSnapshotGeneration())
         bakeEntityIndex(snapshot, movements)
         applyBans(snapshot)
-        const raw = await runQuery({ movements, snapshot, lut, goal, descriptor, start, startPos, timeout, searchRadius, first: attempt === 0, signal })
+        const raw = await runQuery({ movements, snapshot, lut, goal, descriptor, start, startPos, timeout, searchRadius, first: attempt === 0, signal, epoch })
         // Before a larger snapshot, or the checks of the path found.
-        refuseInRoute('computePath')
+        refuseInRoute('computePath', epoch)
         if (raw.status === 'noPath' && raw.boundaryLimited && attempt < 5 &&
             performance.now() - startedAt < timeout && snapshot.cellCount < opts.maxSnapshotCells) {
           grow *= 1.8
