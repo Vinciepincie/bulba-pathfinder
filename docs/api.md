@@ -218,7 +218,8 @@ Take the bot for a moment. See [Interrupts](#interrupts).
 Host a route that your own code drives, for example step programs run in your own physics wrapper. Only on an
 instance created with `routeHosting: true`. `host` (a `RouteHost`) is `{ run(signal), step() }`: `run` is called
 once, at once, with an `AbortSignal`, and its promise is the route. `followRoute` resolves with exactly what `run`
-resolved, and rejects with `run`'s own error. `options.signal`: aborting it aborts the signal `run` was given.
+resolved, and rejects with `run`'s own error. `options.signal`: aborting it aborts the signal `run` was given; a value
+that is no `AbortSignal` is a `TypeError`, before anything opens.
 
 `step()` is read after every physics tick while the route is open. Return the step that tick ran in
 (`{ i, kind, phase }`), also on the tick the program ended on, and `null` on the ticks a catch-up still runs after
@@ -233,7 +234,9 @@ The route's events (see [Events](#events)) are told on a microtask after the tic
 tick, so a listener may call `stop()`: `pathfinder:route_start` once the route is admitted, `pathfinder:route_step`
 at each step's start and end, and `pathfinder:route_end` exactly once per admitted route, a failure, a throw and an
 abort included, before `followRoute`'s caller goes on. A step is a new `i` or `kind` from `step()`, so a phase change
-within a step is no new one; a step ends at the next step, at the first `null`, or with the route.
+within a step is no new one; a step ends at the next step, at the first `null`, or with the route. Being told after
+the fact, a listener that calls the pathfinder acts on its state at that moment: when `run` throws at once, the
+next route may already be open by the time the first one's `route_start` is told.
 
 While the route is open the pathfinder's tick writes no key, look, velocity or position and plans nothing, and a death
 does not end the route. [Fall recovery](#fall-recovery) stands aside in any mode, `'recover'` included: it keeps
@@ -246,8 +249,12 @@ water, unless the pathfinder has something of its own to stop: a goal, a path, a
 While it is open, `setGoal` (`null` too), `goto`, `setMovements`, `computePath`, `getPathTo`, `getPathFromTo`,
 `settle`, `unstick`, `centreInCell` and `jumpOnce` do nothing and fail with a `RouteRefused` error, code
 `route_active`. Those that return a promise reject, the others throw, `getPathFromTo` when its generator is advanced.
-A `computePath` or a `getPathFromTo` search already under way fails the same way instead of going on. To end a route,
-call `stop()`.
+A `computePath` or a `getPathFromTo` search already under way fails the same way instead of going on, also when a
+whole route opened and ended between two of its slices. To end a route, call `stop()`.
+
+`dig`, `place`, `open` and `activate` are not refused: like `interrupt()` they wait for the route to end, so one that
+`run` itself awaits never ends. The raw `actions` table takes no interrupt and is not held back at all: do not call
+it while a route is open.
 
 The route is reserved in the call itself, so a second `followRoute` in the same turn is refused. A refusal rejects
 before `run` is called, writes nothing and clears nothing, with an error named `RouteRefused` whose `code` is:
@@ -258,7 +265,7 @@ before `run` is called, writes nothing and clears nothing, with an error named `
 | `route_active` | A route is open |
 | `ended` | `dispose()` was called or the connection ended |
 | `aborted` | `options.signal` was already aborted |
-| `pf_busy` | A goal, a path or a solve of the pathfinder's own, or a `settle`, `unstick`, `centreInCell` or `jumpOnce` still running. Also a call from a listener of one of its own events, such as `path_stop`, `goal_reached` or a fall event, before its last key writes: call after an `await` |
+| `pf_busy` | A goal, a path or a solve of the pathfinder's own, a `settle`, `unstick`, `centreInCell` or `jumpOnce` still running, or a `dig`, `place`, `open` or `activate` (or a dig or door of its own walk) not yet settled. Also a call from a listener of one of its own events, such as `path_stop`, `goal_reached` or a fall event, before its last key writes: call after an `await` |
 | `interrupt_held` | An interrupt is held |
 | `interrupt_wanted` | An interrupt request is waiting |
 | `fall_active` | A fall is being observed or recovered |
