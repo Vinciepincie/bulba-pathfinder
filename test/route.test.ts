@@ -155,6 +155,18 @@ describe('route hosting', function () {
       expect(await refusal(bot, pf)).to.equal('route_hosting_off')
     })
 
+    it('takes only true as on: a truthy non-boolean is off everywhere, as routeHosting reads', async () => {
+      for (const value of [1, 'yes', {}]) {
+        const { bot, pf } = setup(flat(), { routeHosting: value as unknown as boolean, hitboxPrecisionFix: false, useWorkerThreads: false })
+        expect(pf.routeHosting).to.equal(false)
+        expect(await refusal(bot, pf)).to.equal('route_hosting_off')
+        // Off, so the inject check does not apply either.
+        const other = makeBot(flat())
+        other.loadPlugin(createPathfinder({ physicsFactory: () => makeFakePhysics(flat(), other), routeHosting: value as unknown as boolean, useWorkerThreads: false }) as never)
+        expect((other as unknown as { pathfinder: Pathfinder }).pathfinder.routeHosting).to.equal(false)
+      }
+    })
+
     it('reads true on a route-hosting instance, and cannot be set', () => {
       const { pf } = setup(flat())
       expect(pf.routeHosting).to.equal(true)

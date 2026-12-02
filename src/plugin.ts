@@ -468,7 +468,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
 
   return function inject (bot: Bot): void {
     // A route host leaves the caller's hitbox and threads as they are: refused before anything is touched.
-    if (opts.routeHosting) {
+    if (opts.routeHosting === true) {
       if (opts.hitboxPrecisionFix) throw new Error('routeHosting needs hitboxPrecisionFix: false')
       if (opts.useWorkerThreads) throw new Error('routeHosting needs useWorkerThreads: false')
     }
@@ -985,7 +985,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     /** A route-hosting instance with nothing of its own to stop: its body is the route owner's between routes too,
      * so a pause writes nothing. */
     function ownersBody (): boolean {
-      return opts.routeHosting && !goalActive() && !leftover()
+      return opts.routeHosting === true && !goalActive() && !leftover()
     }
     /** An open route, an exclusive interrupt holder, or the route owner during any pause of its body has every
      * control: the executor writes none until it ends. */
@@ -2706,7 +2706,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
 
     /** Why a route cannot open now. Leftovers are refused, never cleared, so they stay visible. */
     function routeRefusal (signal: AbortSignal | undefined): RouteRefusedCode | null {
-      if (!opts.routeHosting) return 'route_hosting_off'
+      if (opts.routeHosting !== true) return 'route_hosting_off'
       if (route !== null) return 'route_active'
       if (ended !== null) return 'ended'
       if (signal?.aborted === true) return 'aborted'

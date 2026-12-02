@@ -270,7 +270,7 @@ describe('the default stays the default (route hosting, F6)', function () {
 
     it('routeRefusal refuses first of all when routeHosting is off, and routeHosting is false unless asked for', () => {
       const r = body('function routeRefusal (')
-      expect(r.split('\n')[1].trim()).to.equal("if (!opts.routeHosting) return 'route_hosting_off'")
+      expect(r.split('\n')[1].trim()).to.equal("if (opts.routeHosting !== true) return 'route_hosting_off'")
       expect(src).to.match(/const DEFAULT_OPTIONS[^]*?\n {2}routeHosting: false\n\}/)
       // Made once, from the defaults and the options given, and never written after.
       expect([...src.matchAll(/(?<![\w$.])opts\s*=(?!=)[^\n]*/g)].map(m => m[0])).to.deep.equal(['opts = { ...DEFAULT_OPTIONS, ...given }'])
