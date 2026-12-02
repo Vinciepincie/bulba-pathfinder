@@ -614,6 +614,43 @@ describe('route hosting', function () {
       expect(h.reads()).to.equal(12)
     })
 
+    it('writes nothing on a death between routes either: the owner\'s own move keeps its keys', async () => {
+      const rb = makeRouteBot(flat(), START)
+      await travelled(rb)
+      rb.tick(3)
+      // The owner's own move after a travel (the builder's adjust at an edge): forward and sneak held.
+      const adjusting = drive(rb.port, times(6, CREEP))
+      rb.tick(2)
+      rb.bot.emit('death')
+      const keys = { ...rb.bot.controlState }
+      rb.tick(4)
+      await adjusting
+      expect({ strays: rb.strays, forward: keys.forward, sneak: keys.sneak }).to.deep.equal({ strays: [], forward: true, sneak: true })
+    })
+
+    it('pin: a death still lets go of pf\'s own keys on a route-hosting instance: its walk, its coast', async () => {
+      const walking = makeRouteBot(flat(), START)
+      walking.pf.setGoal(new GoalBlock(12, 0, 0))
+      walking.tick(8)
+      expect(walking.bot.controlState.forward).to.equal(true)
+      walking.bot.emit('death')
+      expect(walking.bot.controlState.forward).to.equal(false)
+      // A coast of pf's own stop in flight, with no goal left.
+      const { bot, pf } = setup(flat())
+      ;(bot as unknown as { getControlState: (k: string) => boolean }).getControlState = (k) => bot.controlState[k]
+      pf.setGoal(new GoalBlock(12, 0, 0))
+      walkTicks(bot, 12)
+      bot.frozen = true
+      bot.entity.onGround = false
+      bot.entity.position.y = 0.6
+      pf.stop()
+      bot.tick()
+      bot.tick()
+      expect({ goal: pf.goal, forward: bot.controlState.forward }).to.deep.equal({ goal: null, forward: true })
+      bot.emit('death')
+      expect(bot.controlState.forward).to.equal(false)
+    })
+
     it('refuses pf_leftover over a one-tick key of pf\'s own brake, which the next idle tick would release', async () => {
       // A goal with no path yet, on a body whose drift only a back key keeps on its support.
       const world = flat()

@@ -193,6 +193,24 @@ describe('the default stays the default (route hosting, F6)', function () {
     expect(routeStats(pf)).to.deep.equal({ entered: 0, ticks: 0 })
   })
 
+  it('pin: a death on a default instance lets go of every key: idle, and with a goal kept by stopOnDeath off', () => {
+    const world = flat()
+    const bot = makeBot(world)
+    const pf = load(bot, world, DEFAULT)
+    // Keys someone else holds while pf is idle.
+    bot.setControlState('forward', true)
+    bot.setControlState('sneak', true)
+    bot.emit('death')
+    expect(Object.values(bot.controlState).some(v => v)).to.equal(false)
+    pf.stopOnDeath = false
+    pf.setGoal(new GoalBlock(8, 0, 0))
+    for (let i = 0; i < 6; i++) bot.tick()
+    expect(bot.controlState.forward).to.equal(true)
+    bot.emit('death')
+    expect(pf.goal).to.not.equal(null)
+    expect(Object.values(bot.controlState).some(v => v)).to.equal(false)
+  })
+
   describe('no entry: a route opens only through followRoute, on an instance created with routeHosting', () => {
     const src = readFileSync(join(root, 'src', 'plugin.ts'), 'utf8').replace(/\r\n/g, '\n')
     /** The text of the body that starts at the first `opener` after `head`. */

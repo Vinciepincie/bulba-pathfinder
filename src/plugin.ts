@@ -3125,6 +3125,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       guard?.abort('death')
       releaseClimbHold()
       pendingStop = null
+      // A route owner's keys are its own between routes too: only keys of pf's own are let go below.
+      const ours = !ownersBody()
       if ((pf.stopOnDeath as boolean) && goalActive()) {
         stopReason = 'death'
         internalStop()
@@ -3132,7 +3134,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       // A hold or a coast means nothing to a dead body, and must not outlive the respawn.
       climbHold = false
       coastHold = false
-      if (!handedOver()) bot.clearControlStates()
+      if (!handedOver() && ours) bot.clearControlStates()
     })
 
     // A respawn or a dimension change: the path and the snapshot describe another place.
