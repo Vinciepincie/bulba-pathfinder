@@ -132,12 +132,12 @@ async function walkTo (rb: RouteBot, x: number): Promise<void> {
   rb.tick(10)
 }
 
-/** The events the bot emits from here on, physicsTick aside. */
+/** The events the bot emits from here on, physicsTick and the route's own events aside. */
 function events (bot: DriveableBot): string[] {
   const seen: string[] = []
   const emit = bot.emit.bind(bot)
   bot.emit = (name: string | symbol, ...args: unknown[]): boolean => {
-    if (name !== 'physicsTick') seen.push(String(name))
+    if (name !== 'physicsTick' && !String(name).startsWith('pathfinder:route_')) seen.push(String(name))
     return emit(name, ...args)
   }
   return seen
@@ -1110,6 +1110,176 @@ describe('route hosting', function () {
       expect(rb.trace.slice(down).some(t => t.vel[1] > 0.1), 'a rebound').to.equal(true)
       expect(rb.trace.every(t => !t.ran.includes('sneak') && !t.after.includes('sneak'))).to.equal(true)
       expect(rb.strays).to.deep.equal([])
+    })
+  })
+
+  describe('route events', () => {
+    const ROUTE_EVENTS = ['route_start', 'route_step', 'route_end']
+    /** A route event as heard: its name, its payload, the ticks pumped by then, and whether a pump was running. */
+    type Heard = Record<string, unknown> & { event: string, at: number, pumping: boolean }
+
+    function hear (rb: RouteBot): { heard: Heard[], pump: (n?: number) => void, ends: () => Heard[] } {
+      const heard: Heard[] = []
+      let pumping = false
+      for (const name of ROUTE_EVENTS) {
+        rb.bot.on(`pathfinder:${name}`, (payload?: Record<string, unknown>) => {
+          heard.push({ event: name, ...payload, at: rb.trace.length, pumping })
+        })
+      }
+      const pump = (n = 1): void => {
+        pumping = true
+        try { rb.tick(n) } finally { pumping = false }
+      }
+      return { heard, pump, ends: () => heard.filter(h => h.event === 'route_end') }
+    }
+
+    const step = (i: number, kind: string, phase: string): ScriptTick => ({ keys: { forward: true }, yaw: EAST, step: { i, kind, phase } })
+    const LONG = times(60, WALK)
+
+    it('gives the steps that change inside one catch-up in order, after it, and the last one\'s end on the tail', async () => {
+      const rb = makeRouteBot(flat(), START)
+      const { heard, pump } = hear(rb)
+      const script = [step(1, 'level', 'walk'), step(1, 'level', 'walk'), step(2, 'diagonal', 'walk'),
+        step(3, 'down', 'lean'), step(3, 'down', 'lean'), step(3, 'down', 'drop')]
+      const going = rb.pf.followRoute(scriptHost(rb.port, script))
+      pump(4)
+      expect(heard, 'nothing inside the pump').to.deep.equal([])
+      await flush()
+      pump(4)
+      expect(await going).to.deep.equal({ ok: true })
+      const at = (n: number): { at: number, pumping: boolean } => ({ at: n, pumping: false })
+      expect(heard).to.deep.equal([
+        { event: 'route_start', ...at(4) },
+        { event: 'route_step', i: 1, kind: 'level', phase: 'walk', edge: 'start', ticks: 0, ...at(4) },
+        { event: 'route_step', i: 1, kind: 'level', phase: 'walk', edge: 'end', ticks: 2, ...at(4) },
+        { event: 'route_step', i: 2, kind: 'diagonal', phase: 'walk', edge: 'start', ticks: 0, ...at(4) },
+        { event: 'route_step', i: 2, kind: 'diagonal', phase: 'walk', edge: 'end', ticks: 1, ...at(4) },
+        { event: 'route_step', i: 3, kind: 'down', phase: 'lean', edge: 'start', ticks: 0, ...at(4) },
+        // A phase change is no new step; its end names the phase it ended in.
+        { event: 'route_step', i: 3, kind: 'down', phase: 'drop', edge: 'end', ticks: 3, ...at(8) },
+        { event: 'route_end', ok: true, ticks: 6, ...at(8) }
+      ])
+      expect(rb.strays).to.deep.equal([])
+    })
+
+    it('lets a listener stop the route: nothing inside the catch-up, the program ends after it', async () => {
+      const rb = makeRouteBot(flat(), START)
+      const { heard, pump } = hear(rb)
+      let stoppedAt: number | null = null
+      rb.bot.on('pathfinder:route_step', (e: { i: number, edge: string }) => {
+        if (e.i !== 2 || e.edge !== 'start') return
+        stoppedAt = rb.trace.length
+        rb.pf.stop()
+      })
+      const going = rb.pf.followRoute(scriptHost(rb.port, [step(1, 'level', 'walk'), ...times(30, step(2, 'level', 'walk'))]))
+      pump(4)
+      await flush()
+      pump(4)
+      expect(stoppedAt).to.equal(4)
+      expect(rb.trace.map(t => t.ran)).to.deep.equal([...new Array(4).fill('forward'), '', '', '', ''])
+      expect(await going).to.deep.equal({ ok: false, reason: 'aborted' })
+      expect(heard.slice(-2)).to.deep.equal([
+        { event: 'route_step', i: 2, kind: 'level', phase: 'walk', edge: 'end', ticks: 3, at: 4, pumping: false },
+        { event: 'route_end', ok: false, reason: 'aborted', ticks: 4, at: 4, pumping: false }
+      ])
+      expect(rb.strays).to.deep.equal([])
+    })
+
+    it('gives exactly one route_end per admitted route: an end, a failure, a throw, an abort, a dispose; none for a refusal', async () => {
+      const off = makeRouteBot(flat(), START, { useWorkerThreads: false })
+      const offHeard = hear(off).heard
+      await off.pf.followRoute(scriptHost(off.port, TRAVEL)).catch(() => {})
+      off.tick(4)
+      await flush()
+      expect(offHeard, 'route hosting off').to.deep.equal([])
+
+      const rb = makeRouteBot(flat(), START)
+      const { heard, pump, ends } = hear(rb)
+      const thrown: string[] = []
+      const route = async <T extends { ok: boolean }>(h: RouteHost<T>, during: () => void): Promise<void> => {
+        const going = rb.pf.followRoute(h).catch((e: Error) => { thrown.push(e.message) })
+        during()
+        await going
+        await flush()
+      }
+      await route(scriptHost(rb.port, TRAVEL), () => { pump(10) })
+      await route(scriptHost(rb.port, times(3, WALK), { ok: false, reason: 'stuck', detail: 'the step program threw: x', thrown: true }),
+        () => { pump(4) })
+      const two = scriptHost(rb.port, times(2, WALK))
+      await route({ step: two.step, run: async (signal) => { await two.run(signal); throw new Error('boom') } }, () => { pump(4) })
+      await route({ step: () => null, run: () => { throw new Error('at once') } }, () => {})
+      await route(scriptHost(rb.port, LONG), () => {
+        pump(4)
+        rb.pf.followRoute(host()).catch(() => {}) // refused: a route is open
+        rb.pf.stop()
+      })
+      await route(scriptHost(rb.port, LONG), () => {
+        pump(4)
+        rb.pf.dispose()
+      })
+      await rb.pf.followRoute(host()).catch(() => {}) // refused: ended
+      await flush()
+
+      expect(thrown).to.deep.equal(['boom', 'at once'])
+      const ended = ends().map(({ at: _at, pumping, event: _e, ...end }) => ({ ...end, pumping }))
+      expect(ended).to.deep.equal([
+        { ok: true, ticks: 10, pumping: false },
+        { ok: false, reason: 'stuck', detail: 'the step program threw: x', ticks: 3, pumping: false },
+        { ok: false, reason: 'thrown', detail: 'boom', ticks: 2, pumping: false },
+        { ok: false, reason: 'thrown', detail: 'at once', ticks: 0, pumping: false },
+        { ok: false, reason: 'aborted', ticks: 4, pumping: false },
+        { ok: false, reason: 'aborted', ticks: 4, pumping: false }
+      ])
+      // Each route's start, then its end, before the next route's start.
+      const bounds = heard.filter(h => h.event !== 'route_step').map(h => h.event)
+      expect(bounds).to.deep.equal(new Array(6).fill(['route_start', 'route_end']).flat())
+      expect(heard.every(h => !h.pumping)).to.equal(true)
+      expect(rb.strays).to.deep.equal([])
+    })
+
+    it('counts only the route\'s own ticks: a program that ends on the first tick of a catch-up ran 1', async () => {
+      const rb = makeRouteBot(flat(), START)
+      const { heard, pump, ends } = hear(rb)
+      let going = rb.pf.followRoute(scriptHost(rb.port, times(1, WALK)))
+      pump(4)
+      await going
+      await flush()
+      going = rb.pf.followRoute(scriptHost(rb.port, times(5, WALK)))
+      pump(4)
+      await flush()
+      pump(4)
+      await going
+      await flush()
+      expect(ends().map(e => e.ticks)).to.deep.equal([1, 5])
+      expect(heard.filter(h => h.edge === 'end').map(h => h.ticks)).to.deep.equal([1, 5])
+    })
+
+    it('tells a step\'s end at the first tick without a step, while run has yet to settle', async () => {
+      const rb = makeRouteBot(flat(), START)
+      const { heard, pump } = hear(rb)
+      const h = host()
+      const steps = [{ i: 0, kind: 'level', phase: 'walk' }, { i: 0, kind: 'level', phase: 'walk' }]
+      h.step = () => steps[rb.trace.length] ?? null
+      const going = rb.pf.followRoute(h)
+      pump(4)
+      await flush()
+      expect(heard.map(e => [e.event, e.edge, e.ticks])).to.deep.equal(
+        [['route_start', undefined, undefined], ['route_step', 'start', 0], ['route_step', 'end', 2]])
+      h.finish({ ok: true })
+      await going
+      await flush()
+      expect(heard.slice(3).map(e => [e.event, e.ticks])).to.deep.equal([['route_end', 2]])
+    })
+
+    it('has the caller go on before the next pumped tick, with route_end already told', async () => {
+      const rb = makeRouteBot(flat(), START)
+      const { ends } = hear(rb)
+      let resumed: { at: number, ends: number } | null = null
+      void rb.pf.followRoute(scriptHost(rb.port, times(2, WALK))).then(() => { resumed = { at: rb.trace.length, ends: ends().length } })
+      rb.tick(4)
+      // Only promise continuations: no timer, no setImmediate.
+      for (let i = 0; i < 50 && resumed === null; i++) await Promise.resolve()
+      expect(resumed).to.deep.equal({ at: 4, ends: 1 })
     })
   })
 })

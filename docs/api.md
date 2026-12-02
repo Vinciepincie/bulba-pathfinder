@@ -228,6 +228,12 @@ that. Only ticks with a step count as the route's. If `step()` throws, the route
 of its keys and settles, without waiting for a tick if none comes. The route stays open until then. The first goal
 after a route plans on a fresh read of the world.
 
+The route's events (see [Events](#events)) are told on a microtask after the ticks they come from, never inside a
+tick, so a listener may call `stop()`: `pathfinder:route_start` once the route is admitted, `pathfinder:route_step`
+at each step's start and end, and `pathfinder:route_end` exactly once per admitted route, a failure, a throw and an
+abort included, before `followRoute`'s caller goes on. A step is a new `i` or `kind` from `step()`, so a phase change
+within a step is no new one; a step ends at the next step, at the first `null`, or with the route.
+
 While the route is open the pathfinder's tick writes no key, look, velocity or position and plans nothing, and a death
 does not end the route. An interrupt asked for during a route, `force` and an expired `timeout` included, waits for the
 route to end and is granted on a tick after it. On a route-hosting instance a pause writes nothing, not even jump in
@@ -337,6 +343,9 @@ Events only report what happened. To check, refuse or change an action, wrap it 
 | `pathfinder:open_start`, `open_finish`, `open_retry` | `position`, and the window or the retry step and message |
 | `pathfinder:activate` | `position`, `block` |
 | `pathfinder:activate_error` | `error`, a door the path opened that did not respond |
+| `pathfinder:route_start` | None: a [route](#botpathfinderfollowroutehost-options) was admitted |
+| `pathfinder:route_step` | `{ i, kind, phase, edge, ticks }`: `edge` is `start` (with the first tick's phase, `ticks` 0) or `end` (with the last tick's phase and the step's own ticks) |
+| `pathfinder:route_end` | `{ ok, reason?, detail?, ticks }`: what `run` resolved, or `reason` `thrown` and the error's message when it threw; `ticks` counts the route's ticks with a step |
 | `pathfinder:autoeat_start`, `autoeat_finish`, `autoeat_failed` | With the auto-eat adapter loaded. `autoeat_failed` passes the error. |
 
 ## Movements

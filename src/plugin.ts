@@ -53,8 +53,8 @@ import { throwIfAborted } from './actions/dig.js'
 import { GoalLookAtBlock, GoalNear } from './goals.js'
 import type { ComputePathOptions, PathfinderOptions, GoalDescriptor, PhysicsLike, GotoOptions, GaitDrive } from './types.js'
 import type {
-  FollowRouteOptions, PathStopReason, PathStoppedError, RouteAbortedError, RouteAbortReason, RouteHost, RouteRefusedCode,
-  RouteRefusedError, RouteRunResult
+  FollowRouteOptions, PathStopReason, PathStoppedError, RouteAbortedError, RouteAbortReason, RouteEndEvent, RouteHost,
+  RouteRefusedCode, RouteRefusedError, RouteRunResult, RouteStepInfo
 } from './api.js'
 import { onLegPast, fallAim } from './gaitSearch.js'
 
@@ -399,8 +399,19 @@ function routeAbortedError (reason: RouteAbortReason): RouteAbortedError {
   return err
 }
 
-/** An open route: the program that drives it, and the signal that ends it. */
-interface RouteSession { host: RouteHost, abort: AbortController }
+/** An open route: the program that drives it, the signal that ends it, and the step it is on with its ticks so far. */
+interface RouteSession { host: RouteHost, abort: AbortController, step: (RouteStepInfo & { ticks: number }) | null }
+
+/** What `route_end` tells of what `run` settled with. */
+function routeEndOf (value: unknown, ticks: number): RouteEndEvent {
+  const v = value as Partial<RouteRunResult> | null | undefined
+  return {
+    ok: v?.ok === true,
+    ...(typeof v?.reason === 'string' ? { reason: v.reason } : {}),
+    ...(typeof v?.detail === 'string' ? { detail: v.detail } : {}),
+    ticks
+  }
+}
 
 /** Where the route branch's counters hang on `bot.pathfinder`, for the tests: `entered` over the instance's
  * life, `ticks` of the open or last route (those with a step). */
@@ -896,6 +907,37 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     /** Refuses a call of pf's own users while a route is open, before it does anything. */
     function refuseInRoute (what: string): void {
       if (route !== null) throw routeRefusedError('route_active', what)
+    }
+    /** Route events not yet told, in order. They go out on a microtask, never inside a tick. */
+    const routeEvents: Array<[name: string, payload?: object]> = []
+    let routeFlushQueued = false
+    function tellRoute (name: string, payload?: object): void {
+      routeEvents.push([name, payload])
+      if (routeFlushQueued) return
+      routeFlushQueued = true
+      queueMicrotask(flushRouteEvents)
+    }
+    function flushRouteEvents (): void {
+      try {
+        for (let next = routeEvents.shift(); next !== undefined; next = routeEvents.shift()) {
+          if (next[1] === undefined) bot.emit(next[0] as never)
+          else bot.emit(next[0] as never, next[1] as never)
+        }
+      } finally {
+        routeFlushQueued = false
+        // A listener threw: the events after it still go, on the next microtask.
+        if (routeEvents.length > 0) {
+          routeFlushQueued = true
+          queueMicrotask(flushRouteEvents)
+        }
+      }
+    }
+    /** The route's open step ends: told with the phase it ended in and its own ticks. */
+    function closeRouteStep (session: RouteSession): void {
+      const s = session.step
+      if (s === null) return
+      session.step = null
+      tellRoute('pathfinder:route_step', { i: s.i, kind: s.kind, phase: s.phase, edge: 'end', ticks: s.ticks })
     }
 
     // Yield only when the body is supported and no interaction is half-finished.
@@ -2667,12 +2709,14 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     }
 
     /** Closes a route, once: from here pf ticks, takes goals and grants interrupts again. */
-    function endRoute (session: RouteSession): void {
+    function endRoute (session: RouteSession, end: RouteEndEvent): void {
       if (route !== session) return
       route = null
       // Not every change a route made is sure to be in the snapshot: the next goal reads the world again.
       snapshotStale = true
       deepFloorFresh = false
+      closeRouteStep(session)
+      tellRoute('pathfinder:route_end', end)
     }
 
     pf.followRoute = async <T extends RouteRunResult>(host: RouteHost<T>, options: FollowRouteOptions = {}): Promise<T> => {
@@ -2680,17 +2724,24 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       // Checked and reserved in this call, before any await: a second caller sees the session at once.
       const refused = routeRefusal(options.signal)
       if (refused !== null) throw routeRefusedError(refused)
-      const session: RouteSession = { host: host as RouteHost, abort: new AbortController() }
+      const session: RouteSession = { host: host as RouteHost, abort: new AbortController(), step: null }
       route = session
       routeStats.ticks = 0
+      tellRoute('pathfinder:route_start')
       const signal = options.signal
       const onAbort = (): void => { session.abort.abort(signal?.reason) }
       signal?.addEventListener('abort', onAbort, { once: true })
+      let end: RouteEndEvent | null = null
       try {
-        return await host.run(session.abort.signal)
+        const value = await host.run(session.abort.signal)
+        end = routeEndOf(value, routeStats.ticks)
+        return value
+      } catch (error) {
+        end = { ok: false, reason: 'thrown', detail: error instanceof Error ? error.message : String(error), ticks: routeStats.ticks }
+        throw error
       } finally {
         signal?.removeEventListener('abort', onAbort)
-        endRoute(session)
+        endRoute(session, end ?? { ok: false, reason: 'thrown', ticks: routeStats.ticks })
       }
     }
 
@@ -3304,14 +3355,30 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       // Disposed or disconnected while the program still ends: no tick is the route's any more.
       if (ended !== null) return
       routeStats.entered++
+      let now: RouteStepInfo | null
       try {
-        if (session.host.step() !== null) routeStats.ticks++
+        now = session.host.step()
       } catch (error) {
         // A throw here would leave physicsTick: the route ends with it instead.
         if (session.abort.signal.aborted) return
         warn(`[bulba-pathfinder] a route's step() failed, ending the route: ${String(error)}`)
         session.abort.abort(error)
+        return
       }
+      // (an undefined step too: a host's slip must not throw out of physicsTick)
+      if (now == null) {
+        closeRouteStep(session)
+        return
+      }
+      routeStats.ticks++
+      // A new step is a new index or kind; a phase change within a step is not.
+      if (session.step !== null && (session.step.i !== now.i || session.step.kind !== now.kind)) closeRouteStep(session)
+      if (session.step === null) {
+        session.step = { i: now.i, kind: now.kind, phase: now.phase, ticks: 0 }
+        tellRoute('pathfinder:route_step', { i: now.i, kind: now.kind, phase: now.phase, edge: 'start', ticks: 0 })
+      }
+      session.step.ticks++
+      session.step.phase = now.phase
     }
 
     /** Below the health floor the goal stops, once a stop cannot drop the body somewhere the plan never meant. */

@@ -81,6 +81,22 @@ export interface RouteHost<T extends RouteRunResult = RouteRunResult> {
   step: () => RouteStepInfo | null
 }
 
+/**
+ * `pathfinder:route_step`: a step of the route began or ended. A step is a new `i` or `kind` from `step()`; a phase
+ * change within it is not. `start` carries its first tick's phase, `end` its last tick's phase.
+ */
+export interface RouteStepEvent extends RouteStepInfo {
+  edge: 'start' | 'end'
+  /** The step's own route ticks: 0 at its start. */
+  ticks: number
+}
+
+/** `pathfinder:route_end`: what `run` resolved (`reason` `thrown` and the error's message when it threw), and the
+ * route's ticks, those with a step. */
+export interface RouteEndEvent extends RouteRunResult {
+  ticks: number
+}
+
 /** Why pf ended a route: `stop()`, `dispose()` or the end of the connection. */
 export type RouteAbortReason = 'aborted' | 'disposed' | 'disconnected'
 
@@ -160,6 +176,11 @@ export interface PathfinderEvents {
   'pathfinder:fall_lethal': (info: FallInfo) => void
   /** The fall is over: what it cost and what recovery did. */
   'pathfinder:fall_finish': (outcome: FallOutcome) => void
+  /** A route was admitted (`followRoute`). Route events are told on a microtask after the tick, never inside it. */
+  'pathfinder:route_start': () => void
+  'pathfinder:route_step': (step: RouteStepEvent) => void
+  /** Once per admitted route, after its last step's end and before `followRoute`'s caller goes on. */
+  'pathfinder:route_end': (end: RouteEndEvent) => void
   /** Only with the `autoEatIntegration` plugin loaded. */
   'pathfinder:autoeat_start': () => void
   'pathfinder:autoeat_finish': () => void
