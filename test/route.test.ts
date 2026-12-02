@@ -285,6 +285,37 @@ describe('route hosting', function () {
       h.finish({ ok: false, reason: 'aborted' })
       expect(await going).to.deep.equal({ ok: false, reason: 'aborted' })
     })
+
+    it('leaves no session behind when the caller\'s signal cannot be wired, and reads it once', async () => {
+      const { bot, pf } = setup(flat())
+      const told: string[] = []
+      for (const e of ['pathfinder:route_start', 'pathfinder:route_end']) bot.on(e, () => { told.push(e.slice(17)) })
+      const outcome = async (options: unknown): Promise<string> => {
+        const h = host()
+        try {
+          const going = pf.followRoute(h, options as { signal?: AbortSignal })
+          h.finish({ ok: true })
+          await going
+          return `ran ${h.runs}`
+        } catch (e) {
+          return `${(e as Error).name} ran ${h.runs}`
+        }
+      }
+      const throwing = { aborted: false, addEventListener: () => { throw new Error('no listeners here') }, removeEventListener: () => {} }
+      let reads = 0
+      const real = new AbortController().signal
+      const twice = { get signal () { if (++reads > 1) throw new Error('read twice'); return real } }
+      const got = []
+      for (const options of [{ signal: { aborted: false } }, { signal: {} }, { signal: throwing }, twice]) {
+        got.push(await outcome(options))
+        // Free again: the next route runs.
+        got.push(await outcome({}))
+      }
+      await flush()
+      expect(got).to.deep.equal(['TypeError ran 0', 'ran 1', 'TypeError ran 0', 'ran 1', 'Error ran 0', 'ran 1', 'ran 1', 'ran 1'])
+      // One route_end for every route_start, and none for a signal refused before the session.
+      expect(told).to.deep.equal(['start', 'end', 'start', 'end', 'start', 'end', 'start', 'end', 'start', 'end', 'start', 'end'])
+    })
   })
 
   describe('admission refusals', () => {

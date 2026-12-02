@@ -2724,18 +2724,23 @@ export function createPathfinder (options: PathfinderOptions = {}) {
 
     pf.followRoute = async <T extends RouteRunResult>(host: RouteHost<T>, options: FollowRouteOptions = {}): Promise<T> => {
       if (typeof host?.run !== 'function' || typeof host.step !== 'function') throw new TypeError('followRoute needs a host with run and step')
+      // Read once: a getter could answer differently the second time.
+      const signal = options.signal
+      if (signal != null && (typeof signal.addEventListener !== 'function' || typeof signal.removeEventListener !== 'function')) {
+        throw new TypeError('followRoute needs an AbortSignal as its signal')
+      }
       // Checked and reserved in this call, before any await: a second caller sees the session at once.
-      const refused = routeRefusal(options.signal)
+      const refused = routeRefusal(signal)
       if (refused !== null) throw routeRefusedError(refused)
       const session: RouteSession = { host: host as RouteHost, abort: new AbortController(), step: null }
       route = session
       routeStats.ticks = 0
       tellRoute('pathfinder:route_start')
-      const signal = options.signal
       const onAbort = (): void => { session.abort.abort(signal?.reason) }
-      signal?.addEventListener('abort', onAbort, { once: true })
       let end: RouteEndEvent | null = null
       try {
+        // Inside the try: a signal that throws here still ends the session it reserved.
+        signal?.addEventListener('abort', onAbort, { once: true })
         const value = await host.run(session.abort.signal)
         end = routeEndOf(value, routeStats.ticks)
         return value
@@ -2743,8 +2748,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         end = { ok: false, reason: 'thrown', detail: error instanceof Error ? error.message : String(error), ticks: routeStats.ticks }
         throw error
       } finally {
-        signal?.removeEventListener('abort', onAbort)
-        endRoute(session, end ?? { ok: false, reason: 'thrown', ticks: routeStats.ticks })
+        try {
+          signal?.removeEventListener('abort', onAbort)
+        } finally {
+          endRoute(session, end ?? { ok: false, reason: 'thrown', ticks: routeStats.ticks })
+        }
       }
     }
 
