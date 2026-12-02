@@ -1,6 +1,8 @@
 // Default-parity golden (route-hosting plan, F0/F6): PF_GOLDEN=record writes, PF_GOLDEN=check compares, unset does nothing.
 // Per test in the fixture files below: every key, look and other bot write, the body per tick, every event, listener
 // registrations, interrupt grants (not those of the deadline timer) and solver slices, in order. One JSON per file in test/golden/, keyed by full title.
+// Every fixture bot must also stay off route hosting, its route branch never entered (checked, not recorded).
+// test/defaultParity.test.ts runs the check in every `npm test`.
 // Recorded on the five files alone, with this file first:
 //   PF_GOLDEN=check npx mocha --no-config --require tsx/esm --extension ts --timeout 30000 --exit \
 //     test/golden/parity.test.ts test/executor.test.ts test/pause.test.ts test/interrupt.test.ts \
@@ -157,6 +159,7 @@ function patchEmitters (): void {
         const r = emit.apply(this, arguments)
         const after = body(this)
         if (JSON.stringify(after) !== JSON.stringify(before)) record(tag, ['end', tag.id, after])
+        offDefault(tag, this.pathfinder)
         return r
       }
       const timed = TIMED_ARGS[String(name)] ?? []
@@ -166,6 +169,16 @@ function patchEmitters (): void {
       ctx.pop()
     }
   }
+}
+
+const ROUTE_STATS = Symbol.for('bulba-pathfinder.routeStats')
+/** Fixture bots off the default path: route hosting on, or the route branch entered. Kept out of the traces. */
+const offPath = new Set<string>()
+function offDefault (tag: Tag, pf: Record<string | symbol, any> | null | undefined): void {
+  if (current === null || tag.test !== current.key || pf === null || pf === undefined) return
+  if (pf.routeHosting === true) offPath.add(`${current.key}: routeHosting is on`)
+  const s = pf[ROUTE_STATS] as { entered: number, ticks: number } | undefined
+  if (s !== undefined && (s.entered !== 0 || s.ticks !== 0)) offPath.add(`${current.key}: the route branch ran (${JSON.stringify(s)})`)
 }
 
 function patchClasses (): void {
@@ -297,6 +310,7 @@ function install (): void {
     current = null
   })
   after(function () {
+    if (offPath.size > 0) throw new Error('a fixture left the default path:\n  ' + [...offPath].join('\n  '))
     if (MODE === 'record') {
       for (const [file, tests] of byFile) writeFileSync(goldenPath(file), serialize(tests))
       console.log(`[golden] recorded ${[...byFile.keys()].map(f => basename(f)).join(', ')} (${dropped} records outside their test)`)
