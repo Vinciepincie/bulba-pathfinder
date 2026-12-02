@@ -122,8 +122,9 @@ What the bot does when it falls in a way the path did not plan, such as a knockb
 
 #### bot.pathfinder.openRoute
 
-The open [route](#botpathfinderfollowroutehost-options)'s number, from its admission until its `run` settles, an
-aborted one's too; `null` when no route is open. Read-only.
+The open [route](#botpathfinderfollowroutehost-options)'s number, from its admission until the route closes, a
+microtask after its `run` settles, an aborted one's too; `null` when no route is open. Numbers count per instance.
+Read-only.
 
 #### bot.pathfinder.motion
 
@@ -244,15 +245,17 @@ within a step is no new one; a step ends at the next step, at the first `null`, 
 its route's number as `route`. Being told after the fact, a listener that calls the pathfinder acts on its state at
 that moment: when `run` throws at once, the next route may already be open by the time the first one's `route_start`
 is told. To act only on the route it hears, a listener checks that the event's `route` equals
-[`openRoute`](#botpathfinderopenroute) first.
+[`openRoute`](#botpathfinderopenroute) first. Numbers count per instance, so the check is for listeners of one instance:
+after a `dispose()` and a new instance on the same bot, numbers start at 1 again.
 
 While the route is open the pathfinder's tick writes no key, look, velocity or position and plans nothing, and a death
 does not end the route. [Fall recovery](#fall-recovery) stands aside in any mode, `'recover'` included: it keeps
 counting the fall but opens no episode and builds no table. A fall still going on when the route ends is the
 guard's again, with cause `airborne`, and the route's descent does not count as a fall of the next goal's. An
 interrupt asked for during a route, `force` and an expired `timeout` included, waits for the route to end and is
-granted on a tick after it, or by its timer once the route has ended if its `timeout` ran out in the route. On a route-hosting instance a pause writes nothing, not even jump in
-water, unless the pathfinder has something of its own to stop: a goal, a path, a solve or one of the leftovers below.
+granted on a tick after it, or by its timer once the route has ended if its `timeout` ran out in the route. On a
+route-hosting instance a pause writes nothing, not even jump in water, unless the pathfinder has something of its own
+to stop: a goal, a path, a solve or one of the leftovers below.
 
 While it is open, `setGoal` (`null` too), `goto`, `setMovements`, `computePath`, `getPathTo`, `getPathFromTo`,
 `settle`, `unstick`, `centreInCell` and `jumpOnce` do nothing and fail with a `RouteRefused` error, code

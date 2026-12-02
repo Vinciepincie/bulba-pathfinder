@@ -10,14 +10,17 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 - Route numbers: each admitted route gets the instance's next number (1, 2, 3, never reused; a refused
   `followRoute` takes none). `run` gets it as its second argument, `pathfinder:route_start` now passes `{ route }`,
   `route_step` and `route_end` carry `route` too, and `bot.pathfinder.openRoute` reads the open route's number or
-  `null`. A late listener can tell whether the route it hears is still the open one.
+  `null`. A late listener can tell whether the route it hears is still the open one. In the `RouteHost` type `run`'s
+  second parameter is required, so code that calls `host.run(signal)` itself, or emits `pathfinder:route_start`
+  with no payload, no longer typechecks; a host that declares `run(signal)` still does.
 
 ### Fixed
 
 - A bucket staged for a planned clutch drop is put back once `fallRecovery.mode` is set to `'off'` and the bot stands
   with no exclusive interrupt held (auto-eat's included), no action of the pathfinder's in flight and no window open.
   Before, it stayed in hand for good, and a route-hosting instance refused every `followRoute` with `fall_staged`.
-  On 1.16.5 and older it first waits, at most 5 s, for the server to confirm the staging click.
+  On 1.16.5 and older it first waits, at most 5 s, for the server to confirm the staging click. Set back to `'recover'`,
+  the executor stages the bucket again: one more click pair and up to 1 s at the edge.
 - The put-back of a staging whose drop did not come, in every mode, waits while auto-eat holds the controls or an
   action of the pathfinder's is in flight, so it no longer changes the held item under them. It selects the slot held
   before staging again only if staging selected another and that one is still selected, so a slot chosen since stays.
