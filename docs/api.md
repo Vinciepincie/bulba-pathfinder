@@ -39,7 +39,8 @@ bot.loadPlugin(createPathfinder({ useWorkerThreads: true }))
 - `onNoPath(dump)`: called with the planner's inputs when a goal has no path, for offline debugging.
 - `routeHosting` (default `false`): allow [`followRoute`](#botpathfinderfollowroutehost-options). It needs
   `hitboxPrecisionFix: false` and `useWorkerThreads: false`; with either left on, loading the plugin throws before it
-  changes anything.
+  changes anything. Left off, the pathfinder walks, pauses and stops exactly as without route hosting, and
+  `followRoute` only refuses.
 
 All bots in a process share one worker thread. It does not keep the process alive.
 
@@ -215,9 +216,9 @@ Take the bot for a moment. See [Interrupts](#interrupts).
 #### bot.pathfinder.followRoute(host, [options])
 
 Host a route that your own code drives, for example step programs run in your own physics wrapper. Only on an
-instance created with `routeHosting: true`. `host` is `{ run(signal), step() }`: `run` is called once, at once, with
-an `AbortSignal`, and its promise is the route. `followRoute` resolves with exactly what `run` resolved, and rejects
-with `run`'s own error. `options.signal`: aborting it aborts the signal `run` was given.
+instance created with `routeHosting: true`. `host` (a `RouteHost`) is `{ run(signal), step() }`: `run` is called
+once, at once, with an `AbortSignal`, and its promise is the route. `followRoute` resolves with exactly what `run`
+resolved, and rejects with `run`'s own error. `options.signal`: aborting it aborts the signal `run` was given.
 
 `step()` is read after every physics tick while the route is open. Return the step that tick ran in
 (`{ i, kind, phase }`), also on the tick the program ended on, and `null` on the ticks a catch-up still runs after
@@ -237,8 +238,9 @@ within a step is no new one; a step ends at the next step, at the first `null`, 
 While the route is open the pathfinder's tick writes no key, look, velocity or position and plans nothing, and a death
 does not end the route. [Fall recovery](#fall-recovery) stands aside in any mode, `'recover'` included: it keeps
 counting the fall but opens no episode and builds no table. A fall still going on when the route ends is the
-guard's again, with cause `airborne`, and the route's descent does not count as a fall of the next goal's. An interrupt asked for during a route, `force` and an expired `timeout` included, waits for the
-route to end and is granted on a tick after it. On a route-hosting instance a pause writes nothing, not even jump in
+guard's again, with cause `airborne`, and the route's descent does not count as a fall of the next goal's. An
+interrupt asked for during a route, `force` and an expired `timeout` included, waits for the route to end and is
+granted on a tick after it. On a route-hosting instance a pause writes nothing, not even jump in
 water, unless the pathfinder has something of its own to stop: a goal, a path, a solve or one of the leftovers below.
 
 While it is open, `setGoal` (`null` too), `goto`, `setMovements`, `computePath`, `getPathTo`, `getPathFromTo`,
@@ -262,6 +264,10 @@ before `run` is called, writes nothing and clears nothing, with an error named `
 | `fall_active` | A fall is being observed or recovered |
 | `fall_staged` | A bucket is staged for a planned clutch drop |
 | `pf_leftover` | The pathfinder still coasts, brakes, holds a climbable or has a one-tick key to release after its own last goal; retry on a later tick |
+
+The types are exported from the package: `RouteHost`, `RouteStepInfo`, `RouteRunResult`, `FollowRouteOptions`,
+`RouteRefusedError` and `RouteRefusedCode`, `RouteAbortedError` and `RouteAbortReason`, and the event payloads
+`RouteStepEvent` and `RouteEndEvent`.
 
 #### bot.pathfinder.dispose()
 

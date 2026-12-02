@@ -5,6 +5,16 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 
 ## Unreleased
 
+### Added
+
+- Route hosting, opt-in with `createPathfinder({ routeHosting: true })`: `bot.pathfinder.followRoute(host)` stands
+  aside while your own code drives the bot, for example step programs run in your own physics wrapper. While the route
+  is open the pathfinder writes no key, look, velocity or position, plans nothing, keeps fall recovery out, holds back
+  interrupts, and refuses its own goals and helpers with `RouteRefused` (`route_active`). `stop()`, `dispose()` and
+  a disconnect end the route through its `AbortSignal`. Events `pathfinder:route_start`, `pathfinder:route_step` and
+  `pathfinder:route_end`. `bot.pathfinder.routeHosting` tells whether an instance allows it. Route hosting needs
+  `hitboxPrecisionFix: false` and `useWorkerThreads: false`. Without the option nothing changes.
+
 ### Changed
 
 - Ladder towers are faster and fail less. The bot catches ladders around pillars and from side ledges, takes the
