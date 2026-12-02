@@ -230,6 +230,34 @@ describe('a clutch staged for a planned drop, then fall recovery off', () => {
       .to.deep.equal({ seen: ['click inEvent true', 'held inEvent true'], staged: [false, false], inEvent: [false, false] })
   })
 
+  it('waits for a staging click the server has not confirmed yet (1.16.5 and older), at most PREP_TICKS', () => {
+    const late = rig([[14, 'water_bucket']])
+    const click = late.bot.clickWindow
+    const queued: Array<() => void> = []
+    late.bot.clickWindow = async (...a: [number, number, number]) => { queued.push(() => { void click(...a) }) }
+    late.tick(2)
+    expect(late.guard.prepareClutch()).to.equal('staging')
+    late.bot.clickWindow = click
+    late.options.mode = 'off'
+    late.tick(5)
+    expect({ staged: late.guard.staged(), writes: late.writes, at36: late.slot(36) }).to.deep.equal({ staged: true, writes: [], at36: null })
+    queued.shift()?.()
+    late.writes.length = 0
+    late.tick()
+    expect({ staged: late.guard.staged(), writes: late.writes, at14: late.slot(14), at36: late.slot(36) })
+      .to.deep.equal({ staged: false, writes: ['click 14 0 2'], at14: 'water_bucket', at36: null })
+    // A click the server never confirms: the staging is dropped once PREP_TICKS have passed since it, nothing clicked.
+    const lost = rig([[14, 'water_bucket']])
+    lost.bot.clickWindow = async () => {}
+    lost.tick(2)
+    lost.guard.prepareClutch()
+    lost.options.mode = 'off'
+    lost.tick(100)
+    expect(lost.guard.staged()).to.equal(true)
+    lost.tick()
+    expect({ staged: lost.guard.staged(), writes: lost.writes }).to.deep.equal({ staged: false, writes: [] })
+  })
+
   describe('pins', () => {
     it('pin: nothing is put back while the body is not supported', () => {
       const r = staged([[14, 'water_bucket']])

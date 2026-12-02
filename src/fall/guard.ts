@@ -121,6 +121,9 @@ export interface GuardHost {
   suspended?: () => boolean
 }
 
+/** What staging a planned drop's bucket changed: the held slot before, the one it selected, the swap click. */
+interface Prep { prevQuickBar: number, selected: number | null, swap: { slot: number, hotbar: number } | null, at: number, item: string }
+
 /** Ticks a knockback keeps an airborne body suspect. */
 const KNOCK_TICKS = 4
 /** Kernel ticks per game tick for the plan search (about 1 to 2 ms). */
@@ -289,8 +292,8 @@ export class FallGuard {
     if (this.host.suspended?.() === true) return
     if (opts.mode === 'off') {
       if (this.episode !== null) this.abort('mode_off')
-      // No drop can come any more: put a staged clutch back without the PREP_TICKS wait.
-      if (this.prep !== null && this.episode === null && this.handsFree()) this.undoPrep()
+      // No drop can come any more: put a staged clutch back without the PREP_TICKS wait, once its click has landed.
+      if (this.prep !== null && this.episode === null && this.handsFree() && !this.swapPending(this.prep)) this.undoPrep()
       return
     }
     const ep = this.episode
@@ -312,6 +315,18 @@ export class FallGuard {
     return this.bot.currentWindow !== null && this.bot.currentWindow !== undefined
   }
 
+  /** The staged item, or its emptied bucket, is where the staging click put it. */
+  private swapInPlace (p: Prep): boolean {
+    const there = this.bot.inventory?.slots?.[36 + (p.swap?.hotbar ?? 0)]?.name
+    return there === p.item || there === 'bucket'
+  }
+
+  /** The staging click is not confirmed yet (1.16.5 and older queue it): give it up to PREP_TICKS to land. */
+  private swapPending (p: Prep): boolean {
+    if (p.swap === null || this.swapInPlace(p) || this.ticks - this.stagedAt > PREP_TICKS) return false
+    return this.bot.inventory?.slots?.[p.swap.slot]?.name === p.item
+  }
+
   private undoPrep (): void {
     const p = this.prep
     // A window open keeps the staging for later, never drops it.
@@ -322,8 +337,7 @@ export class FallGuard {
     this.telling++
     try {
       // Only if the staged item is still where staging put it.
-      const there = b.inventory?.slots?.[36 + (p.swap?.hotbar ?? 0)]?.name
-      if (p.swap !== null && (there === p.item || there === 'bucket')) void b.clickWindow(p.swap.slot, p.swap.hotbar, 2).catch(() => {})
+      if (p.swap !== null && this.swapInPlace(p)) void b.clickWindow(p.swap.slot, p.swap.hotbar, 2).catch(() => {})
       // Only a selection staging made, and nobody changed since.
       if (p.selected !== null && b.quickBarSlot === p.selected && p.selected !== p.prevQuickBar) b.setQuickBarSlot(p.prevQuickBar)
     } catch {} finally {
@@ -1018,7 +1032,7 @@ export class FallGuard {
 
   private stagedAt = -100
   /** What staging a planned drop's bucket changed, undone if no drop follows (PREP_TICKS) or after it. */
-  private prep: { prevQuickBar: number, selected: number | null, swap: { slot: number, hotbar: number } | null, at: number, item: string } | null = null
+  private prep: Prep | null = null
   /** The guard tick the predictor's world memo was last reset on. */
   private memoTick = -1
 

@@ -17,6 +17,7 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 - A bucket staged for a planned clutch drop is put back once `fallRecovery.mode` is set to `'off'` and the bot stands
   with no exclusive interrupt held (auto-eat's included), no action of the pathfinder's in flight and no window open.
   Before, it stayed in hand for good, and a route-hosting instance refused every `followRoute` with `fall_staged`.
+  On 1.16.5 and older it first waits, at most 5 s, for the server to confirm the staging click.
 - The put-back of a staging whose drop did not come, in every mode, waits while auto-eat holds the controls or an
   action of the pathfinder's is in flight, so it no longer changes the held item under them. It selects the slot held
   before staging again only if staging selected another and that one is still selected, so a slot chosen since stays.

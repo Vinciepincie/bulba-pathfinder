@@ -580,7 +580,7 @@ bot.on('pathfinder:fall_finish', (o) => console.log(`lost ${o.damage} health`))
 |---|---|
 | `'observe'` (default) | Reports the fall and writes nothing. `info.plan` says what `'recover'` would do, with `executed: false`. |
 | `'recover'` | Also steers in the air toward the cheapest landing it can reach (water, a higher block, slime, hay), and uses a fall breaker from the inventory just before landing. It takes the controls from the path and from the auto-eat adapter, and hands them back on landing. An exclusive interrupt of your own keeps its controls: recovery then only reports. |
-| `'off'` | Nothing. A bucket already staged for a planned clutch drop is put back on the first tick the bot stands, with no exclusive interrupt held (auto-eat's included), no action of the pathfinder's in flight and no window open. |
+| `'off'` | Nothing. A bucket already staged for a planned clutch drop is put back on the first tick the bot stands, with no exclusive interrupt held (auto-eat's included), no action of the pathfinder's in flight and no window open, once the server has confirmed the staging click (1.16.5 and older wait for it, at most 5 s). |
 
 In `'recover'` mode a recovery ends a `dig`, `place`, `open` or `activate` in progress with an abort error, and the
 path is planned again from where the bot landed (`path_reset`, reason `'fall'`).
