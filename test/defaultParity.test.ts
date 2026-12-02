@@ -244,7 +244,7 @@ describe('the default stays the default (route hosting, F6)', function () {
     expect(started).to.equal(true)
   })
 
-  it('pin: on a default instance, a bucket staged for a clutch drop is put back on the first tick after fall recovery is turned off', async () => {
+  it('changed by ruling 2: on a default instance, a bucket staged for a clutch drop is put back on the first tick after fall recovery is turned off', async () => {
     // A ledge 12 up (stand y 14) over a stone floor (stand y 2), the goal down on the floor.
     const world = new VoxelWorld({ x0: -4, y0: 0, z0: -4, x1: 8, y1: 20, z1: 4 })
     world.fill(1, 1, -4, 8, 1, 4, STONE)

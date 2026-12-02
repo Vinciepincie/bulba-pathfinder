@@ -1679,7 +1679,7 @@ describe('route hosting', function () {
       await route(scriptHost(rb.port, times(3, WALK), { ok: false, reason: 'stuck', detail: 'the step program threw: x', thrown: true }),
         () => { pump(4) })
       const two = scriptHost(rb.port, times(2, WALK))
-      await route({ step: two.step, run: async (signal) => { await two.run(signal); throw new Error('boom') } }, () => { pump(4) })
+      await route({ step: two.step, run: async (signal, route) => { await two.run(signal, route); throw new Error('boom') } }, () => { pump(4) })
       await route({ step: () => null, run: () => { throw new Error('at once') } }, () => {})
       await route(scriptHost(rb.port, LONG), () => {
         pump(4)
@@ -1762,7 +1762,7 @@ describe('route hosting', function () {
         const given: unknown[] = []
         for (let n = 0; n < 3; n++) {
           const sh = scriptHost(rb.port, [step(1, 'level', 'walk'), step(2, 'down', 'lean')])
-          const going = rb.pf.followRoute({ step: sh.step, run: async (signal, route) => { given.push(route); return await sh.run(signal) } })
+          const going = rb.pf.followRoute({ step: sh.step, run: async (signal, route) => { given.push(route); return await sh.run(signal, route) } })
           pump(4)
           expect(await going).to.deep.equal({ ok: true })
           await flush()

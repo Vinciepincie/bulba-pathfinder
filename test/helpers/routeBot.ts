@@ -260,7 +260,7 @@ export function scriptHost (port: RoutePort, script: readonly ScriptTick[], end:
 
 /** Runs a script on the port with no route: the owner's own moves around a travel (the builder's adjust). */
 export async function drive (port: RoutePort, script: readonly ScriptTick[]): Promise<RouteEnd> {
-  return await scriptHost(port, script).run(new AbortController().signal)
+  return await scriptHost(port, script).run(new AbortController().signal, 0)
 }
 
 /** Lets promise continuations run. */
