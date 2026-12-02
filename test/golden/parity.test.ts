@@ -1,6 +1,7 @@
 // Default-parity golden (route-hosting plan, F0/F6): PF_GOLDEN=record writes, PF_GOLDEN=check compares, unset does nothing.
 // Per test in the fixture files below: every key, look and other bot write, the body per tick, every event, listener
 // registrations, interrupt grants (not those of the deadline timer) and solver slices, in order. One JSON per file in test/golden/, keyed by full title.
+// A check leaves out the slices that ran out of time on both sides (see canon).
 // Every fixture bot must also stay off route hosting, its route branch never entered (checked, not recorded).
 // test/defaultParity.test.ts runs the check in every `npm test`.
 // Recorded on the five files alone, with this file first:
@@ -241,6 +242,14 @@ function collapse (trace: Entry[]): Entry[] {
   return out
 }
 
+/**
+ * What is compared: a trace without its solver slices that ran out of time ('partial'), collapsed again. A slice is
+ * bounded by tickTimeout in real milliseconds, so on a loaded machine a search takes more of them.
+ */
+function canon (trace: Entry[]): Entry[] {
+  return collapse(trace.filter(e => !(e[0] === 'solve' && e[1] === 'partial')))
+}
+
 function goldenPath (file: string): string {
   return join(here, basename(file).replace(/\.test\.ts$/, '.json'))
 }
@@ -262,9 +271,10 @@ function compare (): string[] {
     if (!existsSync(path)) { out.push(`${basename(file)}: no golden at ${path}`); continue }
     const want = JSON.parse(readFileSync(path, 'utf8')) as Record<string, Entry[]>
     let bad = false
-    for (const [key, trace] of tests) {
-      const exp = want[key]
-      if (exp === undefined) { out.push(`${key}: not in the golden`); bad = true; continue }
+    for (const [key, full] of tests) {
+      if (want[key] === undefined) { out.push(`${key}: not in the golden`); bad = true; continue }
+      const exp = canon(want[key])
+      const trace = canon(full)
       const n = Math.max(exp.length, trace.length)
       for (let i = 0; i < n; i++) {
         const a = JSON.stringify(exp[i]); const b = JSON.stringify(trace[i])

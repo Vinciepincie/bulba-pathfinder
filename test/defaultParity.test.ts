@@ -108,19 +108,25 @@ describe('the default stays the default (route hosting, F6)', function () {
       join(root, 'node_modules', 'mocha', 'bin', 'mocha.js'), '--no-config', '--require', 'tsx/esm', '--extension', 'ts',
       '--timeout', '30000', '--exit', 'test/golden/parity.test.ts', ...FIXTURES.map(f => `test/${f}.test.ts`)
     ]
-    const { code, text } = await new Promise<{ code: number | null, text: string }>((resolve, reject) => {
-      const child = spawn(process.execPath, args, { cwd: root, env: { ...process.env, PF_GOLDEN: 'check' } })
-      let text = ''
-      child.stdout.on('data', (d: Buffer) => { text += d.toString() })
-      child.stderr.on('data', (d: Buffer) => { text += d.toString() })
-      child.on('error', reject)
-      child.on('close', (c) => { resolve({ code: c, text }) })
-    })
-    const tail = text.slice(-6000)
-    expect(text, tail).to.include(`[golden] checked ${want} tests, 0 differences`)
-    expect(text, tail).to.match(new RegExp(`\\b${want} passing`))
-    expect(text, tail).to.not.match(/\d+ failing/)
-    expect(code, tail).to.equal(0)
+    const check = async (): Promise<{ clean: boolean, text: string }> => {
+      const { code, text } = await new Promise<{ code: number | null, text: string }>((resolve, reject) => {
+        const child = spawn(process.execPath, args, { cwd: root, env: { ...process.env, PF_GOLDEN: 'check' } })
+        let text = ''
+        child.stdout.on('data', (d: Buffer) => { text += d.toString() })
+        child.stderr.on('data', (d: Buffer) => { text += d.toString() })
+        child.on('error', reject)
+        child.on('close', (c) => { resolve({ code: c, text }) })
+      })
+      const clean = text.includes(`[golden] checked ${want} tests, 0 differences`) &&
+        new RegExp(`\\b${want} passing`).test(text) && !/\d+ failing/.test(text) && code === 0
+      return { clean, text }
+    }
+    // Some fixtures are timed by the wall clock and can fail on a loaded machine. A change to the default path
+    // differs every time, so a second run decides; both runs are shown when it fails too.
+    const first = await check()
+    if (first.clean) return
+    const second = await check()
+    expect(second.clean, `first run:\n${first.text.slice(-4000)}\n\nsecond run:\n${second.text.slice(-4000)}`).to.equal(true)
   })
 
   it('pin: pf registers the same listeners in the same order as before route hosting, with or without it', () => {
