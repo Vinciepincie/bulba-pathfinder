@@ -10,8 +10,9 @@ import { Vec3 } from 'vec3'
 import { createPathfinder } from '../src/plugin.js'
 import { Movements } from '../src/movements.js'
 import { GoalBlock } from '../src/goals.js'
-import { VoxelWorld, STONE, applyProfile } from './helpers/voxelWorld.js'
+import { VoxelWorld, STONE, WATER, applyProfile } from './helpers/voxelWorld.js'
 import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
+import { makeRouteBot } from './helpers/routeBot.js'
 import type { DriveableBot } from './helpers/fakeBot.js'
 import type { Pathfinder, RouteStepInfo } from '../src/api.js'
 import type { PathfinderOptions } from '../src/types.js'
@@ -215,6 +216,31 @@ describe('the default stays the default (route hosting, F6)', function () {
     bot.emit('death')
     expect(pf.goal).to.not.equal(null)
     expect(Object.values(bot.controlState).some(v => v)).to.equal(false)
+  })
+
+  it('pin: an idle default instance in a shared pause still holds jump in water', async () => {
+    const world = flat()
+    world.fill(-8, 0, -8, 24, 2, 24, WATER)
+    const rb = makeRouteBot(world, new Vec3(0.5, 0, 0.5), DEFAULT)
+    rb.tick(3)
+    void rb.pf.interrupt('watcher', { exclusive: false })
+    rb.tick()
+    expect(rb.pf.motion.paused).to.equal(true)
+    rb.tick()
+    expect((rb.bot.entity as { isInWater?: boolean }).isInWater).to.equal(true)
+    expect(rb.bot.controlState.jump).to.equal(true)
+  })
+
+  it('pin: the plugin\'s fall guard opens an episode on a default instance', () => {
+    const world = flat()
+    const bot = makeDriveableBot(world, new Vec3(0.5, 20, 0.5))
+    Object.assign(bot.physics, { playerHalfWidth: 0.3, playerHeight: 1.8 })
+    const pf = load(bot, world, DEFAULT)
+    expect(pf.fallRecovery.mode).to.equal('observe')
+    let started = false
+    bot.on('pathfinder:fall_start', () => { started = true })
+    for (let i = 0; i < 10 && !started; i++) bot.tick()
+    expect(started).to.equal(true)
   })
 
   it('pin: a helper\'s rejection its caller drops still reaches unhandledRejection, as before route hosting', async () => {
