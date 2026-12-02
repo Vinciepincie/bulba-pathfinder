@@ -5,15 +5,20 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 
 ## Unreleased
 
+## 0.3.0-route.1 (2026-12-02)
+
+A prerelease from the `route-host` branch, packed for the litematica builder's tests. Not published on npm.
+
 ### Added
 
 - Route hosting, opt-in with `createPathfinder({ routeHosting: true })`: `bot.pathfinder.followRoute(host)` stands
   aside while your own code drives the bot, for example step programs run in your own physics wrapper. While the route
   is open the pathfinder writes no key, look, velocity or position, plans nothing, keeps fall recovery out, holds back
-  interrupts, and refuses its own goals and helpers with `RouteRefused` (`route_active`). `stop()`, `dispose()` and
-  a disconnect end the route through its `AbortSignal`. Events `pathfinder:route_start`, `pathfinder:route_step` and
-  `pathfinder:route_end`. `bot.pathfinder.routeHosting` tells whether an instance allows it. Route hosting needs
-  `hitboxPrecisionFix: false` and `useWorkerThreads: false`. Without the option nothing changes.
+  interrupts and its own `dig`, `place`, `open` and `activate`, and refuses its own goals and helpers with
+  `RouteRefused` (`route_active`). `stop()`, `dispose()` and a disconnect end the route through its `AbortSignal`.
+  Events `pathfinder:route_start`, `pathfinder:route_step` and `pathfinder:route_end`. `bot.pathfinder.routeHosting`
+  tells whether an instance allows it. Route hosting needs `hitboxPrecisionFix: false` and `useWorkerThreads: false`.
+  Without the option nothing changes.
 
 ### Changed
 
