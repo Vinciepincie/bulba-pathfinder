@@ -209,6 +209,7 @@ export class FallGuard {
   private armed: { tick: number, opt: ClutchOption, ep: Episode, x: number, y: number, z: number } | null = null
   private lastHealth = 20
   private disposed = false
+  private telling = 0
 
   constructor (private readonly host: GuardHost) {
     this.bot = host.bot as unknown as BotLike
@@ -227,6 +228,9 @@ export class FallGuard {
 
   /** A route ended: a flight it began is no take-off of a path. */
   forgetTakeoff (): void { this.takeoff = null }
+
+  /** Inside one of the guard's own events: its listeners run before the rest of the guard's work. */
+  inEvent (): boolean { return this.telling > 0 }
 
   /** Cells the guard placed a breaker in this fall; block updates there are its own. */
   ownsCell (x: number, y: number, z: number): boolean {
@@ -716,10 +720,13 @@ export class FallGuard {
   }
 
   private emit (event: string, payload: unknown): void {
+    this.telling++
     try {
       (this.bot as unknown as { emit: (e: string, p: unknown) => void }).emit(event, payload)
     } catch (err) {
       this.host.warn(`${event} listener threw: ${String(err)}`)
+    } finally {
+      this.telling--
     }
   }
 

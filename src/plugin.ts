@@ -2707,8 +2707,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (route !== null) return 'route_active'
       if (ended !== null) return 'ended'
       if (signal?.aborted === true) return 'aborted'
-      // Inside pf's own tick or stop its last key writes are still to come, and a route would hold them back.
-      if (goalActive() || helping > 0 || acting > 0 || inTick || stopping > 0) return 'pf_busy'
+      // Inside pf's own tick, stop or fall event its last work is still to come, and a route would hold it back.
+      if (goalActive() || helping > 0 || acting > 0 || inTick || stopping > 0 || guard?.inEvent() === true) return 'pf_busy'
       if (interrupts.paused) return 'interrupt_held'
       if (interrupts.wanted) return 'interrupt_wanted'
       if (guard?.active() === true) return 'fall_active'

@@ -450,6 +450,57 @@ describe('route hosting', function () {
       expect(await refusal(bot, pf)).to.equal('fall_active')
     })
 
+    it('refuses with pf_busy from a listener of the fall guard\'s own events, whose tick goes on after them', async () => {
+      const world = flat()
+      const { bot, pf } = setup(world, ROUTE_OPTIONS, new Vec3(0.5, 20, 0.5))
+      const h = host()
+      let code = ''
+      bot.once('pathfinder:fall_finish', () => {
+        pf.followRoute(h).then(() => { code = 'admitted' }, (e: RouteRefusedError) => { code = e.code })
+        h.finish({ ok: true })
+      })
+      let finished = false
+      bot.on('pathfinder:fall_finish', () => { finished = true })
+      for (let i = 0; i < 200 && !finished; i++) bot.tick()
+      await flush()
+      expect({ finished, runs: h.runs, code }).to.deep.equal({ finished: true, runs: 0, code: 'pf_busy' })
+    })
+
+    it('opens no fall episode in a route asked for from fall_finish on a fall that starts again in its cleanup', async () => {
+      const world = flat()
+      const { bot, pf } = setup(world, ROUTE_OPTIONS, new Vec3(0.5, 20, 0.5))
+      const proto = FallGuard.prototype as unknown as Record<string, (...a: unknown[]) => unknown>
+      const begin = proto.begin
+      let inRoute = 0
+      const h = host()
+      proto.begin = function (this: unknown, ...a: unknown[]) {
+        if (h.runs > 0) inRoute++
+        return begin.apply(this, a)
+      }
+      try {
+        let code = ''
+        let started = false
+        bot.once('pathfinder:fall_start', () => { started = true })
+        bot.tick()
+        for (let i = 0; i < 100 && !bot.entity.onGround; i++) bot.tick()
+        expect({ started, mode: pf.fallRecovery.mode }).to.deep.equal({ started: true, mode: 'observe' })
+        bot.tick()
+        bot.tick()
+        // Knocked off again while the guard still cleans up after the landing.
+        bot.once('pathfinder:fall_finish', () => {
+          pf.followRoute(h).then(() => { code = 'admitted' }, (e: RouteRefusedError) => { code = e.code })
+        })
+        bot.entity.position.y = 12
+        bot.entity.onGround = false
+        for (let i = 0; i < 4 && code === '' && h.runs === 0; i++) bot.tick()
+        h.finish({ ok: true })
+        await flush()
+        expect({ inRoute, code }).to.deep.equal({ inRoute: 0, code: 'pf_busy' })
+      } finally {
+        proto.begin = begin
+      }
+    })
+
     it('refuses with fall_staged while a bucket is staged for a planned clutch drop', async () => {
       // A ledge 12 up (stand y 14) over a stone floor (stand y 2), the goal down on the floor.
       const world = new VoxelWorld({ x0: -4, y0: 0, z0: -4, x1: 8, y1: 20, z1: 4 })
