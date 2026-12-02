@@ -277,7 +277,7 @@ before `run` is called, writes nothing and clears nothing, with an error named `
 | `interrupt_held` | An interrupt is held |
 | `interrupt_wanted` | An interrupt request is waiting |
 | `fall_active` | A fall is being observed or recovered |
-| `fall_staged` | A bucket is staged for a planned clutch drop. It is put back by itself once the bot stands and no exclusive interrupt of yours is held: about 5 s after the drop did not come, or on the first such tick with no window open once `fallRecovery.mode` is `'off'` |
+| `fall_staged` | A bucket is staged for a planned clutch drop. It is put back by itself once the bot stands, no exclusive interrupt is held (auto-eat's included) and no action of the pathfinder's is in flight: about 5 s after the drop did not come, or on the first such tick with no window open once `fallRecovery.mode` is `'off'` |
 | `pf_leftover` | The pathfinder still coasts, brakes, holds sneak on a climbable or has a one-tick key to release after its own last goal. A coast, a brake and a one-tick key end by themselves on later ticks; a climb hold lasts until sneak is released or the pathfinder's next goal |
 
 The types are exported from the package: `RouteHost`, `RouteStepInfo`, `RouteRunResult`, `FollowRouteOptions`,
@@ -580,7 +580,7 @@ bot.on('pathfinder:fall_finish', (o) => console.log(`lost ${o.damage} health`))
 |---|---|
 | `'observe'` (default) | Reports the fall and writes nothing. `info.plan` says what `'recover'` would do, with `executed: false`. |
 | `'recover'` | Also steers in the air toward the cheapest landing it can reach (water, a higher block, slime, hay), and uses a fall breaker from the inventory just before landing. It takes the controls from the path and from the auto-eat adapter, and hands them back on landing. An exclusive interrupt of your own keeps its controls: recovery then only reports. |
-| `'off'` | Nothing. A bucket already staged for a planned clutch drop is put back on the first tick the bot stands, with no exclusive interrupt of yours held and no window open. |
+| `'off'` | Nothing. A bucket already staged for a planned clutch drop is put back on the first tick the bot stands, with no exclusive interrupt held (auto-eat's included), no action of the pathfinder's in flight and no window open. |
 
 In `'recover'` mode a recovery ends a `dig`, `place`, `open` or `activate` in progress with an abort error, and the
 path is planned again from where the bot landed (`path_reset`, reason `'fall'`).

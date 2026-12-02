@@ -586,6 +586,46 @@ describe('route hosting', function () {
       h.finish({ ok: true })
       expect(await going).to.deep.equal({ ok: true })
     })
+
+    it('puts the staged bucket back only once auto-eat\'s exclusive hold is released', async () => {
+      const world = new VoxelWorld({ x0: -4, y0: 0, z0: -4, x1: 8, y1: 20, z1: 4 })
+      world.fill(1, 1, -4, 8, 1, 4, STONE)
+      world.fill(-4, 13, -4, 0, 13, 4, STONE)
+      const { bot, pf } = setup(world, ROUTE_OPTIONS, new Vec3(0.5, 14, 0.5))
+      const Item = (prismarineItem as unknown as (v: string) => new (type: number, count: number) => { slot: number })(mcData.version.minecraftVersion as string)
+      const slots: unknown[] = new Array(46).fill(null)
+      const bucket = new Item((mcData.itemsByName as Record<string, { id: number }>).water_bucket.id, 1)
+      bucket.slot = 38
+      slots[38] = bucket
+      const held: number[] = []
+      Object.assign(bot, {
+        inventory: { slots, items: () => slots.filter(s => s !== null) },
+        quickBarSlot: 0,
+        currentWindow: null,
+        setQuickBarSlot: (i: number) => { (bot as unknown as { quickBarSlot: number }).quickBarSlot = i; held.push(i) }
+      })
+      pf.fallRecovery.mode = 'recover'
+      pf.movements.maxClutchDropDown = 30
+      pf.setGoal(new GoalBlock(4, 2, 0))
+      for (let i = 0; i < 200 && held.length === 0; i++) {
+        bot.tick()
+        await new Promise(resolve => setTimeout(resolve, 1))
+      }
+      expect(held).to.deep.equal([2])
+      pf.stop()
+      bot.tick()
+      // No adapter loaded: auto-eat's reason is 'autoeat'.
+      const asked = pf.interrupt('autoeat', { exclusive: true })
+      bot.tick()
+      const handle = await asked
+      pf.fallRecovery.mode = 'off'
+      for (let i = 0; i < 5; i++) bot.tick()
+      expect({ active: handle.active, held }).to.deep.equal({ active: true, held: [2] })
+      handle.release()
+      bot.tick()
+      bot.tick()
+      expect(held).to.deep.equal([2, 0])
+    })
   })
 
   describe('a route tick', () => {

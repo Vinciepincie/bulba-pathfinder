@@ -19,8 +19,8 @@ interface Rig {
   options: FallRecoveryOptions
   /** Every write to the bot, in order. */
   writes: string[]
-  /** The user's exclusive hold, and an open route (the guard suspended). */
-  state: { holds: boolean, suspended: boolean }
+  /** The user's exclusive hold, any hold or action of pf's (busy), and an open route (the guard suspended). */
+  state: { holds: boolean, busy: boolean, suspended: boolean }
   tick: (n?: number) => void
   stand: () => void
   fly: () => void
@@ -30,7 +30,7 @@ interface Rig {
 /** A guard on a bare bot standing on the ground; the body only moves when a test says so. */
 function rig (items: Array<[number, string]>, mode: FallRecoveryOptions['mode'] = 'recover'): Rig {
   const writes: string[] = []
-  const state = { holds: false, suspended: false }
+  const state = { holds: false, busy: false, suspended: false }
   const slots: any[] = new Array(46).fill(null)
   for (const [slot, name] of items) {
     const it = new Item(id(name), 1)
@@ -69,6 +69,7 @@ function rig (items: Array<[number, string]>, mode: FallRecoveryOptions['mode'] 
     minHealth: () => 0,
     flight: () => ({ driving: false, floorY: null, clutch: null }),
     userHolds: () => state.holds,
+    handsBusy: () => state.busy,
     takeOver: () => { writes.push('takeOver') },
     released: () => { writes.push('released') },
     warn: () => {},
@@ -155,6 +156,19 @@ describe('a clutch staged for a planned drop, then fall recovery off', () => {
     r.state.holds = false
     r.tick()
     expect({ staged: r.guard.staged(), writes: r.writes }).to.deep.equal({ staged: false, writes: ['click 14 0 2'] })
+  })
+
+  it('waits while any exclusive hold, auto-eat\'s included, or an action of pf\'s has the hands, in every mode', () => {
+    for (const mode of ['off', 'observe', 'recover'] as const) {
+      const r = staged([[38, 'water_bucket']])
+      r.options.mode = mode
+      r.state.busy = true
+      r.tick(150)
+      expect({ mode, staged: r.guard.staged(), writes: r.writes }).to.deep.equal({ mode, staged: true, writes: [] })
+      r.state.busy = false
+      r.tick()
+      expect({ mode, staged: r.guard.staged(), writes: r.writes }).to.deep.equal({ mode, staged: false, writes: ['held 0'] })
+    }
   })
 
   describe('pins', () => {

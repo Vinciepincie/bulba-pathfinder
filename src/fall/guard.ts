@@ -110,6 +110,8 @@ export interface GuardHost {
   flight: () => { driving: boolean, floorY: number | null, clutch: { x: number, y: number, z: number } | null }
   /** An exclusive interrupt of the user's holds the controls (recovery stays hands-off). */
   userHolds: () => boolean
+  /** Any exclusive hold (auto-eat's too) or an action of pf's in flight: an unused staging waits to be put back. */
+  handsBusy?: () => boolean
   /** Stop autoEat and executor interactions before the guard writes. */
   takeOver: () => void
   /** The guard owned the controls and has let go; `planned` for a planned clutch drop. */
@@ -288,17 +290,22 @@ export class FallGuard {
     if (opts.mode === 'off') {
       if (this.episode !== null) this.abort('mode_off')
       // No drop can come any more: put a staged clutch back without the PREP_TICKS wait, kept while a window is open.
-      if (this.prep !== null && this.episode === null && this.supported() && !this.host.userHolds() && !this.windowOpen()) this.undoPrep()
+      if (this.prep !== null && this.episode === null && this.handsFree() && !this.windowOpen()) this.undoPrep()
       return
     }
     const ep = this.episode
     if (ep === null) {
       // Staged for a drop that never came (the path changed): put things back.
-      if (this.prep !== null && this.ticks - this.prep.at > PREP_TICKS && this.supported() && !this.host.userHolds()) this.undoPrep()
+      if (this.prep !== null && this.ticks - this.prep.at > PREP_TICKS && this.handsFree()) this.undoPrep()
       this.maybeStart()
       return
     }
     this.step(ep)
+  }
+
+  /** Standing, and nobody else has the hands: an unused staging may be put back. */
+  private handsFree (): boolean {
+    return this.supported() && !this.host.userHolds() && this.host.handsBusy?.() !== true
   }
 
   private windowOpen (): boolean {
