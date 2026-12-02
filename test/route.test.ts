@@ -1,5 +1,6 @@
 // Route hosting (createPathfinder({ routeHosting: true }) and followRoute): the opt-in, the inject check, admission,
 // and the route's ticks. A route's program runs in the caller's own physics wrapper; pf only holds the session.
+import type { EventEmitter } from 'node:events'
 import { expect } from 'chai'
 import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
@@ -1759,7 +1760,7 @@ describe('route hosting', function () {
       const rb = makeRouteBot(ledge(), new Vec3(2.5, 0, 0.5))
       const heard = falls(rb)
       const going = rb.pf.followRoute(scriptHost(rb.port, times(12, WALK)))
-      rb.tick(12)
+      rb.tick(14)
       expect(await going).to.deep.equal({ ok: true })
       expect(last(rb).onGround, 'in the air at the route\'s end').to.equal(false)
       await flush()
@@ -1768,6 +1769,32 @@ describe('route hosting', function () {
       expect(heard[0].at, 'heard after the route').to.be.at.least(12)
       expect(last(rb)).to.deep.equal({ y: -10, onGround: true })
       expect(rb.strays).to.deep.equal([])
+    })
+
+    it('after a route that jumped off a ledge, with a knock at its take-off: the whole fall, as airborne', async () => {
+      const rb = makeRouteBot(ledge(), new Vec3(3.5, 0, 0.5), ROUTE_OPTIONS, { client: true })
+      Object.assign(rb.bot.entity, { id: 7 })
+      const heard: Array<{ cause: string, fallDistance: number, y: number }> = []
+      rb.bot.on('pathfinder:fall_start', (info: FallInfo) => { heard.push({ cause: info.cause, fallDistance: info.fallDistance, y: info.position.y }) })
+      const JUMP = { i: 1, kind: 'up', phase: 'jump' }
+      const going = rb.pf.followRoute(scriptHost(rb.port, [east(JUMP, { jump: true }), ...times(13, east(JUMP))]))
+      // A knock told right at the take-off, more than KNOCK_TICKS before the route ends in mid-air.
+      // mineflayer sets the velocity before pf hears the packet; put back at once, so the flight is the same.
+      const v = rb.bot.entity.velocity.clone()
+      rb.bot.entity.velocity.set(0.3, 0.3, 0)
+      ;(rb.bot as unknown as { _client: EventEmitter })._client.emit('entity_velocity', { entityId: 7, velocity: { x: 0.3, y: 0.3, z: 0 } })
+      rb.bot.entity.velocity.set(v.x, v.y, v.z)
+      rb.tick(14)
+      expect(await going).to.deep.equal({ ok: true })
+      expect(last(rb).onGround, 'in the air at the route\'s end').to.equal(false)
+      await flush()
+      rb.tick(30)
+      const apex = Math.max(...rb.trace.map(t => t.pos[1]))
+      expect(apex, 'the jump rose').to.be.greaterThan(1)
+      expect(heard.map(h => h.cause)).to.deep.equal(['airborne'])
+      // Counted from the jump's top, through the route: the guard tracked the body all along.
+      expect(heard[0].fallDistance).to.be.closeTo(apex - heard[0].y, 1e-6)
+      expect(last(rb)).to.deep.equal({ y: -10, onGround: true })
     })
 
     it('counts pf\'s own falls afresh after a route: a descent in a route is no landing to wait out', async () => {

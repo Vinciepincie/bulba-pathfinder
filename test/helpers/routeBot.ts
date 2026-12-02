@@ -1,6 +1,7 @@
 // A fake bot for route tests: makeDriveableBot's surface with real prismarine-physics behind it, mineflayer's tick
 // order run by a synchronous pump, and a port that drives keys from its own wrap of simulatePlayer, as the builder's
 // walker does. Every body write that is not the port's is recorded as a stray.
+import { EventEmitter } from 'node:events'
 import { createRequire } from 'node:module'
 import { performance } from 'node:perf_hooks'
 import { Vec3 } from 'vec3'
@@ -71,8 +72,10 @@ export interface RouteBot {
 
 const held = (c: Record<string, boolean>): string => KEYS.filter(k => c[k]).join('+')
 
-export function makeRouteBot (world: VoxelWorld, start: Vec3, options: PathfinderOptions = ROUTE_OPTIONS): RouteBot {
+/** `client`: give the bot a packet client (an emitter), so pf listens for entity_velocity and explosion on it. */
+export function makeRouteBot (world: VoxelWorld, start: Vec3, options: PathfinderOptions = ROUTE_OPTIONS, extra: { client?: boolean } = {}): RouteBot {
   const bot = makeDriveableBot(world, start)
+  if (extra.client === true) Object.assign(bot, { _client: new EventEmitter() })
   const physWorld = { getBlock: (pos: Vec3) => bot.blockAt(pos, false) }
   const physics = Physics(mcData, physWorld)
   const live = bot.controlState as Record<Key, boolean>
