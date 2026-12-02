@@ -2749,6 +2749,9 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const session: RouteSession = { host: host as RouteHost, abort: new AbortController(), step: null }
       route = session
       routeStats.ticks = 0
+      // The route's end marks it stale anyway: let it go now, so no block update in the route patches it.
+      cachedSnapshot = null
+      pendingPatches.length = 0
       tellRoute('pathfinder:route_start')
       const onAbort = (): void => { session.abort.abort(signal?.reason) }
       let end: RouteEndEvent | null = null

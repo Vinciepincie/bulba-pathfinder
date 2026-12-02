@@ -8,6 +8,7 @@ import { createPathfinder } from '../../src/plugin.js'
 import { HopOracle } from '../../src/hopOracle.js'
 import { PhysicsSim } from '../../src/physics.js'
 import { PlayerSim } from '../../src/playerSim.js'
+import { Snapshot } from '../../src/snapshot.js'
 import { Solver } from '../../src/solver.js'
 import { SolverWorkerHost } from '../../src/worker/host.js'
 import type { Pathfinder, RouteHost, RouteStepInfo } from '../../src/api.js'
@@ -302,7 +303,7 @@ export function fakeTime (): { advance: (ms: number) => void, restore: () => voi
 
 /**
  * Counts pf's own work by name: solver slices, worker requests (the hop pipeline runs only there), world columns read
- * (a snapshot build), resets and soft replans (both clear the collision index), kernel steps and hop searches.
+ * (a snapshot build), snapshot cells looked up (a block update patched in), resets and soft replans (both clear the collision index), kernel steps and hop searches.
  * 'tick opened' is the monitor's own tick: idle ticks have it, route ticks do not.
  */
 export function spyWork (rb: RouteBot): { count: () => Record<string, number>, restore: () => void } {
@@ -324,6 +325,7 @@ export function spyWork (rb: RouteBot): { count: () => Record<string, number>, r
   wrap('worker solve', SolverWorkerHost.prototype, 'solve')
   wrap('worker prewarm', SolverWorkerHost.prototype, 'prewarm')
   wrap('snapshot column', rb.bot.world as object, 'getColumn')
+  wrap('snapshot cell', Snapshot.prototype, 'index')
   wrap('reset or replan', rb.pf.movements, 'clearCollisionIndex')
   wrap('profile read', rb.pf.movements, 'toConfig')
   wrap('kernel step', PlayerSim.prototype, 'step')
