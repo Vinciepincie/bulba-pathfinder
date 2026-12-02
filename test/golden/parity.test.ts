@@ -1,6 +1,6 @@
 // Default-parity golden (route-hosting plan, F0/F6): PF_GOLDEN=record writes, PF_GOLDEN=check compares, unset does nothing.
 // Per test in the fixture files below: every key, look and other bot write, the body per tick, every event, listener
-// registrations, interrupt grants and solver slices, in order. One JSON per file in test/golden/, keyed by full title.
+// registrations, interrupt grants (not those of the deadline timer) and solver slices, in order. One JSON per file in test/golden/, keyed by full title.
 // Recorded on the five files alone, with this file first:
 //   PF_GOLDEN=check npx mocha --no-config --require tsx/esm --extension ts --timeout 30000 --exit \
 //     test/golden/parity.test.ts test/executor.test.ts test/pause.test.ts test/interrupt.test.ts \
@@ -183,14 +183,28 @@ function patchClasses (): void {
       const tag = tags.get(this.bot) ?? null
       if (m === 'gate') {
         const r = orig.apply(this, args)
-        if (r === true) record(tag, ['gate', tag?.id ?? -1, true])
+        if (r === true && deadlineGates === 0) record(tag, ['gate', tag?.id ?? -1, true])
         return r
       }
       record(tag, [m, tag?.id ?? -1, ...args.map(a => sanitize(a))])
-      return orig.apply(this, args)
+      if (m !== 'acquire') return orig.apply(this, args)
+      // acquire schedules its deadline timer synchronously; mark that timer's gate() calls.
+      const st = globalThis.setTimeout
+      globalThis.setTimeout = ((fn: (...a: unknown[]) => void, ms?: number, ...rest: unknown[]) => st((...a: unknown[]) => {
+        deadlineGates++
+        try { fn(...a) } finally { deadlineGates-- }
+      }, ms, ...rest)) as typeof setTimeout
+      try { return orig.apply(this, args) } finally { globalThis.setTimeout = st }
     }
   }
 }
+
+/**
+ * gate() calls from an interrupt's deadline timer. Their grant is not recorded: the timer fires by wall clock, so
+ * where it lands among a test's ticks varies (with Windows' 15.6 ms timer, a 15 ms wait can outlast a 17 ms deadline).
+ * What such a grant causes (paused, resumed, keys) is still recorded.
+ */
+let deadlineGates = 0
 
 /**
  * Drops a tick group (a tick and what follows it up to the next tick) equal to the one before it. Some fixtures
