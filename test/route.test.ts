@@ -587,6 +587,49 @@ describe('route hosting', function () {
       expect(await going).to.deep.equal({ ok: true })
     })
 
+    it('refuses with pf_busy a route asked for from inside the put-back\'s own writes', async () => {
+      const world = new VoxelWorld({ x0: -4, y0: 0, z0: -4, x1: 8, y1: 20, z1: 4 })
+      world.fill(1, 1, -4, 8, 1, 4, STONE)
+      world.fill(-4, 13, -4, 0, 13, 4, STONE)
+      const { bot, pf } = setup(world, ROUTE_OPTIONS, new Vec3(0.5, 14, 0.5))
+      const Item = (prismarineItem as unknown as (v: string) => new (type: number, count: number) => { slot: number })(mcData.version.minecraftVersion as string)
+      const slots: unknown[] = new Array(46).fill(null)
+      const bucket = new Item((mcData.itemsByName as Record<string, { id: number }>).water_bucket.id, 1)
+      bucket.slot = 38
+      slots[38] = bucket
+      const held: number[] = []
+      const h = host()
+      let code = ''
+      Object.assign(bot, {
+        inventory: { slots, items: () => slots.filter(s => s !== null) },
+        quickBarSlot: 0,
+        currentWindow: null,
+        setQuickBarSlot: (i: number) => {
+          (bot as unknown as { quickBarSlot: number }).quickBarSlot = i
+          held.push(i)
+          // A listener of the held-item change, as mineflayer emits it inside setQuickBarSlot.
+          if (i === 0) pf.followRoute(h).then(() => { code = 'admitted' }, (e: RouteRefusedError) => { code = e.code })
+        }
+      })
+      pf.fallRecovery.mode = 'recover'
+      pf.movements.maxClutchDropDown = 30
+      pf.setGoal(new GoalBlock(4, 2, 0))
+      for (let i = 0; i < 200 && held.length === 0; i++) {
+        bot.tick()
+        await new Promise(resolve => setTimeout(resolve, 1))
+      }
+      expect(held).to.deep.equal([2])
+      pf.stop()
+      // Past the stop's own leftovers, which would refuse the route anyway.
+      for (let i = 0; i < 3; i++) bot.tick()
+      expect(await refusal(bot, pf)).to.equal('fall_staged')
+      pf.fallRecovery.mode = 'off'
+      bot.tick()
+      if (h.runs > 0) h.finish({ ok: true })
+      await flush()
+      expect({ held, runs: h.runs, code }).to.deep.equal({ held: [2, 0], runs: 0, code: 'pf_busy' })
+    })
+
     it('puts the staged bucket back only once auto-eat\'s exclusive hold is released', async () => {
       const world = new VoxelWorld({ x0: -4, y0: 0, z0: -4, x1: 8, y1: 20, z1: 4 })
       world.fill(1, 1, -4, 8, 1, 4, STONE)

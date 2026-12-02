@@ -231,7 +231,7 @@ export class FallGuard {
   /** A route ended: a flight it began is no take-off of a path. */
   forgetTakeoff (): void { this.takeoff = null }
 
-  /** Inside one of the guard's own events: its listeners run before the rest of the guard's work. */
+  /** Inside one of the guard's own events or put-back writes: its listeners run before the rest of the guard's work. */
   inEvent (): boolean { return this.telling > 0 }
 
   /** Cells the guard placed a breaker in this fall; block updates there are its own. */
@@ -318,13 +318,17 @@ export class FallGuard {
     if (p === null || this.windowOpen()) return
     this.prep = null
     const b = this.bot
+    // The writes emit inventory events synchronously: a listener there sees the guard still at work.
+    this.telling++
     try {
       // Only if the staged item is still where staging put it.
       const there = b.inventory?.slots?.[36 + (p.swap?.hotbar ?? 0)]?.name
       if (p.swap !== null && (there === p.item || there === 'bucket')) void b.clickWindow(p.swap.slot, p.swap.hotbar, 2).catch(() => {})
       // Only a selection staging made, and nobody changed since.
       if (p.selected !== null && b.quickBarSlot === p.selected && p.selected !== p.prevQuickBar) b.setQuickBarSlot(p.prevQuickBar)
-    } catch {}
+    } catch {} finally {
+      this.telling--
+    }
   }
 
   /** The 'move' event: the movement packet for this tick is out, so a clutch fired now is judged from it. */

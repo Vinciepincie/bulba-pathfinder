@@ -22,6 +22,8 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   before staging again only if staging selected another and that one is still selected, so a slot chosen since stays.
 - An unused staging is no longer lost when a window is open at the 5 s mark: it waits for the window to close. Before,
   the bucket stayed in the hotbar for good.
+- `followRoute` called from an inventory or held-item listener while a staged bucket is being put back is refused
+  with `pf_busy`. Before, the route could open between the put-back's click and its held-slot write.
 
 ## 0.3.0-route.1 (2026-12-02)
 

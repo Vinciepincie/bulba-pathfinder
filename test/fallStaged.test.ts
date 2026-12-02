@@ -208,6 +208,28 @@ describe('a clutch staged for a planned drop, then fall recovery off', () => {
     }
   })
 
+  it('puts back as one of the guard\'s own events: inEvent() holds through each write, staged() clears after', () => {
+    const seen: string[] = []
+    const swap = staged([[14, 'water_bucket']])
+    const click = swap.bot.clickWindow
+    swap.bot.clickWindow = async (...a: [number, number, number]) => {
+      seen.push(`click inEvent ${String(swap.guard.inEvent())}`)
+      return await click(...a)
+    }
+    swap.options.mode = 'off'
+    swap.tick()
+    const hot = staged([[38, 'water_bucket']])
+    const select = hot.bot.setQuickBarSlot
+    hot.bot.setQuickBarSlot = (i: number) => {
+      seen.push(`held inEvent ${String(hot.guard.inEvent())}`)
+      select(i)
+    }
+    hot.options.mode = 'off'
+    hot.tick()
+    expect({ seen, staged: [swap.guard.staged(), hot.guard.staged()], inEvent: [swap.guard.inEvent(), hot.guard.inEvent()] })
+      .to.deep.equal({ seen: ['click inEvent true', 'held inEvent true'], staged: [false, false], inEvent: [false, false] })
+  })
+
   describe('pins', () => {
     it('pin: nothing is put back while the body is not supported', () => {
       const r = staged([[14, 'water_bucket']])
