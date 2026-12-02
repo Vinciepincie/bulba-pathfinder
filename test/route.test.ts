@@ -7,6 +7,8 @@ import { createPathfinder } from '../src/plugin.js'
 import { Movements } from '../src/movements.js'
 import { GoalBlock } from '../src/goals.js'
 import { getSharedWorkerHost } from '../src/worker/host.js'
+import { FallGuard } from '../src/fall/guard.js'
+import type { FallInfo, GuardHost } from '../src/fall/guard.js'
 import { VoxelWorld, STONE, WATER, SLIME, LADDER_DRY, applyProfile, mcData } from './helpers/voxelWorld.js'
 import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
 import type { DriveableBot } from './helpers/fakeBot.js'
@@ -1280,6 +1282,189 @@ describe('route hosting', function () {
       // Only promise continuations: no timer, no setImmediate.
       for (let i = 0; i < 50 && resumed === null; i++) await Promise.resolve()
       expect(resumed).to.deep.equal({ at: 4, ends: 1 })
+    })
+  })
+
+  describe('the fall guard and an open route', () => {
+    /** Counts the guard's table builds (its host's tables()) and the episodes it opens, from here on. */
+    function spyGuard (): { tables: () => number, episodes: () => number, restore: () => void } {
+      type Method = (this: { host: GuardHost }, ...args: unknown[]) => unknown
+      const proto = FallGuard.prototype as unknown as Record<'tick' | 'begin', Method>
+      const tick = proto.tick
+      const begin = proto.begin
+      const wrapped = new WeakSet<GuardHost>()
+      let tables = 0
+      let episodes = 0
+      proto.tick = function (...args) {
+        const h = this.host
+        if (!wrapped.has(h)) {
+          wrapped.add(h)
+          const real = h.tables
+          h.tables = () => { tables++; return real() }
+        }
+        return tick.apply(this, args)
+      }
+      proto.begin = function (...args) {
+        episodes++
+        return begin.apply(this, args)
+      }
+      return { tables: () => tables, episodes: () => episodes, restore: () => { proto.tick = tick; proto.begin = begin } }
+    }
+
+    /** pathfinder:fall_start as heard, with the ticks pumped by then. */
+    function falls (rb: RouteBot): Array<{ cause: string, executed: boolean, at: number }> {
+      const heard: Array<{ cause: string, executed: boolean, at: number }> = []
+      rb.bot.on('pathfinder:fall_start', (info: FallInfo) => { heard.push({ cause: info.cause, executed: info.executed, at: rb.trace.length }) })
+      return heard
+    }
+
+    /** The floor ends at x 3; the ground is 10 below. */
+    function ledge (): VoxelWorld {
+      const world = new VoxelWorld({ x0: -8, y0: -12, z0: -8, x1: 24, y1: 24, z1: 24 })
+      world.fill(-8, -1, -8, 3, -1, 24, STONE)
+      world.fill(-8, -11, -8, 24, -11, 24, STONE)
+      return world
+    }
+
+    const east = (step: RouteStepInfo, extra: ScriptTick['keys'] = {}): ScriptTick => ({ keys: { forward: true, ...extra }, yaw: EAST, step })
+    const last = (rb: RouteBot): { y: number, onGround: boolean } => {
+      const t = rb.trace[rb.trace.length - 1]
+      return { y: t.pos[1], onGround: t.onGround }
+    }
+
+    it('in observe mode an up step builds no fall table and opens no episode', async () => {
+      const world = flat()
+      world.fill(3, 0, -8, 24, 0, 24, STONE)
+      const rb = makeRouteBot(world, new Vec3(2.2, 0, 0.5))
+      const spy = spyGuard()
+      const heard = falls(rb)
+      const UP = { i: 1, kind: 'up', phase: 'jump' }
+      const script = [...times(2, east(UP)), east(UP, { jump: true }), ...times(15, east(UP))]
+      try {
+        expect(rb.pf.fallRecovery.mode).to.equal('observe')
+        const going = rb.pf.followRoute(scriptHost(rb.port, script))
+        for (let pump = 0; pump < 5; pump++) {
+          rb.tick(4)
+          await flush()
+        }
+        expect(await going).to.deep.equal({ ok: true })
+      } finally {
+        spy.restore()
+      }
+      expect(rb.trace.some(t => !t.onGround && t.vel[1] < 0), 'a falling tick').to.equal(true)
+      expect(last(rb)).to.deep.equal({ y: 1, onGround: true })
+      expect(spy.tables()).to.equal(0)
+      expect(spy.episodes()).to.equal(0)
+      expect(heard).to.deep.equal([])
+      expect(rb.strays).to.deep.equal([])
+    })
+
+    it('writes nothing when recover mode is set mid-route, over an unplanned drop', async () => {
+      const rb = makeRouteBot(ledge(), new Vec3(2.5, 0, 0.5))
+      const spy = spyGuard()
+      const heard = falls(rb)
+      const going = rb.pf.followRoute(scriptHost(rb.port, times(40, WALK)))
+      try {
+        rb.tick(4)
+        await flush()
+        expect(last(rb).onGround, 'still on the ledge').to.equal(true)
+        rb.pf.fallRecovery.mode = 'recover'
+        for (let pump = 1; pump < 10; pump++) {
+          rb.tick(4)
+          await flush()
+        }
+        expect(await going).to.deep.equal({ ok: true })
+      } finally {
+        spy.restore()
+      }
+      expect(rb.strays).to.deep.equal([])
+      expect(last(rb)).to.deep.equal({ y: -10, onGround: true })
+      expect(spy.tables()).to.equal(0)
+      expect(spy.episodes()).to.equal(0)
+      expect(heard).to.deep.equal([])
+    })
+
+    it('pin: after the route, an unplanned fall in observe mode opens an episode as before', async () => {
+      const rb = makeRouteBot(ledge(), new Vec3(2.5, 0, 0.5))
+      const spy = spyGuard()
+      const heard = falls(rb)
+      try {
+        const going = rb.pf.followRoute(scriptHost(rb.port, times(3, WALK)))
+        rb.tick(4)
+        expect(await going).to.deep.equal({ ok: true })
+        await flush()
+        rb.tick(5)
+        expect(last(rb).onGround, 'on the ledge after the route').to.equal(true)
+        const off = drive(rb.port, times(40, { keys: { forward: true }, yaw: EAST }))
+        rb.tick(40)
+        expect(await off).to.deep.equal({ ok: true })
+      } finally {
+        spy.restore()
+      }
+      expect(heard.map(h => [h.cause, h.executed])).to.deep.equal([['airborne', false]])
+      expect(spy.episodes()).to.equal(1)
+      expect(spy.tables()).to.be.greaterThan(0)
+      expect(last(rb)).to.deep.equal({ y: -10, onGround: true })
+      expect(rb.strays).to.deep.equal([])
+    })
+
+    it('takes a fall that goes on after the route has ended as its own again', async () => {
+      const rb = makeRouteBot(ledge(), new Vec3(2.5, 0, 0.5))
+      const heard = falls(rb)
+      const going = rb.pf.followRoute(scriptHost(rb.port, times(12, WALK)))
+      rb.tick(12)
+      expect(await going).to.deep.equal({ ok: true })
+      expect(last(rb).onGround, 'in the air at the route\'s end').to.equal(false)
+      await flush()
+      rb.tick(30)
+      expect(heard.map(h => [h.cause, h.executed])).to.deep.equal([['airborne', false]])
+      expect(heard[0].at, 'heard after the route').to.be.at.least(12)
+      expect(last(rb)).to.deep.equal({ y: -10, onGround: true })
+      expect(rb.strays).to.deep.equal([])
+    })
+
+    it('counts pf\'s own falls afresh after a route: a descent in a route is no landing to wait out', async () => {
+      // Stand y 5 up to x 3, then four steps down to stand y 0 from x 8.
+      const world = new VoxelWorld({ x0: -8, y0: -12, z0: -8, x1: 24, y1: 24, z1: 24 })
+      world.fill(-8, -1, -8, 24, -1, 24, STONE)
+      world.fill(-8, 0, -8, 3, 4, 24, STONE)
+      for (let s = 1; s <= 4; s++) world.fill(3 + s, 0, -8, 3 + s, 4 - s, 24, STONE)
+      // Whole-fall damage (1.21.5 on), so a 5 block landing would hurt.
+      const reg = mcData as unknown as { isNewerOrEqualTo?: (v: string) => boolean }
+      const had = Object.prototype.hasOwnProperty.call(reg, 'isNewerOrEqualTo')
+      const real = reg.isNewerOrEqualTo
+      reg.isNewerOrEqualTo = () => true
+      const rb = ((): RouteBot => {
+        try {
+          return makeRouteBot(world, new Vec3(1.5, 5, 0.5))
+        } finally {
+          if (had) reg.isNewerOrEqualTo = real
+          else delete reg.isNewerOrEqualTo
+        }
+      })()
+      // pf's own walk up top: its fall count starts there.
+      rb.pf.setGoal(new GoalBlock(2, 5, 0))
+      for (let i = 0; i < 80 && rb.pf.goal !== null; i++) {
+        rb.tick()
+        await flush()
+      }
+      expect(rb.pf.goal, 'the walk up top').to.equal(null)
+      rb.tick(10)
+      const going = rb.pf.followRoute(scriptHost(rb.port, times(40, WALK)))
+      rb.tick(40)
+      expect(await going).to.deep.equal({ ok: true })
+      await flush()
+      rb.tick(3)
+      expect(last(rb)).to.deep.equal({ y: 0, onGround: true })
+      const from = rb.trace.length
+      rb.pf.setGoal(new GoalBlock(14, 0, 0))
+      for (let i = 0; i < 80 && rb.pf.goal !== null; i++) {
+        rb.tick()
+        await flush()
+      }
+      expect(rb.pf.goal, 'the walk down below').to.equal(null)
+      const sneaked = rb.trace.slice(from).filter(t => t.after.includes('sneak')).length
+      expect(sneaked, 'ticks of a landing wait').to.equal(0)
     })
   })
 })

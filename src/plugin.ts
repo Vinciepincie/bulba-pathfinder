@@ -2715,6 +2715,9 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       // Not every change a route made is sure to be in the snapshot: the next goal reads the world again.
       snapshotStale = true
       deepFloorFresh = false
+      // The route's descent is no fall of pf's: count from the body on the next tick.
+      reseedFallTally = true
+      guard?.forgetTakeoff()
       closeRouteStep(session)
       tellRoute('pathfinder:route_end', end)
     }
@@ -6086,7 +6089,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       futile(swimming)
     }
 
-    /** The executor's fall tally restarts from the body once a recovery hands the controls back. */
+    /** The executor's fall tally restarts from the body once a recovery hands the controls back, or a route ends. */
     let reseedFallTally = false
     let recoverStartedAt = 0
     function createGuard (): FallGuard {
@@ -6128,6 +6131,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             try { ae.autoEat?.cancelEat?.() } catch {}
           }
         },
+        suspended: () => route !== null,
         released: (planned) => {
           reseedFallTally = true
           const d = recoverStartedAt > 0 ? performance.now() - recoverStartedAt : 0

@@ -115,6 +115,8 @@ export interface GuardHost {
   /** The guard owned the controls and has let go; `planned` for a planned clutch drop. */
   released: (planned: boolean, landed: boolean) => void
   warn: (msg: string) => void
+  /** Someone else's route drives the body: the guard only counts the fall, whatever the mode. */
+  suspended?: () => boolean
 }
 
 /** Ticks a knockback keeps an airborne body suspect. */
@@ -223,6 +225,9 @@ export class FallGuard {
   /** A bucket is staged for a planned clutch drop, not yet taken or put back. */
   staged (): boolean { return this.prep !== null }
 
+  /** A route ended: a flight it began is no take-off of a path. */
+  forgetTakeoff (): void { this.takeoff = null }
+
   /** Cells the guard placed a breaker in this fall; block updates there are its own. */
   ownsCell (x: number, y: number, z: number): boolean {
     const ep = this.episode
@@ -275,6 +280,7 @@ export class FallGuard {
     if (e === undefined || e === null) return
     const opts = this.host.options
     this.track()
+    if (this.host.suspended?.() === true) return
     if (opts.mode === 'off') {
       if (this.episode !== null) this.abort('mode_off')
       return

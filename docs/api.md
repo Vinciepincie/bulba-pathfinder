@@ -235,7 +235,9 @@ abort included, before `followRoute`'s caller goes on. A step is a new `i` or `k
 within a step is no new one; a step ends at the next step, at the first `null`, or with the route.
 
 While the route is open the pathfinder's tick writes no key, look, velocity or position and plans nothing, and a death
-does not end the route. An interrupt asked for during a route, `force` and an expired `timeout` included, waits for the
+does not end the route. [Fall recovery](#fall-recovery) stands aside in any mode, `'recover'` included: it keeps
+counting the fall but opens no episode and builds no table. A fall still going on when the route ends is the
+guard's again, with cause `airborne`, and the route's descent does not count as a fall of the next goal's. An interrupt asked for during a route, `force` and an expired `timeout` included, waits for the
 route to end and is granted on a tick after it. On a route-hosting instance a pause writes nothing, not even jump in
 water, unless the pathfinder has something of its own to stop: a goal, a path, a solve or one of the leftovers below.
 
