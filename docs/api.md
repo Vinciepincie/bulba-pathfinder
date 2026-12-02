@@ -120,6 +120,11 @@ What the bot does when it falls in a way the path did not plan, such as a knockb
 
 `true` only on an instance created with `routeHosting: true`. Read-only.
 
+#### bot.pathfinder.openRoute
+
+The open [route](#botpathfinderfollowroutehost-options)'s number, from its admission until its `run` settles, an
+aborted one's too; `null` when no route is open. Read-only.
+
 #### bot.pathfinder.motion
 
 What the executor is doing now:
@@ -216,10 +221,11 @@ Take the bot for a moment. See [Interrupts](#interrupts).
 #### bot.pathfinder.followRoute(host, [options])
 
 Host a route that your own code drives, for example step programs run in your own physics wrapper. Only on an
-instance created with `routeHosting: true`. `host` (a `RouteHost`) is `{ run(signal), step() }`: `run` is called
-once, at once, with an `AbortSignal`, and its promise is the route. `followRoute` resolves with exactly what `run`
-resolved, and rejects with `run`'s own error. `options.signal`: aborting it aborts the signal `run` was given; a value
-that is no `AbortSignal` is a `TypeError`, before anything opens.
+instance created with `routeHosting: true`. `host` (a `RouteHost`) is `{ run(signal, route), step() }`: `run` is
+called once, at once, with an `AbortSignal` and the route's number, and its promise is the route. Each admitted route
+gets the next number, 1 for the instance's first, then 2, 3 and so on, never reused; a refused call takes none.
+`followRoute` resolves with exactly what `run` resolved, and rejects with `run`'s own error. `options.signal`: aborting
+it aborts the signal `run` was given; a value that is no `AbortSignal` is a `TypeError`, before anything opens.
 
 `step()` is read after every physics tick while the route is open. Return the step that tick ran in
 (`{ i, kind, phase }`), also on the tick the program ended on, and `null` on the ticks a catch-up still runs after
@@ -234,9 +240,11 @@ The route's events (see [Events](#events)) are told on a microtask after the tic
 tick, so a listener may call `stop()`: `pathfinder:route_start` once the route is admitted, `pathfinder:route_step`
 at each step's start and end, and `pathfinder:route_end` exactly once per admitted route, a failure, a throw and an
 abort included, before `followRoute`'s caller goes on. A step is a new `i` or `kind` from `step()`, so a phase change
-within a step is no new one; a step ends at the next step, at the first `null`, or with the route. Being told after
-the fact, a listener that calls the pathfinder acts on its state at that moment: when `run` throws at once, the
-next route may already be open by the time the first one's `route_start` is told.
+within a step is no new one; a step ends at the next step, at the first `null`, or with the route. Each event carries
+its route's number as `route`. Being told after the fact, a listener that calls the pathfinder acts on its state at
+that moment: when `run` throws at once, the next route may already be open by the time the first one's `route_start`
+is told. To act only on the route it hears, a listener checks that the event's `route` equals
+[`openRoute`](#botpathfinderopenroute) first.
 
 While the route is open the pathfinder's tick writes no key, look, velocity or position and plans nothing, and a death
 does not end the route. [Fall recovery](#fall-recovery) stands aside in any mode, `'recover'` included: it keeps
@@ -274,7 +282,7 @@ before `run` is called, writes nothing and clears nothing, with an error named `
 
 The types are exported from the package: `RouteHost`, `RouteStepInfo`, `RouteRunResult`, `FollowRouteOptions`,
 `RouteRefusedError` and `RouteRefusedCode`, `RouteAbortedError` and `RouteAbortReason`, and the event payloads
-`RouteStepEvent` and `RouteEndEvent`.
+`RouteStartEvent`, `RouteStepEvent` and `RouteEndEvent`.
 
 #### bot.pathfinder.dispose()
 
@@ -358,9 +366,9 @@ Events only report what happened. To check, refuse or change an action, wrap it 
 | `pathfinder:open_start`, `open_finish`, `open_retry` | `position`, and the window or the retry step and message |
 | `pathfinder:activate` | `position`, `block` |
 | `pathfinder:activate_error` | `error`, a door the path opened that did not respond |
-| `pathfinder:route_start` | None: a [route](#botpathfinderfollowroutehost-options) was admitted |
-| `pathfinder:route_step` | `{ i, kind, phase, edge, ticks }`: `edge` is `start` (with the first tick's phase, `ticks` 0) or `end` (with the last tick's phase and the step's own ticks) |
-| `pathfinder:route_end` | `{ ok, reason?, detail?, ticks }`: what `run` resolved, or `reason` `thrown` and the error's message when it threw; `ticks` counts the route's ticks with a step |
+| `pathfinder:route_start` | `{ route }`: a [route](#botpathfinderfollowroutehost-options) was admitted, with its number |
+| `pathfinder:route_step` | `{ route, i, kind, phase, edge, ticks }`: `edge` is `start` (with the first tick's phase, `ticks` 0) or `end` (with the last tick's phase and the step's own ticks) |
+| `pathfinder:route_end` | `{ route, ok, reason?, detail?, ticks }`: what `run` resolved, or `reason` `thrown` and the error's message when it threw; `ticks` counts the route's ticks with a step |
 | `pathfinder:autoeat_start`, `autoeat_finish`, `autoeat_failed` | With the auto-eat adapter loaded. `autoeat_failed` passes the error. |
 
 ## Movements
