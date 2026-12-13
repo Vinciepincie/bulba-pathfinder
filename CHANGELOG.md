@@ -7,12 +7,13 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 
 ### Added
 
-- Route hosting, opt-in with `createPathfinder({ routeHosting: true })`: `bot.pathfinder.followRoute(host)` stands
+- Route hosting, opt-in with `createPathfinder({ routeHosting: true, hitboxPrecisionFix: false, useWorkerThreads: false })`
+  (route hosting needs the other two off): `bot.pathfinder.followRoute(host)` stands
   aside while your own code drives the bot, for example step programs run in your own physics wrapper. While the route
   is open the pathfinder writes no key, look, velocity, position, inventory or hotbar slot, plans nothing, keeps fall
   recovery out, holds back interrupts and its own `dig`, `place`, `open` and `activate`, and refuses its own
   goals and helpers with `RouteRefused` (`route_active`). `stop()`, `dispose()` and a disconnect end the route
-  through its `AbortSignal`. Route hosting needs `hitboxPrecisionFix: false` and `useWorkerThreads: false`.
+  through its `AbortSignal`.
   - A route the pathfinder cannot stand aside for now is refused before anything opens, with a `RouteRefused` error
     whose `code` says why: `route_hosting_off`, `route_active`, `ended`, `aborted`, `pf_busy`,
     `interrupt_held`, `interrupt_wanted`, `fall_active`, `fall_staged` or `pf_leftover`.
@@ -46,7 +47,8 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 
 - `allowStopSnap` no longer centres the bot into a ladder's plate or a fence post beside it.
 - A bucket staged for a planned clutch drop is put back once `fallRecovery.mode` is set to `'off'` and the bot
-  stands with no exclusive interrupt of yours held. Before, it stayed in hand for good. On 1.16.5 and older it first
+  stands with no exclusive interrupt of yours held. With a window open then, the staging is let go of and the bucket
+  stays where it is, as in the other modes. Before, it stayed in hand for good. On 1.16.5 and older it first
   waits, at most 5 s, for the server to confirm the staging click. Set back to `'recover'`, the executor stages the
   bucket again: one more click pair and up to 1 s at the edge.
 

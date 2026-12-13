@@ -227,8 +227,8 @@ instance created with `routeHosting: true`. `host` (a `RouteHost`) is `{ run(sig
 called once, at once, with an `AbortSignal` and the route's number, and its promise is the route. Each admitted route
 gets the next number, 1 for the instance's first, then 2, 3 and so on, never reused; a refused call takes none.
 `followRoute` resolves with exactly what `run` resolved, and rejects with `run`'s own error. `options.signal`: aborting
-it aborts the signal `run` was given, even if an earlier listener stops the event's propagation; a value that is
-no `AbortSignal` is a `TypeError`, before anything opens. A `route_end` for a thrown value leaves out `detail`
+it aborts the signal `run` was given, even if an earlier listener stops the event's propagation. `null` is the same
+as no signal; any other value that is no `AbortSignal` is a `TypeError`, before anything opens. A `route_end` for a thrown value leaves out `detail`
 when that value cannot be turned into a string.
 
 `step()` is read after every physics tick while the route is open. Return the step that tick ran in
@@ -285,7 +285,7 @@ before `run` is called, writes nothing and clears nothing, with an error named `
 | `interrupt_held` | An interrupt is held |
 | `interrupt_wanted` | An interrupt request is waiting |
 | `fall_active` | A fall is being observed or recovered |
-| `fall_staged` | A bucket is staged for a planned clutch drop, or the click putting one back awaits the server's answer (1.16.5 and older). It is put back by itself once the bot stands, no window is open, no exclusive interrupt is held (auto-eat's included) and no action of the pathfinder's is in flight: about 5 s after the drop did not come, or at once when `fallRecovery.mode` is `'off'` |
+| `fall_staged` | A bucket is staged for a planned clutch drop, or a click of fall recovery's that moves one (staging it or putting it back) awaits the server's answer (1.16.5 and older). It is put back by itself once the bot stands, no window is open, no exclusive interrupt is held (auto-eat's included) and no action of the pathfinder's is in flight: about 5 s after the drop did not come, or at once when `fallRecovery.mode` is `'off'` |
 | `pf_leftover` | The pathfinder still coasts, brakes, holds sneak on a climbable or has a one-tick key to release after its own last goal. A coast, a brake and a one-tick key end by themselves on later ticks; a brake in water ends once the drift is gone, and lets go of the jump it held. A climb hold lasts until sneak is released or the pathfinder's next goal |
 
 The types are exported from the package: `RouteHost`, `RouteStepInfo`, `RouteRunResult`, `FollowRouteOptions`,
