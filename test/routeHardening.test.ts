@@ -1078,4 +1078,84 @@ describe('route hosting: merge review cases', function () {
       expect(reach.opsRunning(bot)).to.equal(false)
     })
   })
+
+  // Fifth round: a narrow check of the fourth round.
+  describe('M8e: the float claim after other releases of pf\'s own', () => {
+    async function pausedInWater (): Promise<ReturnType<typeof makeRouteBot>> {
+      const world = flat()
+      world.fill(-8, 0, -8, 24, 8, 24, WATER)
+      const rb = makeRouteBot(world, new Vec3(0.4, 0, 0.5))
+      ;(rb.bot as unknown as { waitForTicks: (n: number) => Promise<void> }).waitForTicks = async () => {}
+      rb.pf.setGoal(new GoalBlock(12, 0, 0))
+      rb.tick(10)
+      rb.pf.stop()
+      const asked = rb.pf.interrupt('watcher', { exclusive: false })
+      rb.tick(2)
+      const handle = await asked
+      rb.tick(3)
+      handle.release()
+      return rb
+    }
+
+    it('a jump pressed after a settle() stays when the brake ends', async () => {
+      const rb = await pausedInWater()
+      await rb.pf.settle().catch(() => false)
+      rb.bot.setControlState('jump', true)
+      for (let i = 0; i < 80; i++) rb.tick()
+      expect(rb.bot.controlState.jump).to.equal(true)
+    })
+
+    it('a jump pressed after a death stays when the brake ends', async () => {
+      const rb = await pausedInWater()
+      ;(rb.bot as unknown as EventEmitter).emit('death')
+      rb.bot.setControlState('jump', true)
+      for (let i = 0; i < 80; i++) rb.tick()
+      expect(rb.bot.controlState.jump).to.equal(true)
+    })
+
+    it('dispose lets go of the float jump pf still holds', async () => {
+      const rb = await pausedInWater()
+      const held = rb.bot.controlState.jump
+      ;(rb.pf as unknown as { dispose: () => void }).dispose()
+      expect({ held, after: rb.bot.controlState.jump }).to.deep.equal({ held: true, after: false })
+    })
+  })
+
+  describe('M13e: dispose from a getter admission reads', () => {
+    it('admits no route on an instance a sneak getter disposed', async () => {
+      const world = flat()
+      world.fill(13, 0, -1, 13, 8, -1, STONE)
+      world.fill(13, 0, 0, 13, 8, 0, LADDER_DRY)
+      const { bot, pf } = setup(world)
+      pf.setGoal(new GoalBlock(12, 0, 0))
+      for (let i = 0; i < 8; i++) bot.tick()
+      bot.frozen = true
+      bot.entity.position.set(13.5, 2, 0.5)
+      bot.entity.onGround = false
+      bot.entity.velocity.set(0, 0, 0)
+      pf.stop()
+      bot.tick()
+      bot.entity.position.set(5.5, 0, 0.5)
+      bot.entity.onGround = true
+      bot.setControlState('sneak', false)
+      for (let i = 0; i < 3; i++) bot.tick()
+      let disposed = false
+      const real = bot.controlState
+      bot.controlState = new Proxy(real, {
+        get (target, key) {
+          if (!disposed && key === 'sneak') {
+            disposed = true
+            ;(pf as unknown as { dispose: () => void }).dispose()
+          }
+          return Reflect.get(target, key)
+        }
+      })
+      const outer = host()
+      const going = pf.followRoute(outer).then(() => 'admitted', (e: { code?: string }) => e.code)
+      outer.finish()
+      const code = await going
+      bot.controlState = real
+      expect({ disposed, code, runs: outer.runs }).to.deep.equal({ disposed: true, code: 'ended', runs: 0 })
+    })
+  })
 })

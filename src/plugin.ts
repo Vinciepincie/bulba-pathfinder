@@ -886,6 +886,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     function helper<T> (what: string, run: () => Promise<T>, failed?: () => void): Promise<T> {
       if (opts.routeHosting !== true) return run()
       if (route !== null) return Promise.reject(routeRefusedError('route_active', what))
+      // The helper takes the keys: a float jump pf pressed is no longer its own to let go of.
+      floatJump = false
       helping++
       // Counted on a promise of its own: one the caller drops still rejects unhandled, as before.
       return run().then((value) => {
@@ -2781,11 +2783,12 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     /** Why a route cannot open now. Leftovers are refused, never cleared, so they stay visible. */
     function routeRefusal (aborted: boolean): RouteRefusedCode | null {
       if (opts.routeHosting !== true) return 'route_hosting_off'
+      // Read before the checks below: a getter it reads (the owner's controlState) can start pf work, or a dispose,
+      // that they then see.
+      const left = leftover()
       if (route !== null) return 'route_active'
       if (ended !== null) return 'ended'
       if (aborted) return 'aborted'
-      // Read before the checks below: a getter it reads (the owner's controlState) can start pf work they then see.
-      const left = leftover()
       // Inside pf's own tick, stop or fall event its last work is still to come, and a route would hold it back.
       // A query's search slice (searching) is still running. An aborted action's mineflayer call (opsRunning) can still click.
       // A getter these checks read can call followRoute again (admitting).
@@ -3277,7 +3280,10 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       // A hold or a coast means nothing to a dead body, and must not outlive the respawn.
       climbHold = false
       coastHold = false
-      if (!handedOver() && ours) bot.clearControlStates()
+      if (!handedOver() && ours) {
+        bot.clearControlStates()
+        floatJump = false
+      }
     })
 
     // A respawn or a dimension change: the path and the snapshot describe another place.
@@ -3717,6 +3723,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           // A hosting instance's brake also ends afloat with no drift left.
           const afloat = opts.routeHosting === true && (bot.entity as { isInWater?: boolean }).isInWater === true && Math.hypot(v.x, v.z) < HOLD_STILL
           if (still || afloat || cs.forward === true || cs.back === true || cs.left === true || cs.right === true) settling = false
+          // A float key someone let go of is not pf's any more, even if pressed again later.
+          if (floatJump && cs.jump !== true) floatJump = false
           // However it ends, the float key it held goes up with it.
           if (!settling && floatJump) {
             floatJump = false
@@ -6473,6 +6481,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (coastHold) {
         coastHold = false
         bot.clearControlStates()
+      }
+      // Nor end its brake: a float jump it pressed goes up now.
+      if (floatJump) {
+        floatJump = false
+        if (!handedOver() && (bot.controlState as unknown as Record<string, boolean>).jump === true) bot.setControlState('jump', false)
       }
       for (const off of disposers) off()
       disposers.length = 0
