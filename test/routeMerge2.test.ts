@@ -9,7 +9,8 @@ import { GoalBlock } from '../src/goals.js'
 import { VoxelWorld, STONE, WATER, applyProfile, mcData } from './helpers/voxelWorld.js'
 import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
 import type { DriveableBot } from './helpers/fakeBot.js'
-import { flush, keepSharedWarn, makeRouteBot, ROUTE_OPTIONS } from './helpers/routeBot.js'
+import { autoEatIntegration } from '../src/integrations/autoEat.js'
+import { flush, keepSharedWarn, makeRouteBot, scriptHost, times, ROUTE_OPTIONS } from './helpers/routeBot.js'
 import type { RouteBot } from './helpers/routeBot.js'
 import type { Pathfinder, RouteHost, RouteRefusedError, RouteStepInfo } from '../src/api.js'
 import type { PathfinderOptions } from '../src/types.js'
@@ -375,6 +376,87 @@ describe('route hosting: merge review round 2', function () {
       await flush()
       h.finish()
       expect({ how: await going, writes }).to.deep.equal({ how: 'pf_busy', writes: [null] })
+    })
+  })
+
+  describe('R9: an auto-eat adapter that throws when dispose holds it or a route\'s end lets it go', () => {
+    /** A hosting route bot with the bundled adapter, a route open on a script host of 40 wait ticks. */
+    function eatingRoute (): { rb: RouteBot, going: Promise<unknown>, ends: number[] } {
+      const rb = makeRouteBot(flat(), new Vec3(0.4, 0, 0.5), { ...ROUTE_OPTIONS, logger: { warn: () => {} } })
+      Object.assign(rb.bot, { food: 20, autoEat: { isEating: false, disableAuto: () => {}, enableAuto: () => {}, eat: async () => {} } })
+      rb.bot.loadPlugin(autoEatIntegration({ checkEveryTicks: 1 }) as unknown as (b: unknown) => void)
+      const ends: number[] = []
+      rb.bot.on('pathfinder:route_end' as never, ((e: { route: number }) => { ends.push(e.route) }) as never)
+      const going = rb.pf.followRoute(scriptHost(rb.port, times(5, { keys: {}, step: { i: 0, kind: 'level', phase: 'wait' } })))
+        .then((v) => v, (e: unknown) => e instanceof Error ? e.message : e)
+      return { rb, going, ends }
+    }
+
+    it('a resume() that throws neither suppresses route_end nor replaces run\'s outcome', async () => {
+      const { rb, going, ends } = eatingRoute()
+      const ae = (rb.bot as unknown as { pathfinderAutoEat: { resume: () => void } }).pathfinderAutoEat
+      ae.resume = () => { throw new Error('resume') }
+      rb.tick(2)
+      ;(rb.pf as unknown as { dispose: () => void }).dispose()
+      rb.tick(6)
+      const outcome = await going
+      await flush()
+      expect({ outcome, ends }).to.deep.equal({ outcome: { ok: false, reason: 'aborted' }, ends: [1] })
+    })
+
+    it('a getter or a suspend() that throws does not cut dispose short', async () => {
+      for (const how of ['getter', 'suspend'] as const) {
+        const { rb, going, ends } = eatingRoute()
+        const ae = (rb.bot as unknown as { pathfinderAutoEat: { suspend: () => void } }).pathfinderAutoEat
+        if (how === 'getter') Object.defineProperty(rb.bot, 'pathfinderAutoEat', { get () { throw new Error('getter') }, configurable: true })
+        else ae.suspend = () => { throw new Error('suspend') }
+        rb.tick(2)
+        let thrown: unknown = null
+        try { (rb.pf as unknown as { dispose: () => void }).dispose() } catch (e) { thrown = e }
+        rb.tick(6)
+        const outcome = await going
+        await flush()
+        expect({ how, thrown, gone: (rb.bot as unknown as { pathfinder?: unknown }).pathfinder === undefined, outcome, ends })
+          .to.deep.equal({ how, thrown: null, gone: true, outcome: { ok: false, reason: 'aborted' }, ends: [1] })
+      }
+    })
+  })
+
+  describe('R12: auto-eat while a disposed instance\'s route is still open', () => {
+    it('an adapter installed after the dispose takes no bite until the route has closed', async () => {
+      const rb = makeRouteBot(flat(), new Vec3(0.4, 0, 0.5))
+      const pf = rb.pf
+      const bites: Array<number | null> = []
+      Object.assign(rb.bot, { food: 10, autoEat: { isEating: false, disableAuto: () => {}, enableAuto: () => {}, eat: async () => { bites.push(pf.openRoute); Object.assign(rb.bot, { food: 20 }) } } })
+      const going = pf.followRoute(scriptHost(rb.port, times(8, { keys: {}, step: { i: 0, kind: 'level', phase: 'wait' } })))
+      rb.tick(2)
+      ;(pf as unknown as { dispose: () => void }).dispose()
+      rb.bot.loadPlugin(autoEatIntegration({ checkEveryTicks: 1 }) as unknown as (b: unknown) => void)
+      rb.tick(3)
+      await flush()
+      const during = [...bites]
+      rb.tick(6)
+      await going.catch(() => {})
+      rb.tick(2)
+      await flush()
+      expect({ during, after: bites }).to.deep.equal({ during: [], after: [null] })
+    })
+
+    it('an explicit eatNow() waits for that route to close too: it eats nothing and says so', async () => {
+      const rb = makeRouteBot(flat(), new Vec3(0.4, 0, 0.5))
+      const pf = rb.pf
+      const bites: Array<number | null> = []
+      Object.assign(rb.bot, { food: 20, autoEat: { isEating: false, disableAuto: () => {}, enableAuto: () => {}, eat: async () => { bites.push(pf.openRoute) } } })
+      rb.bot.loadPlugin(autoEatIntegration({ checkEveryTicks: 1 }) as unknown as (b: unknown) => void)
+      const going = pf.followRoute(scriptHost(rb.port, times(8, { keys: {}, step: { i: 0, kind: 'level', phase: 'wait' } })))
+      rb.tick(2)
+      ;(pf as unknown as { dispose: () => void }).dispose()
+      const ae = (rb.bot as unknown as { pathfinderAutoEat: { eatNow: () => Promise<boolean> } }).pathfinderAutoEat
+      const ate = await ae.eatNow()
+      rb.tick(8)
+      await going.catch(() => {})
+      const later = await ae.eatNow()
+      expect({ ate, later, bites }).to.deep.equal({ ate: false, later: true, bites: [null] })
     })
   })
 

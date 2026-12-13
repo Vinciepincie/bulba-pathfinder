@@ -295,7 +295,8 @@ The types are exported from the package: `RouteHost`, `RouteStepInfo`, `RouteRun
 #### bot.pathfinder.dispose()
 
 Stop any goal, end pending actions and interrupts, remove every listener and take `bot.pathfinder` off the bot. With a
-route still open, the [auto-eat adapter](#auto-eat) is suspended until that route has closed.
+route still open, the [auto-eat adapter](#auto-eat) takes no bite until that route has closed: no automatic one, also
+from an adapter loaded after the dispose, and `eatNow()` resolves `false` without eating.
 
 #### bot.pathfinder.isMoving(), isMining(), isBuilding()
 
@@ -728,7 +729,8 @@ Options: `startAt` (food level, default `16`), `healthBelow` (also eat at or bel
 `checkEveryTicks` (default `20`), `waitForSafe` (ms to wait for a safe moment before eating anyway, default `10000`,
 `0` waits as long as it takes), `skipWhenWindowOpen` (default `true`), `eatOptions`, `reason`.
 
-`bot.pathfinderAutoEat` has `eatNow()`, `suspend()`, `resume()` and `detach()`.
+`bot.pathfinderAutoEat` has `eatNow()`, `suspend()`, `resume()` and `detach()`. `eatNow()` resolves `false` when it did
+not eat.
 
 ## Where the search runs
 

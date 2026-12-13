@@ -50,6 +50,7 @@ import type {
 } from './actions/types.js'
 import type { ActionContext, DiggingBot } from './actions/context.js'
 import { bindLifecycle, fmt, opsRunning, resolveBlock, toVec3, inReach } from './actions/reach.js'
+import { holdEating } from './integrations/autoEat.js'
 import { throwIfAborted } from './actions/dig.js'
 import { GoalLookAtBlock, GoalNear } from './goals.js'
 import type { ComputePathOptions, PathfinderOptions, GoalDescriptor, PhysicsLike, GotoOptions, GaitDrive } from './types.js'
@@ -948,8 +949,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
 
     /** The open route: the caller's program drives the body, pf only hosts it (routeHosting). Set only by followRoute. */
     let route: RouteSession | null = null
-    /** The auto-eat adapter dispose suspended while a route was still open; resumed when that route closes. */
-    let eatHeld: { resume: () => void } | null = null
+    /** Lets go of the hold on auto-eat that dispose put on the bot while a route was still open; called as it closes. */
+    let eatHeld: (() => void) | null = null
     const routeStats = { entered: 0, ticks: 0 }
     Object.defineProperty(pf, ROUTE_STATS, { value: routeStats })
     Object.defineProperty(pf, 'openRoute', { get () { return route?.id ?? null }, enumerable: true })
@@ -2837,9 +2838,9 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       // A deadline that ran out in the route is enforced by a timer again, should no tick come.
       interrupts.rearm()
       if (eatHeld !== null) {
-        const ae = eatHeld
+        const release = eatHeld
         eatHeld = null
-        ae.resume()
+        try { release() } catch {}
       }
       closeRouteStep(session)
       tellRoute('pathfinder:route_end', end)
@@ -6482,13 +6483,10 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (ended === null) ended = 'disposed'
       interrupts.close('The pathfinder was disposed.')
       abortRoute('disposed')
-      // Without bot.pathfinder the auto-eat adapter eats with no interrupt: it waits for this route to close.
-      if (route !== null) {
-        const ae = (bot as unknown as { pathfinderAutoEat?: { suspend: () => void, resume: () => void } }).pathfinderAutoEat
-        if (ae !== undefined) {
-          ae.suspend()
-          eatHeld = ae
-        }
+      // Without bot.pathfinder the auto-eat adapter eats with no interrupt: it waits for this route to close. The hold
+      // is on the bot, so an adapter installed later and an explicit eatNow() wait too; no adapter code runs here.
+      if (route !== null && eatHeld === null) {
+        try { eatHeld = holdEating(bot) } catch {}
       }
       if (goalActive()) {
         stopReason = 'disposed'

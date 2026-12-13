@@ -65,6 +65,26 @@ export interface AutoEatControl {
   options: Required<Omit<AutoEatIntegrationOptions, 'eatOptions'>> & { eatOptions: Record<string, unknown> }
 }
 
+/** The bot's holds on eating, under a key every copy of the package in the process shares. */
+const EAT_HOLDS = Symbol.for('bulba-pathfinder.eatHolds')
+
+/** No bite of the adapter's on this bot, automatic or eatNow(), until the returned release is called (once). */
+export function holdEating (bot: object): () => void {
+  const b = bot as Record<symbol, number | undefined>
+  if (!Object.prototype.hasOwnProperty.call(b, EAT_HOLDS)) Object.defineProperty(b, EAT_HOLDS, { value: 0, writable: true, configurable: true })
+  b[EAT_HOLDS] = (b[EAT_HOLDS] ?? 0) + 1
+  let done = false
+  return () => {
+    if (done) return
+    done = true
+    b[EAT_HOLDS] = Math.max(0, (b[EAT_HOLDS] ?? 1) - 1)
+  }
+}
+
+function eatingHeld (bot: object): boolean {
+  return ((bot as Record<symbol, number | undefined>)[EAT_HOLDS] ?? 0) > 0
+}
+
 const DEFAULTS = {
   startAt: 16,
   healthBelow: 0,
@@ -130,7 +150,8 @@ export function autoEatIntegration (options: AutoEatIntegrationOptions = {}) {
     /** Eat during a grounded interrupt, after exclusive actions release the bot's hands. */
     async function eatNow (): Promise<boolean> {
       const ae = autoEat()
-      if (!ae || eating) return false
+      // A disposed pathfinder's route still drives the body.
+      if (!ae || eating || eatingHeld(bot)) return false
       const pf = bot.pathfinder
       eating = true
       let handle: { release: () => void } | null = null
@@ -161,7 +182,7 @@ export function autoEatIntegration (options: AutoEatIntegrationOptions = {}) {
       takeOver()
       if (++ticks < opts.checkEveryTicks) return
       ticks = 0
-      if (suspensions > 0 || eating) return
+      if (suspensions > 0 || eating || eatingHeld(bot)) return
       const ae = autoEat()
       if (!ae || ae.isEating === true) return
       if (opts.skipWhenWindowOpen && bot.currentWindow) return
