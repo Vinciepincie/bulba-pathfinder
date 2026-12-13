@@ -2,6 +2,7 @@
 // Partial paths let the bot move while a solve continues.
 import { performance } from 'node:perf_hooks'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { addAbortListener } from 'node:events'
 import fs from 'node:fs'
 import { Vec3 } from 'vec3'
 import nbt from 'prismarine-nbt'
@@ -122,6 +123,17 @@ const HOLD_KEYS: ReadonlyArray<{ forward?: boolean, back?: boolean, sneak?: bool
 ]
 /** Horizontal speed below which unkeyed drift is negligible for support holding. */
 const HOLD_STILL = 1e-3
+
+const abortedGetter = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'aborted')?.get
+/** A real AbortSignal's aborted flag, read by AbortSignal's own getter so no caller code runs; null for anything else. */
+function signalAborted (signal: unknown): boolean | null {
+  try {
+    if (abortedGetter !== undefined) return abortedGetter.call(signal) === true
+    return signal instanceof AbortSignal ? signal.aborted : null
+  } catch {
+    return null
+  }
+}
 
 /** An error's text for a warning or a route end, or undefined when even that throws (Object.create(null)). */
 function printable (error: unknown): string | undefined {
@@ -2738,7 +2750,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (opts.routeHosting !== true) return 'route_hosting_off'
       if (route !== null) return 'route_active'
       if (ended !== null) return 'ended'
-      if (signal?.aborted === true) return 'aborted'
+      if (signal !== undefined && signalAborted(signal) === true) return 'aborted'
       // Inside pf's own tick, stop or fall event its last work is still to come, and a route would hold it back.
       // A query's search slice (searching) is still running. An aborted action's mineflayer call (opsRunning) can still click.
       if (goalActive() || helping > 0 || acting > 0 || searching > 0 || opsRunning(bot) || inTick || stopping > 0 || guard?.inEvent() === true) return 'pf_busy'
@@ -2774,10 +2786,9 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     pf.followRoute = async <T extends RouteRunResult>(host: RouteHost<T>, options: FollowRouteOptions = {}): Promise<T> => {
       if (typeof host?.run !== 'function' || typeof host.step !== 'function') throw new TypeError('followRoute needs a host with run and step')
       // Read once: a getter could answer differently the second time.
-      const signal = options.signal
-      if (signal != null && (typeof signal.addEventListener !== 'function' || typeof signal.removeEventListener !== 'function')) {
-        throw new TypeError('followRoute needs an AbortSignal as its signal')
-      }
+      const signal = options.signal ?? undefined
+      // A real AbortSignal, told by its own getter: no code of the caller's runs before the route is reserved.
+      if (signal !== undefined && signalAborted(signal) === null) throw new TypeError('followRoute needs an AbortSignal as its signal')
       // Checked and reserved in this call, before any await: a second caller sees the session at once.
       const refused = routeRefusal(signal)
       if (refused !== null) throw routeRefusedError(refused)
@@ -2794,18 +2805,22 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       tellRoute('pathfinder:route_start', { route: id })
       const onAbort = (): void => { session.abort.abort(signal?.reason) }
       let end: RouteEndEvent | null = null
+      let unlisten: Disposable | null = null
       try {
-        // Inside the try: a signal that throws here still ends the session it reserved.
-        signal?.addEventListener('abort', onAbort, { once: true })
+        // Inside the try: a signal that throws here still ends the session it reserved. addAbortListener's listener
+        // runs even after an earlier one stops the event's propagation.
+        if (signal !== undefined) unlisten = addAbortListener(signal, onAbort)
         const value = await host.run(session.abort.signal, id)
         end = routeEndOf(id, value, routeStats.ticks)
         return value
       } catch (error) {
-        end = { route: id, ok: false, reason: 'thrown', detail: error instanceof Error ? error.message : String(error), ticks: routeStats.ticks }
+        // run's own error goes back to the caller unchanged, even one that cannot be printed.
+        const detail = printable(error)
+        end = { route: id, ok: false, reason: 'thrown', ...(detail !== undefined ? { detail } : {}), ticks: routeStats.ticks }
         throw error
       } finally {
         try {
-          signal?.removeEventListener('abort', onAbort)
+          unlisten?.[Symbol.dispose]()
         } finally {
           endRoute(session, end ?? { route: id, ok: false, reason: 'thrown', ticks: routeStats.ticks })
         }

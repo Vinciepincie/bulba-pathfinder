@@ -393,6 +393,63 @@ describe('route hosting: merge review cases', function () {
     })
   })
 
+  describe('M12: a caller abort', () => {
+    it('reaches the host even when an earlier listener stops immediate propagation', async () => {
+      const rb = makeRouteBot(flat(), new Vec3(0.5, 0, 0.5))
+      const ac = new AbortController()
+      ac.signal.addEventListener('abort', (e) => { e.stopImmediatePropagation() })
+      let hostSignal: AbortSignal | null = null
+      let done: () => void = () => {}
+      const going = rb.pf.followRoute({
+        run: async (s: AbortSignal) => { hostSignal = s; await new Promise<void>(resolve => { done = resolve; s.addEventListener('abort', () => resolve()) }); return { ok: true } },
+        step: (): RouteStepInfo | null => null
+      }, { signal: ac.signal })
+      ac.abort(new Error('caller stops'))
+      await flush()
+      const hostAborted = (hostSignal as AbortSignal | null)?.aborted
+      done()
+      await going.catch(() => {})
+      expect({ caller: ac.signal.aborted, host: hostAborted }).to.deep.equal({ caller: true, host: true })
+    })
+  })
+
+  describe('M13: the signal option', () => {
+    it('a plain EventTarget is a TypeError', async () => {
+      const { pf } = setup(flat())
+      let error: unknown = null
+      const h = host()
+      try {
+        const going = pf.followRoute(h, { signal: new EventTarget() as unknown as AbortSignal })
+        h.finish()
+        await going
+      } catch (e) { error = e }
+      expect({ type: error instanceof TypeError, runs: h.runs }).to.deep.equal({ type: true, runs: 0 })
+    })
+
+    it('a getter on the signal cannot open a second route inside admission: each route gets its own route_end', async () => {
+      const { bot, pf } = setup(flat())
+      const events: string[] = []
+      bot.on('pathfinder:route_start' as never, ((e: { route: number }) => { events.push(`start(${e.route})`) }) as never)
+      bot.on('pathfinder:route_end' as never, ((e: { route: number }) => { events.push(`end(${e.route})`) }) as never)
+      const inner = host()
+      let innerGoing: Promise<End> | null = null
+      const ac = new AbortController()
+      Object.defineProperty(ac.signal, 'aborted', {
+        get () {
+          if (innerGoing === null) innerGoing = pf.followRoute(inner)
+          return false
+        }
+      })
+      const outer = host()
+      const outerGoing = pf.followRoute(outer, { signal: ac.signal })
+      inner.finish()
+      outer.finish()
+      await Promise.allSettled([innerGoing, outerGoing].filter(p => p !== null))
+      await flush()
+      expect({ events, inner: inner.runs }).to.deep.equal({ events: ['start(1)', 'end(1)'], inner: 0 })
+    })
+  })
+
   describe('M15: a jumpOnce that failed', () => {
     it('leaves no jump key of pf\'s down when the next route starts', async () => {
       const rb = makeRouteBot(flat(), new Vec3(0.5, 0, 0.5))
@@ -402,6 +459,19 @@ describe('route hosting: merge review cases', function () {
       const code = await rb.pf.followRoute({ run: async () => { jumpAtStart = rb.bot.controlState.jump; return { ok: true } }, step: () => null })
         .then(() => 'admitted', (e: { code?: string }) => e.code)
       expect({ code, jumpAtStart }).to.deep.equal({ code: 'admitted', jumpAtStart: false })
+    })
+  })
+
+  describe('M17: a host that rejects with a value String() cannot print', () => {
+    it('followRoute rejects with that same value, and the route closes', async () => {
+      const rb = makeRouteBot(flat(), new Vec3(0.4, 0, 0.5))
+      const odd = Object.create(null) as object
+      const ends: Array<{ reason?: string, detail?: string }> = []
+      rb.bot.on('pathfinder:route_end' as never, ((e: { reason?: string, detail?: string }) => { ends.push(e) }) as never)
+      let caught: unknown = null
+      await rb.pf.followRoute({ run: async () => { throw odd }, step: () => null }).catch((e: unknown) => { caught = e })
+      await flush()
+      expect({ same: caught === odd, open: rb.pf.openRoute, ends: ends.map(e => [e.reason, e.detail]) }).to.deep.equal({ same: true, open: null, ends: [['thrown', undefined]] })
     })
   })
 })

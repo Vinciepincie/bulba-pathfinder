@@ -316,7 +316,9 @@ describe('route hosting', function () {
           return `${(e as Error).name} ran ${h.runs}`
         }
       }
-      const throwing = { aborted: false, addEventListener: () => { throw new Error('no listeners here') }, removeEventListener: () => {} }
+      // A real AbortSignal (anything else is a TypeError before the session) whose listener cannot be added.
+      const throwing = new AbortController().signal
+      throwing.addEventListener = () => { throw new Error('no listeners here') }
       let reads = 0
       const real = new AbortController().signal
       const twice = { get signal () { if (++reads > 1) throw new Error('read twice'); return real } }
