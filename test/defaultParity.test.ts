@@ -304,6 +304,19 @@ describe('the default stays the default (route hosting, F6)', function () {
     expect(seen).to.deep.equal(['the bot went away', 'the bot went away'])
   })
 
+  it('pin: a helper\'s promise settles in the same microtask order as before route hosting', async () => {
+    const world = flat()
+    const bot = makeBot(world)
+    const pf = load(bot, world, DEFAULT)
+    const log: string[] = []
+    // The bot is already centred, so centreInCell's promise is settled when it returns.
+    const p = pf.centreInCell(new Vec3(0, 0, 0)).then(() => { log.push('centred') })
+    queueMicrotask(() => { log.push('other') })
+    await p
+    await new Promise(resolve => setImmediate(resolve))
+    expect(log).to.deep.equal(['centred', 'other'])
+  })
+
   describe('no entry: a route opens only through followRoute, on an instance created with routeHosting', () => {
     const src = readFileSync(join(root, 'src', 'plugin.ts'), 'utf8').replace(/\r\n/g, '\n')
     /** The text of the body that starts at the first `opener` after `head`. */

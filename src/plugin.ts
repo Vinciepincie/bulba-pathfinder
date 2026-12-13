@@ -860,11 +860,20 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     pf.findNearestOpenStandable = (radius?: number) => geometry.findNearestOpenStandable(bot, radius)
     /** Public helpers still running. Each writes keys until it settles, so no route opens over one. */
     let helping = 0
-    function helper<T> (what: string, run: () => Promise<T>): Promise<T> {
+    /** `failed` lets go of what a failed helper may have left down. Only a hosting instance counts or wraps: a default
+     * one returns the helper's own promise, as before route hosting. */
+    function helper<T> (what: string, run: () => Promise<T>, failed?: () => void): Promise<T> {
+      if (opts.routeHosting !== true) return run()
       if (route !== null) return Promise.reject(routeRefusedError('route_active', what))
       helping++
       // Counted on a promise of its own: one the caller drops still rejects unhandled, as before.
-      return run().finally(() => { helping-- })
+      return run().then((value) => {
+        helping--
+        return value
+      }, (error: unknown) => {
+        try { failed?.() } catch {} finally { helping-- }
+        throw error
+      })
     }
     pf.unstick = (): Promise<boolean> => helper('unstick', async () => {
       // An active goal's tick loop would override the escape controls.
@@ -874,7 +883,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       return geometry.unstick(bot)
     })
     pf.centreInCell = (cell: Vec3, tolerance?: number) => helper('centreInCell', () => geometry.centreInCell(bot, cell, tolerance))
-    pf.jumpOnce = () => helper('jumpOnce', () => geometry.jumpOnce(bot))
+    // A wait that failed leaves the jump key down: a hosting instance lets go of it before a route can open.
+    pf.jumpOnce = () => helper('jumpOnce', () => geometry.jumpOnce(bot), () => { bot.setControlState('jump', false) })
     pf.settle = (): Promise<boolean> => helper('settle', async () => {
       // Clear the goal so the movement loop cannot fight settling or escape controls.
       if (stateGoal || path.length > 0 || solveInFlight()) {
