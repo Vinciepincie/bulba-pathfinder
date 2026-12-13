@@ -208,6 +208,13 @@ export function opsRunning (bot: object): boolean {
   return (running.get(bot) ?? 0) > 0
 }
 
+/** Counts a mineflayer call that can still write to the bot (opsRunning) until it settles. */
+export function trackOp (bot: object, op: PromiseLike<unknown>): void {
+  running.set(bot, (running.get(bot) ?? 0) + 1)
+  const settled = (): void => { running.set(bot, (running.get(bot) ?? 1) - 1) }
+  op.then(settled, settled)
+}
+
 /**
  * Start `work` unless the bot or `signal` has stopped, and reject with ActionAborted if either stops first.
  * Mineflayer's waits on ticks and rotations need physics ticks, which end with the connection and pause
@@ -221,11 +228,7 @@ export async function untilStopped<T> (bot: BotLike, work: () => PromiseLike<T> 
   const stopped = (): ActionError => new ActionError(ActionErrors.ABORTED, (stop.reason as Error | undefined)?.message ?? 'The action was aborted.')
   if (stop.aborted) throw stopped()
   const op = Promise.resolve(work())
-  if (writes) {
-    running.set(bot, (running.get(bot) ?? 0) + 1)
-    const settled = (): void => { running.set(bot, (running.get(bot) ?? 1) - 1) }
-    op.then(settled, settled)
-  }
+  if (writes) trackOp(bot, op)
   // It may fail after this has given up on it.
   op.catch(() => {})
   let onStop = (): void => {}

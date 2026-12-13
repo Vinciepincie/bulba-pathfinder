@@ -530,4 +530,248 @@ describe('route hosting: merge review cases', function () {
       expect({ added, removed }).to.deep.equal({ added: ['abort'], removed: ['abort'] })
     })
   })
+
+  // Second round: holes a review (Codex astra) found in the first fixes.
+  describe('M11b: a goal\'s heuristic called as the search starts', () => {
+    it('opens no route either: refused pf_busy, and the goal is never asked with a route open', async () => {
+      const rb = makeRouteBot(flat(), new Vec3(0.4, 0, 0.5))
+      const h = host()
+      let going: Promise<unknown> | null = null
+      let inRoute = 0
+      class Asking extends GoalBlock {
+        heuristic (node: { x: number, y: number, z: number }): number {
+          if (going === null) going = rb.pf.followRoute(h).then(() => 'admitted', (e: { code?: string }) => e.code)
+          if (rb.pf.openRoute !== null) inRoute++
+          return super.heuristic(node)
+        }
+
+        isEnd (node: { x: number, y: number, z: number }): boolean {
+          if (rb.pf.openRoute !== null) inRoute++
+          return super.isEnd(node)
+        }
+      }
+      const status = rb.pf.getPathTo(rb.pf.movements, new Asking(8, 0, 0)).status
+      const open = rb.pf.openRoute
+      h.finish()
+      expect({ how: await going, runs: h.runs, status, open, inRoute }).to.deep.equal({ how: 'pf_busy', runs: 0, status: 'success', open: null, inRoute: 0 })
+    })
+  })
+
+  describe('M5b: an aborted pf.open whose mineflayer openBlock still clicks', () => {
+    it('refuses a route pf_busy until that click settles', async () => {
+      const rb = makeRouteBot(flat(), new Vec3(0.4, 0, 0.5))
+      const bot = rb.bot as unknown as { activateBlock: (...a: unknown[]) => Promise<void>, openBlock: (...a: unknown[]) => Promise<unknown>, once: (e: string, l: (...a: unknown[]) => void) => void }
+      let go: () => void = () => {}
+      const clicks: Array<number | null> = []
+      let entered = false
+      bot.activateBlock = async () => {
+        entered = true
+        await new Promise<void>(resolve => { go = resolve })
+        clicks.push(rb.pf.openRoute)
+      }
+      // As mineflayer's openBlock: the click is started, not awaited, then the window is waited for.
+      bot.openBlock = async (...a: unknown[]) => {
+        void bot.activateBlock(...a)
+        return await new Promise(resolve => { bot.once('windowOpen', resolve) })
+      }
+      const cancel = new AbortController()
+      const opening = rb.pf.open(new Vec3(1, -1, 0), { approach: false, signal: cancel.signal }).then(() => 'done', (e: Error) => e.name)
+      // The open's aim waits on the clock as well as on ticks.
+      for (let i = 0; i < 200 && !entered; i++) {
+        rb.tick()
+        await new Promise(resolve => setTimeout(resolve, 5))
+      }
+      expect(entered, 'activateBlock started').to.equal(true)
+      cancel.abort()
+      expect(await opening).to.equal('ActionAborted')
+      const during = await ask(rb.pf)
+      go()
+      await flush()
+      expect({ during, after: await ask(rb.pf), clicks }).to.deep.equal({ during: 'pf_busy', after: 'admitted', clicks: [null] })
+    })
+  })
+
+  describe('M4b: a staging click the server never confirms', () => {
+    it('refuses fall_staged while it is out, also after the staging itself is given up', async () => {
+      const world = new VoxelWorld({ x0: -4, y0: 0, z0: -4, x1: 8, y1: 20, z1: 4 })
+      world.fill(1, 1, -4, 8, 1, 4, STONE)
+      world.fill(-4, 13, -4, 0, 13, 4, STONE)
+      const { bot, pf } = setup(world, ROUTE_OPTIONS, new Vec3(0.5, 14, 0.5))
+      const slots: Array<{ slot: number } | null> = new Array(46).fill(null)
+      slots[20] = bucketAt(20)
+      const queue: Array<() => void> = []
+      let clicks = 0
+      Object.assign(bot, {
+        inventory: { slots, items: () => slots.filter(s => s !== null) },
+        quickBarSlot: 0,
+        currentWindow: null,
+        setQuickBarSlot: (i: number) => { (bot as unknown as { quickBarSlot: number }).quickBarSlot = i },
+        clickWindow: async (slot: number, hb: number) => {
+          clicks++
+          await new Promise<void>((resolve) => {
+            queue.push(() => {
+              const a = slots[slot]; const b = slots[36 + hb]
+              slots[slot] = b; slots[36 + hb] = a
+              resolve()
+            })
+          })
+        }
+      })
+      pf.fallRecovery.mode = 'recover'
+      pf.movements.maxClutchDropDown = 30
+      pf.setGoal(new GoalBlock(4, 2, 0))
+      for (let i = 0; i < 300 && clicks === 0; i++) {
+        bot.tick()
+        await new Promise(resolve => setTimeout(resolve, 1))
+      }
+      expect(clicks).to.equal(1)
+      pf.stop()
+      pf.fallRecovery.mode = 'off'
+      // PREP_TICKS pass with the staging click unconfirmed: the guard gives the staging up.
+      for (let i = 0; i < 110; i++) bot.tick()
+      const whileOut = await ask(pf)
+      queue.shift()?.()
+      await flush()
+      expect({ whileOut, after: await ask(pf), clicks }).to.deep.equal({ whileOut: 'fall_staged', after: 'admitted', clicks: 1 })
+    })
+  })
+
+  describe('M15b: a jumpOnce that failed', () => {
+    it('leaves no jump queued for the next route\'s first tick either', async () => {
+      const rb = makeRouteBot(flat(), new Vec3(0.5, 0, 0.5))
+      ;(rb.bot as unknown as { waitForTicks: () => Promise<void> }).waitForTicks = async () => { throw new Error('the bot went away') }
+      await rb.pf.jumpOnce().catch(() => {})
+      const queued = (rb.bot as unknown as { jumpQueued: boolean }).jumpQueued
+      const going = rb.pf.followRoute(scriptHost(rb.port, times(3, { keys: {} })))
+      rb.tick(4)
+      await going
+      expect({ queued, rose: Math.max(...rb.trace.map(t => t.pos[1])) > 0.01 }).to.deep.equal({ queued: false, rose: false })
+    })
+  })
+
+  describe('M8b: a water brake that ends because a movement key is pressed', () => {
+    it('lets go of the jump it held there too', async () => {
+      const world = flat()
+      world.fill(-8, 0, -8, 24, 8, 24, WATER)
+      const rb = makeRouteBot(world, new Vec3(0.4, 0, 0.5))
+      rb.pf.movements.allowStopSnap = false
+      rb.pf.setGoal(new GoalBlock(12, 0, 0))
+      rb.tick(10)
+      rb.pf.stop()
+      rb.tick(3)
+      expect(rb.bot.controlState.jump, 'the brake holds jump').to.equal(true)
+      // Someone presses forward, and only forward, while drift is left, then lets go of it.
+      rb.bot.setControlState('forward', true)
+      rb.tick()
+      rb.bot.setControlState('forward', false)
+      rb.tick()
+      let jumpAtRun: boolean | null = null
+      const code = await rb.pf.followRoute({ run: async () => { jumpAtRun = rb.bot.controlState.jump; return { ok: true } }, step: () => null })
+        .then(() => 'admitted', (err: { code?: string }) => err.code)
+      expect({ code, jumpAtRun }).to.deep.equal({ code: 'admitted', jumpAtRun: false })
+    })
+  })
+
+  describe('M13b: a Proxy around a real AbortSignal', () => {
+    it('cannot open a second route inside admission: every admitted route gets its route_end', async () => {
+      const { bot, pf } = setup(flat())
+      const events: string[] = []
+      bot.on('pathfinder:route_start' as never, ((e: { route: number }) => { events.push(`start(${e.route})`) }) as never)
+      bot.on('pathfinder:route_end' as never, ((e: { route: number }) => { events.push(`end(${e.route})`) }) as never)
+      const inner = host()
+      let innerGoing: Promise<End> | null = null
+      const real = new AbortController().signal
+      // Its traps run inside AbortSignal's own getter (three symbol reads a call): the fourth read opens a route.
+      let reads = 0
+      const proxy = new Proxy(real, {
+        get (target, key) {
+          if (typeof key === 'symbol' && ++reads === 4) innerGoing = pf.followRoute(inner)
+          const v = Reflect.get(target, key, target) as unknown
+          return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v
+        }
+      })
+      const outer = host()
+      const outerGoing = pf.followRoute(outer, { signal: proxy }).then(() => 'admitted', (e: { code?: string, name?: string }) => e.code ?? e.name)
+      inner.finish()
+      outer.finish()
+      await Promise.allSettled([innerGoing, outerGoing].filter(p => p !== null))
+      await flush()
+      const starts = events.filter(e => e.startsWith('start')).length
+      const ends = events.filter(e => e.startsWith('end')).length
+      expect({ balanced: starts === ends, ran: inner.runs + outer.runs, starts }).to.deep.equal({ balanced: true, ran: starts, starts: 1 })
+    })
+  })
+
+  describe('M17b: a signal whose listener cannot be removed', () => {
+    it('followRoute still rejects with run\'s own error, and the route closes', async () => {
+      const { pf } = setup(flat(), { ...ROUTE_OPTIONS, logger: { warn: () => {} } })
+      const signal = new AbortController().signal
+      signal.removeEventListener = () => { throw new Error('cleanup') }
+      const original = new Error('original')
+      const caught = await pf.followRoute({ run: async () => { throw original }, step: () => null }, { signal }).catch((e: unknown) => e)
+      const ok = await pf.followRoute({ run: async () => ({ ok: true }), step: () => null }, { signal }).catch((e: unknown) => e)
+      expect({ same: caught === original, ok, open: pf.openRoute }).to.deep.equal({ same: true, ok: { ok: true }, open: null })
+    })
+  })
+
+  describe('M14b: dispose on a default instance', () => {
+    it('pin: does not read the auto-eat adapter, so a getter that throws there cannot stop it', () => {
+      const { bot, pf } = setup(flat(), { hitboxPrecisionFix: false, useWorkerThreads: false })
+      Object.defineProperty(bot, 'pathfinderAutoEat', { get () { throw new Error('adapter getter') }, configurable: true })
+      pf.dispose()
+      expect((bot as unknown as { pathfinder?: unknown }).pathfinder).to.equal(undefined)
+    })
+  })
+
+  describe('M2b: an unused staging on a hosting instance and an aborted action still clicking', () => {
+    it('is not put back while that mineflayer call runs, so the click keeps the slot it was aimed with', async () => {
+      const world = new VoxelWorld({ x0: -4, y0: 0, z0: -4, x1: 8, y1: 20, z1: 4 })
+      world.fill(1, 1, -4, 8, 1, 4, STONE)
+      world.fill(-4, 13, -4, 0, 13, 4, STONE)
+      const { bot, pf } = setup(world, ROUTE_OPTIONS, new Vec3(0.5, 14, 0.5))
+      const slots: Array<{ slot: number } | null> = new Array(46).fill(null)
+      slots[38] = bucketAt(38)
+      const held: number[] = []
+      let go: () => void = () => {}
+      let entered = false
+      const heldAtClick: number[] = []
+      Object.assign(bot, {
+        inventory: { slots, items: () => slots.filter(s => s !== null) },
+        quickBarSlot: 0,
+        currentWindow: null,
+        setQuickBarSlot: (i: number) => { (bot as unknown as { quickBarSlot: number }).quickBarSlot = i; held.push(i) },
+        activateBlock: async () => {
+          entered = true
+          await new Promise<void>(resolve => { go = resolve })
+          heldAtClick.push((bot as unknown as { quickBarSlot: number }).quickBarSlot)
+        }
+      })
+      pf.fallRecovery.mode = 'recover'
+      pf.movements.maxClutchDropDown = 30
+      pf.setGoal(new GoalBlock(4, 2, 0))
+      for (let i = 0; i < 300 && held.length === 0; i++) {
+        bot.tick()
+        await new Promise(resolve => setTimeout(resolve, 1))
+      }
+      expect(held).to.deep.equal([2])
+      pf.stop()
+      for (let i = 0; i < 3; i++) bot.tick()
+      const cancel = new AbortController()
+      const acting = pf.activate(new Vec3(0, 13, 0), { approach: false, settle: false, signal: cancel.signal }).then(() => 'done', (e: Error) => e.name)
+      for (let i = 0; i < 40 && !entered; i++) {
+        bot.tick()
+        await new Promise(resolve => setTimeout(resolve, 1))
+      }
+      expect(entered, 'activateBlock started').to.equal(true)
+      cancel.abort()
+      expect(await acting).to.equal('ActionAborted')
+      pf.fallRecovery.mode = 'off'
+      bot.tick()
+      const whileClicking = [...held]
+      go()
+      await flush()
+      bot.tick()
+      expect({ whileClicking, heldAtClick, after: held }).to.deep.equal({ whileClicking: [2], heldAtClick: [2], after: [2, 0] })
+    })
+  })
 })

@@ -6,7 +6,7 @@ import type { BlockLike, OpenOptions, WindowLike } from './types.js'
 import type { ActionContext } from './context.js'
 import {
   cellCentre, fmt, hasLineOfSight, inReach, pickFace, reachToCell, eyePos,
-  settleAim, waitTicks
+  settleAim, trackOp, waitTicks
 } from './reach.js'
 import { deadlineFrom, throwIfAborted } from './dig.js'
 
@@ -177,7 +177,7 @@ async function clickAndWait (
   try {
     const cursor = new Vec3(0.5 + face.x * 0.5, 0.5 + face.y * 0.5, 0.5 + face.z * 0.5)
     const opening: Promise<WindowLike> = typeof bot.openBlock === 'function'
-      ? (bot.openBlock(block, face, cursor) as Promise<WindowLike>)
+      ? openTracked(bot, block, face, cursor)
       : activateAndWait(ctx, block, face, cursor)
     // The timed-out operation may still reject later; consume that rejection.
     opening.catch(() => {})
@@ -201,6 +201,26 @@ async function clickAndWait (
   }
 }
 
+/** mineflayer's openBlock starts its click without awaiting it: that click is counted (trackOp) until it settles,
+ * so an open given up on still holds a route back while it can click. */
+function openTracked (bot: ActionContext['bot'], block: BlockLike, face: Vec3, cursor: Vec3): Promise<WindowLike> {
+  const target = bot as unknown as { activateBlock: (...a: unknown[]) => unknown }
+  const own = Object.prototype.hasOwnProperty.call(target, 'activateBlock')
+  const real = target.activateBlock
+  target.activateBlock = function (this: unknown, ...a: unknown[]): unknown {
+    const click = real.apply(this, a)
+    if (click !== null && typeof (click as PromiseLike<unknown>)?.then === 'function') trackOp(bot, click as PromiseLike<unknown>)
+    return click
+  }
+  try {
+    return bot.openBlock!(block, face, cursor) as Promise<WindowLike>
+  } finally {
+    // openBlock calls it before its first await, so it is put back before anything else can call it.
+    if (own) target.activateBlock = real
+    else delete (target as { activateBlock?: unknown }).activateBlock
+  }
+}
+
 /** Fallback when the bot has no openBlock helper. */
 async function activateAndWait (
   ctx: ActionContext,
@@ -219,7 +239,9 @@ async function activateAndWait (
       resolve(window)
     }
     bot.on('windowOpen', onOpen)
-    Promise.resolve(bot.activateBlock(block, face, cursor)).catch((err: unknown) => {
+    const click = Promise.resolve(bot.activateBlock(block, face, cursor))
+    trackOp(bot, click)
+    click.catch((err: unknown) => {
       bot.removeListener('windowOpen', onOpen)
       reject(err as Error)
     })

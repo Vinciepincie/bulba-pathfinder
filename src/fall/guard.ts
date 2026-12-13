@@ -215,7 +215,7 @@ export class FallGuard {
   private lastHealth = 20
   private disposed = false
   private telling = 0
-  /** Put-back clicks not settled yet. */
+  /** Swap clicks not settled yet. */
   private clicking = 0
 
   constructor (private readonly host: GuardHost) {
@@ -233,8 +233,9 @@ export class FallGuard {
   /** A bucket is staged for a planned clutch drop, not yet taken or put back. */
   staged (): boolean { return this.prep !== null }
 
-  /** A put-back click is sent and not settled: 1.16.5 and older apply it only on the server's answer. */
-  putBackPending (): boolean { return this.clicking > 0 }
+  /** A swap click of the guard's (staging or putting back) is not settled: 1.16.5 and older apply it only on the
+   * server's answer. */
+  clickPending (): boolean { return this.clicking > 0 }
 
   /** A route ended: a flight it began is no take-off of a path. */
   forgetTakeoff (): void { this.takeoff = null }
@@ -342,7 +343,7 @@ export class FallGuard {
     this.telling++
     try {
       // Only if the staged item is still where staging put it.
-      if (p.swap !== null && this.swapInPlace(p)) this.swapBack(p.swap.slot, p.swap.hotbar)
+      if (p.swap !== null && this.swapInPlace(p)) this.swap(p.swap.slot, p.swap.hotbar)
       // Only a selection staging made, and nobody changed since.
       if (p.selected !== null && b.quickBarSlot === p.selected && p.selected !== p.prevQuickBar) b.setQuickBarSlot(p.prevQuickBar)
     } catch {} finally {
@@ -350,8 +351,8 @@ export class FallGuard {
     }
   }
 
-  /** Clicks a staged item back, counted until the click settles. A failed click is let go of, as before. */
-  private swapBack (slot: number, hotbar: number): void {
+  /** A number-key swap click, counted until it settles. A failed click is let go of, as before. */
+  private swap (slot: number, hotbar: number): void {
     const click = this.bot.clickWindow(slot, hotbar, 2)
     this.clicking++
     const settled = (): void => { this.clicking-- }
@@ -831,7 +832,7 @@ export class FallGuard {
     // One number-key click moves it into the held hotbar slot.
     const hotbar = b.quickBarSlot ?? 0
     try {
-      void b.clickWindow(ref.slot, hotbar, 2).catch(() => {})
+      this.swap(ref.slot, hotbar)
       ep.swap = { slot: ref.slot, hotbar }
       ref.slot = 36 + hotbar
     } catch (err) {
@@ -900,7 +901,7 @@ export class FallGuard {
       if (!ok(s)) continue
       const hotbar = b.quickBarSlot ?? 0
       try {
-        void b.clickWindow(s, hotbar, 2).catch(() => {})
+        this.swap(s, hotbar)
         ep.swap = { slot: s, hotbar }
       } catch {}
       return
@@ -1012,7 +1013,7 @@ export class FallGuard {
     ep.swap = null
     try {
       // Player-inventory slot numbers mean other slots in an open container: leave the swap then.
-      if (swap !== null && (b.currentWindow === null || b.currentWindow === undefined)) this.swapBack(swap.slot, swap.hotbar)
+      if (swap !== null && (b.currentWindow === null || b.currentWindow === undefined)) this.swap(swap.slot, swap.hotbar)
       if (b.quickBarSlot !== ep.prevQuickBar) b.setQuickBarSlot(ep.prevQuickBar)
     } catch {}
   }
@@ -1045,7 +1046,7 @@ export class FallGuard {
     this.stagedAt = this.ticks
     try {
       const hotbar = b.quickBarSlot ?? 0
-      void b.clickWindow(ref.slot, hotbar, 2).catch(() => {})
+      this.swap(ref.slot, hotbar)
       this.prep.swap ??= { slot: ref.slot, hotbar }
     } catch {
       return 'missing'

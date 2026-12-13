@@ -905,7 +905,14 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     })
     pf.centreInCell = (cell: Vec3, tolerance?: number) => helper('centreInCell', () => geometry.centreInCell(bot, cell, tolerance))
     // A wait that failed leaves the jump key down: a hosting instance lets go of it before a route can open.
-    pf.jumpOnce = () => helper('jumpOnce', () => geometry.jumpOnce(bot), () => { bot.setControlState('jump', false) })
+    pf.jumpOnce = (): Promise<void> => {
+      const queued = (bot as unknown as { jumpQueued?: boolean }).jumpQueued === true
+      return helper('jumpOnce', () => geometry.jumpOnce(bot), () => {
+        bot.setControlState('jump', false)
+        // Pressing jump queued one for the next tick: drop it, unless it was queued before.
+        if (!queued && 'jumpQueued' in bot) (bot as unknown as { jumpQueued: boolean }).jumpQueued = false
+      })
+    }
     pf.settle = (): Promise<boolean> => helper('settle', async () => {
       // Clear the goal so the movement loop cannot fight settling or escape controls.
       if (stateGoal || path.length > 0 || solveInFlight()) {
@@ -1019,6 +1026,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let stopping = 0
     /** The body is still moving from this plugin's own stop, so idle ticks keep braking it. */
     let settling = false
+    /** A hosting instance's brake pressed jump in water: it lets go of it when the brake ends. */
+    let floatJump = false
     /** Keys of this plugin's own past goal that idle ticks still write: a coast, a climb hold, a brake, a one-tick key. */
     function leftover (): boolean {
       // A climb hold is only its sneak key: once someone else lets go of that, nothing of it is left.
@@ -2245,6 +2254,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (handedOver()) return
       // This stop's drift is ours to brake while idle, until the body is still or someone else drives.
       settling = true
+      floatJump = false
       if (handingOver && flyingFree()) {
         // A handover in flight releases every key but keeps the flight's momentum.
         bot.clearControlStates()
@@ -2748,18 +2758,18 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     }
 
     /** Why a route cannot open now. Leftovers are refused, never cleared, so they stay visible. */
-    function routeRefusal (signal: AbortSignal | undefined): RouteRefusedCode | null {
+    function routeRefusal (aborted: boolean): RouteRefusedCode | null {
       if (opts.routeHosting !== true) return 'route_hosting_off'
       if (route !== null) return 'route_active'
       if (ended !== null) return 'ended'
-      if (signal !== undefined && signalAborted(signal) === true) return 'aborted'
+      if (aborted) return 'aborted'
       // Inside pf's own tick, stop or fall event its last work is still to come, and a route would hold it back.
       // A query's search slice (searching) is still running. An aborted action's mineflayer call (opsRunning) can still click.
       if (goalActive() || helping > 0 || acting > 0 || searching > 0 || opsRunning(bot) || inTick || stopping > 0 || guard?.inEvent() === true) return 'pf_busy'
       if (interrupts.paused) return 'interrupt_held'
       if (interrupts.wanted) return 'interrupt_wanted'
       if (guard?.active() === true) return 'fall_active'
-      if (guard?.staged() === true || guard?.putBackPending() === true) return 'fall_staged'
+      if (guard?.staged() === true || guard?.clickPending() === true) return 'fall_staged'
       if (leftover()) return 'pf_leftover'
       return null
     }
@@ -2794,10 +2804,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (typeof host?.run !== 'function' || typeof host.step !== 'function') throw new TypeError('followRoute needs a host with run and step')
       // Read once: a getter could answer differently the second time.
       const signal = options.signal ?? undefined
-      // A real AbortSignal, told by its own getter: no code of the caller's runs before the route is reserved.
-      if (signal !== undefined && signalAborted(signal) === null) throw new TypeError('followRoute needs an AbortSignal as its signal')
+      // Read once, before the checks: AbortSignal's own getter, which a Proxy can still trap, runs no more after them.
+      const aborted = signal === undefined ? false : signalAborted(signal)
+      if (aborted === null) throw new TypeError('followRoute needs an AbortSignal as its signal')
       // Checked and reserved in this call, before any await: a second caller sees the session at once.
-      const refused = routeRefusal(signal)
+      const refused = routeRefusal(aborted)
       if (refused !== null) throw routeRefusedError(refused)
       // An admitted route's number: one per route, never reused; a refusal above takes none.
       const id = ++routeEpoch
@@ -2828,6 +2839,9 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       } finally {
         try {
           unlisten?.[Symbol.dispose]()
+        } catch (error) {
+          // run's outcome stands: a signal whose listener cannot be removed is only warned about.
+          try { warn(`[bulba-pathfinder] removing the route's abort listener failed: ${printable(error) ?? 'a value that cannot be printed'}`) } catch {}
         } finally {
           endRoute(session, end ?? { route: id, ok: false, reason: 'thrown', ticks: routeStats.ticks })
         }
@@ -2983,7 +2997,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             : null
         }
       }
-      const solver = new Solver(snap, solveConfig(movements), new GoalAdapter(goal), start, { timeout, searchRadius }, stepExclusion, queryDig)
+      // The solver asks the goal's heuristic as it starts: that is search work too.
+      const solver = searchWork(() => new Solver(snap, solveConfig(movements), new GoalAdapter(goal), start, { timeout, searchRadius }, stepExclusion, queryDig))
       const astarContext = {
         get visitedChunks () { return solver.visitedChunks },
         compute: () => {
@@ -3073,7 +3088,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       }
       const blockFor = (x: number, y: number, z: number): Parameters<Movements['exclusionStep']>[0] | null =>
         bot.blockAt(new Vec3(x, y, z), false) as never
-      const solver = new Solver(
+      const solver = searchWork(() => new Solver(
         snapshot,
         cfg,
         (descriptor !== null ? fastEvaluator(descriptor) : null) ?? new GoalAdapter(q.goal),
@@ -3097,7 +3112,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
                 : null
             }
           : null
-      )
+      ))
       for (;;) {
         refuseInRoute('computePath', q.epoch)
         if (signal?.aborted === true) throw abortReason(signal)
@@ -3640,12 +3655,14 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           const cs = bot.controlState as unknown as Record<string, boolean>
           const v = bot.entity.velocity
           const still = (bot.entity as { onGround?: boolean }).onGround === true && Math.hypot(v.x, v.z) < HOLD_STILL
-          // A hosting instance's brake also ends afloat with no drift left, and lets go of the float key it held.
-          if (settling && opts.routeHosting === true && (bot.entity as { isInWater?: boolean }).isInWater === true && Math.hypot(v.x, v.z) < HOLD_STILL) {
-            settling = false
+          // A hosting instance's brake also ends afloat with no drift left.
+          const afloat = opts.routeHosting === true && (bot.entity as { isInWater?: boolean }).isInWater === true && Math.hypot(v.x, v.z) < HOLD_STILL
+          if (still || afloat || cs.forward === true || cs.back === true || cs.left === true || cs.right === true) settling = false
+          // However it ends, the float key it held goes up with it.
+          if (!settling && floatJump) {
+            floatJump = false
             if (cs.jump === true) bot.setControlState('jump', false)
           }
-          if (still || cs.forward === true || cs.back === true || cs.left === true || cs.right === true) settling = false
           if (!settling) {
             execBranch = 'idle'
             return
@@ -3657,6 +3674,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         releaseClimbHold()
         if ((bot.entity as { isInWater?: boolean }).isInWater === true) {
           bot.setControlState('jump', true)
+          if (opts.routeHosting === true && !goalActive()) floatJump = true
         }
         if (recoverTicks > 0) {
           clearWedge()
@@ -6219,7 +6237,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         },
         // An exclusive hold of the user's keeps its controls; autoEat's gives way to a recovery.
         userHolds: () => interrupts.exclusive && interrupts.holders.some(r => r !== autoEatReason()),
-        handsBusy: () => interrupts.exclusive || acting > 0,
+        handsBusy: () => interrupts.exclusive || acting > 0 || opsRunning(bot),
         takeOver: () => {
           recoverStartedAt = performance.now()
           if (digging || placing) cancelExecInteraction()
@@ -6380,10 +6398,12 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       interrupts.close('The pathfinder was disposed.')
       abortRoute('disposed')
       // Without bot.pathfinder the auto-eat adapter eats with no interrupt: it waits for this route to close.
-      const ae = (bot as unknown as { pathfinderAutoEat?: { suspend: () => void, resume: () => void } }).pathfinderAutoEat
-      if (route !== null && ae !== undefined) {
-        ae.suspend()
-        eatHeld = ae
+      if (route !== null) {
+        const ae = (bot as unknown as { pathfinderAutoEat?: { suspend: () => void, resume: () => void } }).pathfinderAutoEat
+        if (ae !== undefined) {
+          ae.suspend()
+          eatHeld = ae
+        }
       }
       if (goalActive()) {
         stopReason = 'disposed'
