@@ -86,7 +86,7 @@ describe('route hosting: merge review cases', function () {
   // Some cases give pf a logger, which replaces the shared worker host's warn.
   keepSharedWarn()
 
-  describe('M1: a climb hold whose sneak someone else let go of', () => {
+  describe('M2: a climb hold whose sneak someone else let go of', () => {
     /** pf stops on a ladder (its climb hold sneaks); the owner takes the body off it and lets go of sneak. */
     function climbHoldThenOwner (): { bot: DriveableBot, pf: Pathfinder } {
       const world = flat()
@@ -724,7 +724,7 @@ describe('route hosting: merge review cases', function () {
     })
   })
 
-  describe('M2b: an unused staging on a hosting instance and an aborted action still clicking', () => {
+  describe('M1b: an unused staging and an aborted action still clicking', () => {
     it('is not put back while that mineflayer call runs, so the click keeps the slot it was aimed with', async () => {
       const world = new VoxelWorld({ x0: -4, y0: 0, z0: -4, x1: 8, y1: 20, z1: 4 })
       world.fill(1, 1, -4, 8, 1, 4, STONE)
