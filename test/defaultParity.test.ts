@@ -125,10 +125,13 @@ describe('the default stays the default (route hosting, F6)', function () {
     }
     // Some fixtures are timed by the wall clock and can fail on a loaded machine. A change to the default path
     // differs every time, so a second run decides; both runs are shown when it fails too.
+    // Known limits: partial solver slices and runs of identical ticks are left out of the comparison (canon, collapse).
     const first = await check()
     if (first.clean) return
     const second = await check()
     expect(second.clean, `first run:\n${first.text.slice(-4000)}\n\nsecond run:\n${second.text.slice(-4000)}`).to.equal(true)
+    // Clean on the retry: the first run's differences are still shown, so an intermittent one does not go unseen.
+    console.warn(`[golden] the first run was not clean, the retry was. First run:\n${first.text.slice(-4000)}`)
   })
 
   it('pin: pf registers the same listeners in the same order as before route hosting, with or without it', () => {
@@ -317,6 +320,8 @@ describe('the default stays the default (route hosting, F6)', function () {
     expect(log).to.deep.equal(['centred', 'other'])
   })
 
+  // Text guards on src/plugin.ts: a reformat or a rename can turn them red with no change in behaviour. The
+  // behavioural pins above cover the same ground; these only make a new way to open a route visible in review.
   describe('no entry: a route opens only through followRoute, on an instance created with routeHosting', () => {
     const src = readFileSync(join(root, 'src', 'plugin.ts'), 'utf8').replace(/\r\n/g, '\n')
     /** The text of the body that starts at the first `opener` after `head`. */
