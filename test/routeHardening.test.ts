@@ -251,6 +251,35 @@ describe('route hosting: merge review cases', function () {
     })
   })
 
+  describe('M5: an aborted action whose mineflayer call still runs', () => {
+    it('refuses a route pf_busy until the activation settles, so its click never lands in a route', async () => {
+      const rb = makeRouteBot(flat(), new Vec3(0.4, 0, 0.5))
+      const bot = rb.bot as unknown as { activateBlock: (b: unknown) => Promise<void> }
+      let go: () => void = () => {}
+      const clicks: Array<number | null> = []
+      let entered = false
+      // As mineflayer's activateBlock: await a look, then send block_place.
+      bot.activateBlock = async () => {
+        entered = true
+        await new Promise<void>(resolve => { go = resolve })
+        clicks.push(rb.pf.openRoute)
+      }
+      const cancel = new AbortController()
+      const acting = rb.pf.activate(new Vec3(1, -1, 0), { approach: false, settle: false, signal: cancel.signal }).then(() => 'done', (e: Error) => e.name)
+      for (let i = 0; i < 20 && !entered; i++) {
+        rb.tick()
+        await flush()
+      }
+      expect(entered, 'activateBlock started').to.equal(true)
+      cancel.abort()
+      expect(await acting).to.equal('ActionAborted')
+      const during = await ask(rb.pf)
+      go()
+      await flush()
+      expect({ during, after: await ask(rb.pf), clicks }).to.deep.equal({ during: 'pf_busy', after: 'admitted', clicks: [null] })
+    })
+  })
+
   describe('M15: a jumpOnce that failed', () => {
     it('leaves no jump key of pf\'s down when the next route starts', async () => {
       const rb = makeRouteBot(flat(), new Vec3(0.5, 0, 0.5))

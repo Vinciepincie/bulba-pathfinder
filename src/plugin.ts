@@ -48,7 +48,7 @@ import type {
   ActionTable, ActivateOptions, BlockTarget, DigOptions, OpenOptions, PlaceOptions, WindowLike
 } from './actions/types.js'
 import type { ActionContext, DiggingBot } from './actions/context.js'
-import { bindLifecycle, fmt, resolveBlock, toVec3, inReach } from './actions/reach.js'
+import { bindLifecycle, fmt, opsRunning, resolveBlock, toVec3, inReach } from './actions/reach.js'
 import { throwIfAborted } from './actions/dig.js'
 import { GoalLookAtBlock, GoalNear } from './goals.js'
 import type { ComputePathOptions, PathfinderOptions, GoalDescriptor, PhysicsLike, GotoOptions, GaitDrive } from './types.js'
@@ -2722,7 +2722,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (ended !== null) return 'ended'
       if (signal?.aborted === true) return 'aborted'
       // Inside pf's own tick, stop or fall event its last work is still to come, and a route would hold it back.
-      if (goalActive() || helping > 0 || acting > 0 || inTick || stopping > 0 || guard?.inEvent() === true) return 'pf_busy'
+      // An aborted action's mineflayer call (opsRunning) can still click or place.
+      if (goalActive() || helping > 0 || acting > 0 || opsRunning(bot) || inTick || stopping > 0 || guard?.inEvent() === true) return 'pf_busy'
       if (interrupts.paused) return 'interrupt_held'
       if (interrupts.wanted) return 'interrupt_wanted'
       if (guard?.active() === true) return 'fall_active'

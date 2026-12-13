@@ -195,33 +195,46 @@ export async function settleAim (
 }
 
 const lifecycles = new WeakMap<object, AbortSignal>()
+/** Per bot: mineflayer calls of actions still running, also those an aborted action gave up on. */
+const running = new WeakMap<object, number>()
 
 /** Fires when the connection or the plugin is gone, and waits on this bot should give up. */
 export function bindLifecycle (bot: object, signal: AbortSignal): void {
   lifecycles.set(bot, signal)
 }
 
+/** An action's mineflayer call (a click, a place, an equip) still runs on this bot, perhaps after an abort. */
+export function opsRunning (bot: object): boolean {
+  return (running.get(bot) ?? 0) > 0
+}
+
 /**
  * Start `work` unless the bot or `signal` has stopped, and reject with ActionAborted if either stops first.
  * Mineflayer's waits on ticks and rotations need physics ticks, which end with the connection and pause
- * with physics or an unloaded chunk.
+ * with physics or an unloaded chunk. `writes`: the work can still write to the bot after an abort, so it is
+ * counted (opsRunning) until it settles.
  */
-export async function untilStopped<T> (bot: BotLike, work: () => PromiseLike<T> | T, signal?: AbortSignal): Promise<T> {
+export async function untilStopped<T> (bot: BotLike, work: () => PromiseLike<T> | T, signal?: AbortSignal, writes = true): Promise<T> {
   const life = lifecycles.get(bot)
   const stop = life !== undefined && signal !== undefined ? AbortSignal.any([life, signal]) : life ?? signal
   if (stop === undefined) return await work()
   const stopped = (): ActionError => new ActionError(ActionErrors.ABORTED, (stop.reason as Error | undefined)?.message ?? 'The action was aborted.')
   if (stop.aborted) throw stopped()
-  const running = Promise.resolve(work())
+  const op = Promise.resolve(work())
+  if (writes) {
+    running.set(bot, (running.get(bot) ?? 0) + 1)
+    const settled = (): void => { running.set(bot, (running.get(bot) ?? 1) - 1) }
+    op.then(settled, settled)
+  }
   // It may fail after this has given up on it.
-  running.catch(() => {})
+  op.catch(() => {})
   let onStop = (): void => {}
   const aborted = new Promise<never>((_resolve, reject) => {
     onStop = () => reject(stopped())
     stop.addEventListener('abort', onStop, { once: true })
   })
   try {
-    return await Promise.race([running, aborted])
+    return await Promise.race([op, aborted])
   } finally {
     stop.removeEventListener('abort', onStop)
   }
@@ -232,7 +245,7 @@ export async function waitTicks (bot: BotLike, ticks: number): Promise<void> {
   await untilStopped(bot, async () => {
     if (typeof bot.waitForTicks === 'function') await bot.waitForTicks(ticks)
     else await new Promise<void>(resolve => setTimeout(resolve, ticks * 50))
-  })
+  }, undefined, false)
 }
 
 /** Wait until sliding and falling stop so the server can accept the interaction position. */
