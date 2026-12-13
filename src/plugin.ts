@@ -933,6 +933,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
 
     /** The open route: the caller's program drives the body, pf only hosts it (routeHosting). Set only by followRoute. */
     let route: RouteSession | null = null
+    /** The auto-eat adapter dispose suspended while a route was still open; resumed when that route closes. */
+    let eatHeld: { resume: () => void } | null = null
     const routeStats = { entered: 0, ticks: 0 }
     Object.defineProperty(pf, ROUTE_STATS, { value: routeStats })
     Object.defineProperty(pf, 'openRoute', { get () { return route?.id ?? null }, enumerable: true })
@@ -2779,6 +2781,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       guard?.forgetTakeoff()
       // A deadline that ran out in the route is enforced by a timer again, should no tick come.
       interrupts.rearm()
+      if (eatHeld !== null) {
+        const ae = eatHeld
+        eatHeld = null
+        ae.resume()
+      }
       closeRouteStep(session)
       tellRoute('pathfinder:route_end', end)
     }
@@ -6372,6 +6379,12 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (ended === null) ended = 'disposed'
       interrupts.close('The pathfinder was disposed.')
       abortRoute('disposed')
+      // Without bot.pathfinder the auto-eat adapter eats with no interrupt: it waits for this route to close.
+      const ae = (bot as unknown as { pathfinderAutoEat?: { suspend: () => void, resume: () => void } }).pathfinderAutoEat
+      if (route !== null && ae !== undefined) {
+        ae.suspend()
+        eatHeld = ae
+      }
       if (goalActive()) {
         stopReason = 'disposed'
         internalStop()

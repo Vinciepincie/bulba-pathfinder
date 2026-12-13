@@ -450,6 +450,32 @@ describe('route hosting: merge review cases', function () {
     })
   })
 
+  describe('M14: dispose with a route still open', () => {
+    it('the bundled auto-eat adapter takes no bite until the disposed instance\'s route has closed', async () => {
+      const rb = makeRouteBot(flat(), new Vec3(0.4, 0, 0.5))
+      const pf = rb.pf
+      const bites: Array<number | null> = []
+      Object.assign(rb.bot, {
+        food: 20,
+        autoEat: { isEating: false, disableAuto: () => {}, enableAuto: () => {}, eat: async () => { bites.push(pf.openRoute) } }
+      })
+      rb.bot.loadPlugin(autoEatIntegration({ checkEveryTicks: 1 }) as unknown as (b: unknown) => void)
+      const going = pf.followRoute(scriptHost(rb.port, times(40, { keys: {}, step: { i: 0, kind: 'level', phase: 'wait' } })))
+      rb.tick(3)
+      await flush()
+      // dispose() inside a catch-up, and the food bar drops in the same tick.
+      const at = rb.trace.length
+      rb.bot.prependListener('physicsTick', () => { if (rb.trace.length === at + 1) { pf.dispose(); Object.assign(rb.bot, { food: 10 }) } })
+      rb.tick(3)
+      await going.catch(() => {})
+      expect({ bites, open: pf.openRoute }).to.deep.equal({ bites: [], open: null })
+      // Once the route has closed the adapter eats again.
+      rb.tick(2)
+      await flush()
+      expect(bites).to.deep.equal([null])
+    })
+  })
+
   describe('M15: a jumpOnce that failed', () => {
     it('leaves no jump key of pf\'s down when the next route starts', async () => {
       const rb = makeRouteBot(flat(), new Vec3(0.5, 0, 0.5))
