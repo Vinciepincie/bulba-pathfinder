@@ -12,6 +12,7 @@ import type { DriveableBot } from './helpers/fakeBot.js'
 import { flush, keepSharedWarn, ROUTE_OPTIONS } from './helpers/routeBot.js'
 import type { Pathfinder, RouteHost, RouteRefusedError, RouteStepInfo } from '../src/api.js'
 import type { PathfinderOptions } from '../src/types.js'
+import * as reach from '../src/actions/reach.js'
 
 const DEFAULT: PathfinderOptions = { hitboxPrecisionFix: false, useWorkerThreads: false }
 
@@ -140,6 +141,75 @@ describe('route hosting: merge review round 2', function () {
       // PREP_TICKS (100) to the put-back, ACTION_WAIT_TICKS (100) more, then the gap after the action in flight.
       expect({ held, inTime: putBackAt >= 0 && putBackAt - stoppedAt <= 100 + 100 + 15, busy: actions > 10 })
         .to.deep.equal({ held: [2, 0], inTime: true, busy: true })
+    })
+  })
+
+  describe('R2: an unused staging and an aborted action still clicking, on a default instance', () => {
+    it('is not put back while that mineflayer call runs, as on a hosting instance', async () => {
+      let go: () => void = () => {}
+      let entered = false
+      const heldAtClick: number[] = []
+      let quick = (): number => -1
+      const rig = await stagedOnLedge(DEFAULT, {
+        activateBlock: async () => {
+          entered = true
+          await new Promise<void>(resolve => { go = resolve })
+          heldAtClick.push(quick())
+        }
+      })
+      const { bot, pf, held } = rig
+      quick = () => (bot as unknown as { quickBarSlot: number }).quickBarSlot
+      for (let i = 0; i < 3; i++) bot.tick()
+      const cancel = new AbortController()
+      const acting = pf.activate(new Vec3(0, 13, 0), { approach: false, settle: false, signal: cancel.signal }).then(() => 'done', (e: Error) => e.name)
+      for (let i = 0; i < 40 && !entered; i++) {
+        bot.tick()
+        await new Promise(resolve => setTimeout(resolve, 1))
+      }
+      expect(entered, 'activateBlock started').to.equal(true)
+      cancel.abort()
+      expect(await acting).to.equal('ActionAborted')
+      pf.fallRecovery.mode = 'off'
+      bot.tick()
+      const whileClicking = [...held]
+      go()
+      await flush()
+      bot.tick()
+      expect({ whileClicking, heldAtClick, after: held }).to.deep.equal({ whileClicking: [2], heldAtClick: [2], after: [2, 0] })
+    })
+  })
+
+  describe('R3: a default instance loaded after a disposed hosting one on the same bot', () => {
+    /** An aborted activation still running on this instance: is its mineflayer call counted? */
+    async function countedAfterAbort (bot: DriveableBot, pf: Pathfinder): Promise<boolean> {
+      let go: () => void = () => {}
+      let entered = false
+      Object.assign(bot, { activateBlock: async () => { entered = true; await new Promise<void>(resolve => { go = resolve }) } })
+      const cancel = new AbortController()
+      const acting = pf.activate(new Vec3(1, -1, 0), { approach: false, settle: false, signal: cancel.signal }).catch(() => null)
+      for (let i = 0; i < 40 && !entered; i++) {
+        bot.tick()
+        await flush()
+      }
+      expect(entered, 'activateBlock started').to.equal(true)
+      cancel.abort()
+      await acting
+      const counted = reach.opsRunning(bot)
+      go()
+      await flush()
+      return counted
+    }
+
+    it('counts mineflayer calls exactly as a default instance on a fresh bot does', async () => {
+      const fresh = setup(flat(), DEFAULT)
+      const freshCounts = await countedAfterAbort(fresh.bot, fresh.pf)
+      const world = flat()
+      const { bot, pf } = setup(world, ROUTE_OPTIONS)
+      ;(pf as unknown as { dispose: () => void }).dispose()
+      bot.loadPlugin(createPathfinder({ physicsFactory: () => makeFakePhysics(world, bot), ...DEFAULT }) as unknown as (b: unknown) => void)
+      const next = (bot as unknown as { pathfinder: Pathfinder }).pathfinder
+      next.setMovements(applyProfile(new Movements(bot as never) as never) as unknown as Movements)
+      expect({ routeHosting: next.routeHosting, counted: await countedAfterAbort(bot, next) }).to.deep.equal({ routeHosting: false, counted: freshCounts })
     })
   })
 })

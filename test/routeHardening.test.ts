@@ -1063,7 +1063,6 @@ describe('route hosting: merge review cases', function () {
   describe('M5d: trackOp', () => {
     it('a promise whose own then throws neither throws nor stays counted', async () => {
       const bot = {}
-      ;(reach as unknown as { countOps?: (b: object) => void }).countOps?.(bot)
       const p = Promise.resolve()
       ;(p as unknown as { then: () => never }).then = () => { throw new Error('then') }
       let thrown: unknown = null
@@ -1072,10 +1071,10 @@ describe('route hosting: merge review cases', function () {
       expect({ thrown, running: reach.opsRunning(bot) }).to.deep.equal({ thrown: null, running: false })
     })
 
-    it('pin: a bot of a default instance is never counted', () => {
+    it('counts a call on any bot, a default instance\'s too (round 2, R2)', () => {
       const bot = {}
       reach.trackOp(bot, new Promise<void>(() => {}))
-      expect(reach.opsRunning(bot)).to.equal(false)
+      expect(reach.opsRunning(bot)).to.equal(true)
     })
   })
 

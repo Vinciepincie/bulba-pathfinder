@@ -49,7 +49,7 @@ import type {
   ActionTable, ActivateOptions, BlockTarget, DigOptions, OpenOptions, PlaceOptions, WindowLike
 } from './actions/types.js'
 import type { ActionContext, DiggingBot } from './actions/context.js'
-import { bindLifecycle, countOps, fmt, opsRunning, resolveBlock, toVec3, inReach } from './actions/reach.js'
+import { bindLifecycle, fmt, opsRunning, resolveBlock, toVec3, inReach } from './actions/reach.js'
 import { throwIfAborted } from './actions/dig.js'
 import { GoalLookAtBlock, GoalNear } from './goals.js'
 import type { ComputePathOptions, PathfinderOptions, GoalDescriptor, PhysicsLike, GotoOptions, GaitDrive } from './types.js'
@@ -1182,7 +1182,6 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     /** Fires when the bot goes away, so that nothing keeps swinging or walking for an action. */
     const lifecycle = new AbortController()
     bindLifecycle(bot, lifecycle.signal)
-    if (opts.routeHosting === true) countOps(bot)
 
     async function acquireForAction (reason: string, signal: AbortSignal | undefined): Promise<InterruptHandle> {
       try {

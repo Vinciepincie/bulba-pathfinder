@@ -195,15 +195,9 @@ export async function settleAim (
 }
 
 const lifecycles = new WeakMap<object, AbortSignal>()
-/** Per bot: mineflayer calls of actions still running, also those an aborted action gave up on. */
+/** Per bot, whichever instance started them: mineflayer calls of actions still running, also those an aborted
+ * action gave up on. */
 const running = new WeakMap<object, number>()
-/** Bots of route-hosting instances: only their calls are counted. */
-const hosts = new WeakSet<object>()
-
-/** Counts this bot's action calls from now on (trackOp): its instance hosts routes. */
-export function countOps (bot: object): void {
-  hosts.add(bot)
-}
 
 /** Fires when the connection or the plugin is gone, and waits on this bot should give up. */
 export function bindLifecycle (bot: object, signal: AbortSignal): void {
@@ -217,7 +211,6 @@ export function opsRunning (bot: object): boolean {
 
 /** Counts a mineflayer call that can still write to the bot (opsRunning) until it settles. */
 export function trackOp (bot: object, op: PromiseLike<unknown>): void {
-  if (!hosts.has(bot)) return
   let done = false
   const settled = (): void => {
     if (done) return
