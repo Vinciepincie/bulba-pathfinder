@@ -197,6 +197,13 @@ export async function settleAim (
 const lifecycles = new WeakMap<object, AbortSignal>()
 /** Per bot: mineflayer calls of actions still running, also those an aborted action gave up on. */
 const running = new WeakMap<object, number>()
+/** Bots of route-hosting instances: only their calls are counted. */
+const hosts = new WeakSet<object>()
+
+/** Counts this bot's action calls from now on (trackOp): its instance hosts routes. */
+export function countOps (bot: object): void {
+  hosts.add(bot)
+}
 
 /** Fires when the connection or the plugin is gone, and waits on this bot should give up. */
 export function bindLifecycle (bot: object, signal: AbortSignal): void {
@@ -210,16 +217,21 @@ export function opsRunning (bot: object): boolean {
 
 /** Counts a mineflayer call that can still write to the bot (opsRunning) until it settles. */
 export function trackOp (bot: object, op: PromiseLike<unknown>): void {
-  // A thenable of the caller's is made a real promise first, so the count always comes down again.
-  let settles: Promise<unknown>
-  try {
-    settles = Promise.resolve(op)
-  } catch {
-    return
+  if (!hosts.has(bot)) return
+  let done = false
+  const settled = (): void => {
+    if (done) return
+    done = true
+    running.set(bot, (running.get(bot) ?? 1) - 1)
   }
   running.set(bot, (running.get(bot) ?? 0) + 1)
-  const settled = (): void => { running.set(bot, (running.get(bot) ?? 1) - 1) }
-  void settles.then(settled, settled)
+  try {
+    // A caller's thenable becomes a real promise; Promise's own then ignores one overridden on it.
+    Promise.prototype.then.call(Promise.resolve(op), settled, settled)
+  } catch {
+    // An op whose settling cannot be watched is not counted.
+    settled()
+  }
 }
 
 /**

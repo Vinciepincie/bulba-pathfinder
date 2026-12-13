@@ -14,6 +14,7 @@ import type { DriveableBot } from './helpers/fakeBot.js'
 import { flush, keepSharedWarn, makeRouteBot, scriptHost, times, ROUTE_OPTIONS } from './helpers/routeBot.js'
 import type { Pathfinder, RouteHost, RouteRefusedError, RouteStepInfo } from '../src/api.js'
 import type { PathfinderOptions } from '../src/types.js'
+import * as reach from '../src/actions/reach.js'
 
 function flat (): VoxelWorld {
   const world = new VoxelWorld({ x0: -8, y0: -12, z0: -8, x1: 24, y1: 30, z1: 24 })
@@ -902,6 +903,179 @@ describe('route hosting: merge review cases', function () {
       rb.port.write({ jump: true })
       await rb.pf.jumpOnce().catch(() => {})
       expect(rb.bot.controlState.jump).to.equal(true)
+    })
+  })
+
+  // Fourth round: a third review of the third round.
+  describe('M11d: a getter computePath reads', () => {
+    it('opens no route from an options.movements getter', async () => {
+      const rb = makeRouteBot(flat(), new Vec3(0.4, 0, 0.5))
+      const h = host()
+      let going: Promise<unknown> | null = null
+      const movements = rb.pf.movements
+      const options = {
+        get movements () {
+          if (going === null) going = rb.pf.followRoute(h).then(() => 'admitted', (e: { code?: string }) => e.code)
+          return movements
+        }
+      }
+      await rb.pf.computePath(new GoalBlock(8, 0, 0), options as never).catch(() => null)
+      h.finish()
+      expect({ how: await going, runs: h.runs }).to.deep.equal({ how: 'pf_busy', runs: 0 })
+    })
+
+    it('opens no route from its signal\'s aborted getter between two slices', async () => {
+      const rb = makeRouteBot(flat(), new Vec3(0.4, 0, 0.5))
+      // A slice every 32 nodes; the goal in the air keeps it searching.
+      rb.pf.tickTimeout = -1
+      const hows: Array<Promise<unknown>> = []
+      const hosts: Array<ReturnType<typeof host>> = []
+      let reads = 0
+      const signal = {
+        get aborted () {
+          reads++
+          if (reads > 1 && hows.length < 3) {
+            const h = host()
+            hosts.push(h)
+            hows.push(rb.pf.followRoute(h).then(() => 'admitted', (e: { code?: string }) => e.code))
+          }
+          return false
+        },
+        addEventListener: () => {},
+        removeEventListener: () => {}
+      }
+      await rb.pf.computePath(new GoalBlock(20, 6, 20), { signal: signal as never }).catch(() => null)
+      for (const h of hosts) h.finish()
+      const codes = await Promise.all(hows)
+      expect({ asked: codes.length > 1 && reads > 2, admitted: codes.filter(c => c === 'admitted').length }).to.deep.equal({ asked: true, admitted: 0 })
+    })
+  })
+
+  describe('M13d: pf work started by a getter during admission', () => {
+    it('a jumpOnce a controlState getter starts refuses the route it is inside', async () => {
+      const world = flat()
+      world.fill(13, 0, -1, 13, 8, -1, STONE)
+      world.fill(13, 0, 0, 13, 8, 0, LADDER_DRY)
+      const { bot, pf } = setup(world)
+      ;(bot as unknown as { waitForTicks: () => Promise<void> }).waitForTicks = async () => { await new Promise(resolve => setTimeout(resolve, 20)) }
+      pf.setGoal(new GoalBlock(12, 0, 0))
+      for (let i = 0; i < 8; i++) bot.tick()
+      bot.frozen = true
+      bot.entity.position.set(13.5, 2, 0.5)
+      bot.entity.onGround = false
+      bot.entity.velocity.set(0, 0, 0)
+      pf.stop()
+      bot.tick()
+      bot.entity.position.set(5.5, 0, 0.5)
+      bot.entity.onGround = true
+      bot.setControlState('sneak', false)
+      for (let i = 0; i < 3; i++) bot.tick()
+      let jumping: Promise<void> | null = null
+      const real = bot.controlState
+      bot.controlState = new Proxy(real, {
+        get (target, key) {
+          if (jumping === null && key === 'sneak') jumping = pf.jumpOnce().catch(() => {})
+          return Reflect.get(target, key)
+        }
+      })
+      const outer = host()
+      const going = pf.followRoute(outer).then(() => 'admitted', (e: { code?: string }) => e.code)
+      outer.finish()
+      const code = await going
+      bot.controlState = real
+      await jumping
+      expect({ started: jumping !== null, code }).to.deep.equal({ started: true, code: 'pf_busy' })
+    })
+  })
+
+  describe('M8d: the float jump after a reset of pf\'s own', () => {
+    it('setMovements lets go of the float claim with the key, so a jump pressed after it stays', async () => {
+      const world = flat()
+      world.fill(-8, 0, -8, 24, 8, 24, WATER)
+      const rb = makeRouteBot(world, new Vec3(0.4, 0, 0.5))
+      rb.pf.setGoal(new GoalBlock(12, 0, 0))
+      rb.tick(10)
+      rb.pf.stop()
+      const asked = rb.pf.interrupt('watcher', { exclusive: false })
+      rb.tick(2)
+      const handle = await asked
+      rb.tick(3)
+      handle.release()
+      rb.pf.setMovements(rb.pf.movements)
+      rb.bot.setControlState('jump', true)
+      for (let i = 0; i < 80; i++) rb.tick()
+      expect(rb.bot.controlState.jump).to.equal(true)
+    })
+
+    it('pin: a default instance reads no jump key in a shared pause in water', async () => {
+      const world = flat()
+      world.fill(-8, 0, -8, 24, 8, 24, WATER)
+      const { bot, pf } = setup(world, { hitboxPrecisionFix: false, useWorkerThreads: false })
+      pf.setGoal(new GoalBlock(12, 0, 0))
+      for (let i = 0; i < 10; i++) bot.tick()
+      const asked = pf.interrupt('watcher', { exclusive: false })
+      for (let i = 0; i < 3; i++) bot.tick()
+      const handle = await asked
+      const cs = bot.controlState as unknown as Record<string, boolean>
+      let jump = cs.jump
+      // Armed only around pf's own physicsTick listener: the fake physics reads the key too.
+      let armed = false
+      const on = (): void => { armed = true }
+      const off = (): void => { armed = false }
+      const emitter = bot as unknown as EventEmitter
+      emitter.prependListener('physicsTick', on)
+      emitter.on('physicsTick', off)
+      Object.defineProperty(cs, 'jump', {
+        get () { if (armed) throw new Error('jump getter'); return jump },
+        set (v: boolean) { jump = v },
+        configurable: true
+      })
+      let thrown: unknown = null
+      try { bot.tick() } catch (e) { thrown = e }
+      armed = false
+      emitter.removeListener('physicsTick', on)
+      emitter.removeListener('physicsTick', off)
+      Object.defineProperty(cs, 'jump', { value: jump, writable: true, configurable: true, enumerable: true })
+      handle.release()
+      expect({ thrown, jump }).to.deep.equal({ thrown: null, jump: true })
+    })
+  })
+
+  describe('M15d: jumpOnce with a route open', () => {
+    it('rejects with route_active and reads nothing of the bot first', async () => {
+      const rb = makeRouteBot(flat(), new Vec3(0.5, 0, 0.5))
+      const h = host()
+      const going = rb.pf.followRoute(h)
+      await flush()
+      Object.defineProperty(rb.bot, 'jumpQueued', { get () { throw new Error('jumpQueued getter') }, configurable: true })
+      let sync: unknown = null
+      let code: unknown = null
+      try {
+        code = await rb.pf.jumpOnce().then(() => 'ran', (e: { code?: string }) => e.code)
+      } catch (e) { sync = e }
+      delete (rb.bot as unknown as { jumpQueued?: boolean }).jumpQueued
+      h.finish()
+      await going
+      expect({ sync, code }).to.deep.equal({ sync: null, code: 'route_active' })
+    })
+  })
+
+  describe('M5d: trackOp', () => {
+    it('a promise whose own then throws neither throws nor stays counted', async () => {
+      const bot = {}
+      ;(reach as unknown as { countOps?: (b: object) => void }).countOps?.(bot)
+      const p = Promise.resolve()
+      ;(p as unknown as { then: () => never }).then = () => { throw new Error('then') }
+      let thrown: unknown = null
+      try { reach.trackOp(bot, p) } catch (e) { thrown = e }
+      await flush()
+      expect({ thrown, running: reach.opsRunning(bot) }).to.deep.equal({ thrown: null, running: false })
+    })
+
+    it('pin: a bot of a default instance is never counted', () => {
+      const bot = {}
+      reach.trackOp(bot, new Promise<void>(() => {}))
+      expect(reach.opsRunning(bot)).to.equal(false)
     })
   })
 })

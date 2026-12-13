@@ -49,7 +49,7 @@ import type {
   ActionTable, ActivateOptions, BlockTarget, DigOptions, OpenOptions, PlaceOptions, WindowLike
 } from './actions/types.js'
 import type { ActionContext, DiggingBot } from './actions/context.js'
-import { bindLifecycle, fmt, opsRunning, resolveBlock, toVec3, inReach } from './actions/reach.js'
+import { bindLifecycle, countOps, fmt, opsRunning, resolveBlock, toVec3, inReach } from './actions/reach.js'
 import { throwIfAborted } from './actions/dig.js'
 import { GoalLookAtBlock, GoalNear } from './goals.js'
 import type { ComputePathOptions, PathfinderOptions, GoalDescriptor, PhysicsLike, GotoOptions, GaitDrive } from './types.js'
@@ -907,6 +907,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     // A wait that failed leaves the jump key down: a hosting instance lets go of it before a route can open.
     pf.jumpOnce = (): Promise<void> => {
       if (opts.routeHosting !== true) return geometry.jumpOnce(bot)
+      if (route !== null) return Promise.reject(routeRefusedError('route_active', 'jumpOnce'))
       // A jump key or queued jump that was there before the call is someone else's: it stays.
       const held = (bot.controlState as unknown as Record<string, boolean>).jump === true
       const queued = (bot as unknown as { jumpQueued?: boolean }).jumpQueued === true
@@ -1032,9 +1033,13 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let floatJump = false
     /** Holds jump in water. A hosting instance with no goal claims the key (floatJump) only when it pressed it down. */
     function pressFloat (): void {
+      if (opts.routeHosting !== true) {
+        bot.setControlState('jump', true)
+        return
+      }
       const was = (bot.controlState as unknown as Record<string, boolean>).jump === true
       bot.setControlState('jump', true)
-      if (opts.routeHosting === true && !goalActive() && !was) floatJump = true
+      if (!goalActive() && !was) floatJump = true
     }
     /** Keys of this plugin's own past goal that idle ticks still write: a coast, a climb hold, a brake, a one-tick key. */
     function leftover (): boolean {
@@ -1175,6 +1180,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     /** Fires when the bot goes away, so that nothing keeps swinging or walking for an action. */
     const lifecycle = new AbortController()
     bindLifecycle(bot, lifecycle.signal)
+    if (opts.routeHosting === true) countOps(bot)
 
     async function acquireForAction (reason: string, signal: AbortSignal | undefined): Promise<InterruptHandle> {
       try {
@@ -2676,7 +2682,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       stateMovements.clearCollisionIndex()
       if (handedOver()) {
         // The holder's controls stay as they are.
-      } else if (clearStates && !coastIfFlying()) bot.clearControlStates()
+      } else if (clearStates && !coastIfFlying()) {
+        bot.clearControlStates()
+        // The float jump it let go of is no longer pf's: a press after this is someone else's.
+        floatJump = false
+      }
       // Even when retaining controls, release climb holds that could carry the body past the path.
       else if (!clearStates) releaseClimbHold()
       if (stopPathing) internalStop()
@@ -2774,6 +2784,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (route !== null) return 'route_active'
       if (ended !== null) return 'ended'
       if (aborted) return 'aborted'
+      // Read before the checks below: a getter it reads (the owner's controlState) can start pf work they then see.
+      const left = leftover()
       // Inside pf's own tick, stop or fall event its last work is still to come, and a route would hold it back.
       // A query's search slice (searching) is still running. An aborted action's mineflayer call (opsRunning) can still click.
       // A getter these checks read can call followRoute again (admitting).
@@ -2782,7 +2794,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (interrupts.wanted) return 'interrupt_wanted'
       if (guard?.active() === true) return 'fall_active'
       if (guard?.staged() === true || guard?.clickPending() === true) return 'fall_staged'
-      if (leftover()) return 'pf_leftover'
+      if (left) return 'pf_leftover'
       return null
     }
 
@@ -3145,26 +3157,29 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           : null
       ))
       for (;;) {
-        refuseInRoute('computePath', q.epoch)
-        if (signal?.aborted === true) throw abortReason(signal)
-        const raw = searchWork(() => solver.compute(pf.tickTimeout as number))
+        // The checks too: a getter of the signal can open no route between them and the slice.
+        const raw = searchWork(() => {
+          refuseInRoute('computePath', q.epoch)
+          if (signal?.aborted === true) throw abortReason(signal)
+          return solver.compute(pf.tickTimeout as number)
+        })
         if (raw.status !== 'partial') return raw
         await new Promise(resolve => setImmediate(resolve))
       }
     }
 
     pf.computePath = async (goal: Goal, options: ComputePathOptions = {}): Promise<ComputedPathResult> => {
-      refuseInRoute('computePath')
-      const epoch = routeEpoch
-      const signal = options.signal
-      if (signal?.aborted === true) throw abortReason(signal)
-      const movements = options.movements ?? stateMovements
-      // Its synchronous parts, setup included, are search work: a callback of theirs (the logger, the goal, fall
-      // recovery's inventory) can open no route. Only its awaits are not.
+      // Its synchronous parts, from its first read of options, are search work: a callback or getter of theirs (the
+      // options, the logger, the goal, fall recovery's inventory) can open no route. Only its awaits are not.
       let busy = true
       searching++
       const pause = (): void => { if (busy) { busy = false; searching-- } }
       try {
+        refuseInRoute('computePath')
+        const epoch = routeEpoch
+        const signal = options.signal
+        if (signal?.aborted === true) throw abortReason(signal)
+        const movements = options.movements ?? stateMovements
         movements.assertSupported(warn)
         // A copy: the bot keeps moving while this runs.
         const from = (options.from ?? bot.entity.position).clone()
