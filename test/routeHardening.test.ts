@@ -336,6 +336,39 @@ describe('route hosting: merge review cases', function () {
     })
   })
 
+  describe('M8: pf\'s own stop in deep water', () => {
+    it('ends its brake afloat on a route-hosting instance: the next route is admitted, pf\'s float key up', async () => {
+      const world = flat()
+      world.fill(-8, 0, -8, 24, 8, 24, WATER)
+      const rb = makeRouteBot(world, new Vec3(0.4, 0, 0.5))
+      rb.pf.setGoal(new GoalBlock(12, 0, 0))
+      rb.tick(10)
+      rb.pf.stop()
+      for (let i = 0; i < 300; i++) {
+        rb.tick()
+        if (i % 50 === 0) await flush()
+      }
+      let jumpAtRun: boolean | null = null
+      const code = await rb.pf.followRoute({ run: async () => { jumpAtRun = rb.bot.controlState.jump; return { ok: true } }, step: () => null })
+        .then(() => 'admitted', (err: { code?: string }) => err.code)
+      expect({ code, jumpAtRun, inWater: (rb.bot.entity as { isInWater?: boolean }).isInWater }).to.deep.equal({ code: 'admitted', jumpAtRun: false, inWater: true })
+    })
+
+    it('pin: a default instance still floats there with jump held, as before route hosting', async () => {
+      const world = flat()
+      world.fill(-8, 0, -8, 24, 8, 24, WATER)
+      const rb = makeRouteBot(world, new Vec3(0.4, 0, 0.5), { hitboxPrecisionFix: false, useWorkerThreads: false })
+      rb.pf.setGoal(new GoalBlock(12, 0, 0))
+      rb.tick(10)
+      rb.pf.stop()
+      for (let i = 0; i < 300; i++) {
+        rb.tick()
+        if (i % 50 === 0) await flush()
+      }
+      expect({ jump: rb.bot.controlState.jump, inWater: (rb.bot.entity as { isInWater?: boolean }).isInWater }).to.deep.equal({ jump: true, inWater: true })
+    })
+  })
+
   describe('M15: a jumpOnce that failed', () => {
     it('leaves no jump key of pf\'s down when the next route starts', async () => {
       const rb = makeRouteBot(flat(), new Vec3(0.5, 0, 0.5))

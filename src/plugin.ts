@@ -3607,6 +3607,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           const cs = bot.controlState as unknown as Record<string, boolean>
           const v = bot.entity.velocity
           const still = (bot.entity as { onGround?: boolean }).onGround === true && Math.hypot(v.x, v.z) < HOLD_STILL
+          // A hosting instance's brake also ends afloat with no drift left, and lets go of the float key it held.
+          if (settling && opts.routeHosting === true && (bot.entity as { isInWater?: boolean }).isInWater === true && Math.hypot(v.x, v.z) < HOLD_STILL) {
+            settling = false
+            if (cs.jump === true) bot.setControlState('jump', false)
+          }
           if (still || cs.forward === true || cs.back === true || cs.left === true || cs.right === true) settling = false
           if (!settling) {
             execBranch = 'idle'
