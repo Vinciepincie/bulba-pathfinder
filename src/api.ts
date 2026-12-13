@@ -247,7 +247,7 @@ export interface Pathfinder {
   /** Set a goal without waiting for it. A dynamic goal is followed as it moves. */
   setGoal: (goal: Goal | null, dynamic?: boolean) => void
   setMovements: (movements: Movements) => void
-  /** Stop within a tick. A goal in flight lands first. */
+  /** Stop within a tick. A goal in flight lands first. With a route open, aborts the route instead (see followRoute). */
   stop: () => void
   isMoving: () => boolean
   isMining: () => boolean

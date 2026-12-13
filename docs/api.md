@@ -54,6 +54,7 @@ const { pathfinder, Movements, goals } = require('bulba-pathfinder')
 Importing the package also types `bot.pathfinder` and its events on `bot.on` in TypeScript.
 
 The solver, snapshot and worker host are exported from `bulba-pathfinder/internals`. They carry no stability promise.
+Nor does `bot.pathfinder[Symbol.for('bulba-pathfinder.routeStats')]`, a counter the tests read.
 Environment variables starting with `PF_` are benchmark switches and traces, unsupported, and can change in any release.
 
 ## bot.pathfinder
@@ -178,7 +179,7 @@ Use a different [`Movements`](#movements). The current path is planned again.
 #### bot.pathfinder.stop()
 
 End the goal on the next tick and emit `path_stop`. A bot in the air keeps its controls until it lands. With no goal it
-does nothing.
+does nothing. With a route open it aborts the route instead (see [`followRoute`](#botpathfinderfollowroutehost-options)).
 
 #### bot.pathfinder.computePath(goal, [options])
 
@@ -226,7 +227,9 @@ instance created with `routeHosting: true`. `host` (a `RouteHost`) is `{ run(sig
 called once, at once, with an `AbortSignal` and the route's number, and its promise is the route. Each admitted route
 gets the next number, 1 for the instance's first, then 2, 3 and so on, never reused; a refused call takes none.
 `followRoute` resolves with exactly what `run` resolved, and rejects with `run`'s own error. `options.signal`: aborting
-it aborts the signal `run` was given; a value that is no `AbortSignal` is a `TypeError`, before anything opens.
+it aborts the signal `run` was given, even if an earlier listener stops the event's propagation; a value that is
+no `AbortSignal` is a `TypeError`, before anything opens. A `route_end` for a thrown value leaves out `detail`
+when that value cannot be turned into a string.
 
 `step()` is read after every physics tick while the route is open. Return the step that tick ran in
 (`{ i, kind, phase }`), also on the tick the program ended on, and `null` on the ticks a catch-up still runs after
@@ -238,7 +241,8 @@ of its keys and settles, without waiting for a tick if none comes. The route sta
 after a route plans on a fresh read of the world.
 
 The route's events (see [Events](#events)) are told on a microtask after the ticks they come from, never inside a
-tick, so a listener may call `stop()`: `pathfinder:route_start` once the route is admitted, `pathfinder:route_step`
+tick, so a listener may call `stop()`. A listener that throws is warned about through the `logger`, and the events
+after it still go: `pathfinder:route_start` once the route is admitted, `pathfinder:route_step`
 at each step's start and end, and `pathfinder:route_end` exactly once per admitted route, a failure, a throw and an
 abort included, before `followRoute`'s caller goes on. A step is a new `i` or `kind` from `step()`, so a phase change
 within a step is no new one; a step ends at the next step, at the first `null`, or with the route. Each event carries
@@ -251,7 +255,8 @@ after a `dispose()` and a new instance on the same bot, numbers start at 1 again
 While the route is open the pathfinder's tick writes no key, look, velocity or position and plans nothing, and a death
 does not end the route. [Fall recovery](#fall-recovery) stands aside in any mode, `'recover'` included: it keeps
 counting the fall but opens no episode and builds no table. A fall still going on when the route ends is the
-guard's again, with cause `airborne`, and the route's descent does not count as a fall of the next goal's. An
+guard's again, usually with cause `airborne` (`knockback` or `explosion` right after one), and the route's descent
+does not count as a fall of the next goal's. An
 interrupt asked for during a route, `force` and an expired `timeout` included, waits for the route to end and is
 granted on a tick after it, or by its timer once the route has ended if its `timeout` ran out in the route. On a
 route-hosting instance a pause writes nothing, not even jump in water, unless the pathfinder has something of its own
@@ -276,12 +281,12 @@ before `run` is called, writes nothing and clears nothing, with an error named `
 | `route_active` | A route is open |
 | `ended` | `dispose()` was called or the connection ended |
 | `aborted` | `options.signal` was already aborted |
-| `pf_busy` | A goal, a path or a solve of the pathfinder's own, a `settle`, `unstick`, `centreInCell` or `jumpOnce` still running, or a `dig`, `place`, `open` or `activate` (or a dig or door of its own walk) not yet settled. Also a call from a listener of one of its own events, such as `path_stop`, `goal_reached` or a fall event, or of an inventory or held-item change that putting a staged bucket back makes, before its last key writes: call after an `await` |
+| `pf_busy` | A goal, a path or a solve of the pathfinder's own, a `settle`, `unstick`, `centreInCell` or `jumpOnce` still running, or a `dig`, `place`, `open` or `activate` (or a dig or door of its own walk) not yet settled, also the mineflayer call of one that was aborted. Also a call from a listener of one of its own events, such as `path_stop`, `goal_reached` or a fall event, of an inventory or held-item change that putting a staged bucket back or a recovery's end makes, or from a callback of a search (an exclusion area, a goal) while it runs: call after an `await` |
 | `interrupt_held` | An interrupt is held |
 | `interrupt_wanted` | An interrupt request is waiting |
 | `fall_active` | A fall is being observed or recovered |
-| `fall_staged` | A bucket is staged for a planned clutch drop. It is put back by itself once the bot stands, no window is open, no exclusive interrupt is held (auto-eat's included) and no action of the pathfinder's is in flight: about 5 s after the drop did not come, or at once when `fallRecovery.mode` is `'off'` |
-| `pf_leftover` | The pathfinder still coasts, brakes, holds sneak on a climbable or has a one-tick key to release after its own last goal. A coast, a brake and a one-tick key end by themselves on later ticks; a climb hold lasts until sneak is released or the pathfinder's next goal |
+| `fall_staged` | A bucket is staged for a planned clutch drop, or the click putting one back awaits the server's answer (1.16.5 and older). It is put back by itself once the bot stands, no window is open, no exclusive interrupt is held (auto-eat's included) and no action of the pathfinder's is in flight: about 5 s after the drop did not come, or at once when `fallRecovery.mode` is `'off'` |
+| `pf_leftover` | The pathfinder still coasts, brakes, holds sneak on a climbable or has a one-tick key to release after its own last goal. A coast, a brake and a one-tick key end by themselves on later ticks; a brake in water ends once the drift is gone, and lets go of the jump it held. A climb hold lasts until sneak is released or the pathfinder's next goal |
 
 The types are exported from the package: `RouteHost`, `RouteStepInfo`, `RouteRunResult`, `FollowRouteOptions`,
 `RouteRefusedError` and `RouteRefusedCode`, `RouteAbortedError` and `RouteAbortReason`, and the event payloads
@@ -289,7 +294,8 @@ The types are exported from the package: `RouteHost`, `RouteStepInfo`, `RouteRun
 
 #### bot.pathfinder.dispose()
 
-Stop any goal, end pending actions and interrupts, remove every listener and take `bot.pathfinder` off the bot.
+Stop any goal, end pending actions and interrupts, remove every listener and take `bot.pathfinder` off the bot. With a
+route still open, the [auto-eat adapter](#auto-eat) is suspended until that route has closed.
 
 #### bot.pathfinder.isMoving(), isMining(), isBuilding()
 
@@ -552,7 +558,9 @@ no `goto` rejects, and the walk resumes from the same node on release. Requests 
 - `exclusive` (default `true`): `false` is for an observer that only needs the bot to stand still, and can share.
 - `signal`: cancels a request still waiting.
 
-No option overrides another exclusive holder, so the wait can be longer than `timeout`. A dig or door the path had
+No option overrides another exclusive holder, so the wait can be longer than `timeout`. Nor does any override an open
+[route](#botpathfinderfollowroutehost-options): every request, `force` and an expired `timeout` included, waits for
+it to end. A dig or door the path had
 started is abandoned when a request is granted in its middle.
 
 While an exclusive request is held, every control is yours: the executor releases its keys and writes none until the
@@ -583,7 +591,7 @@ bot.on('pathfinder:fall_finish', (o) => console.log(`lost ${o.damage} health`))
 |---|---|
 | `'observe'` (default) | Reports the fall and writes nothing. `info.plan` says what `'recover'` would do, with `executed: false`. |
 | `'recover'` | Also steers in the air toward the cheapest landing it can reach (water, a higher block, slime, hay), and uses a fall breaker from the inventory just before landing. It takes the controls from the path and from the auto-eat adapter, and hands them back on landing. An exclusive interrupt of your own keeps its controls: recovery then only reports. |
-| `'off'` | Nothing. A bucket already staged for a planned clutch drop is put back on the first tick the bot stands, with no exclusive interrupt held (auto-eat's included), no action of the pathfinder's in flight and no window open, once the server has confirmed the staging click (1.16.5 and older wait for it, at most 5 s). |
+| `'off'` | Nothing. A bucket already staged for a planned clutch drop is put back on the first tick the bot stands with no exclusive interrupt of yours held, once the server has confirmed the staging click (1.16.5 and older wait for it, at most 5 s). See [clutch drops](#planned-clutch-drops) for a window open then, and for a route-hosting instance. |
 
 In `'recover'` mode a recovery ends a `dig`, `place`, `open` or `activate` in progress with an abort error, and the
 path is planned again from where the bot landed (`path_reset`, reason `'fall'`).
@@ -670,8 +678,10 @@ Such a drop is only planned with a usable water-type bucket (through `items` and
 solid ground, and outside the Nether. The drop costs its height plus `clutchCost`, so a staircase still wins unless the
 drop saves real distance. The executor puts the bucket in hand before stepping off, places the water, and takes it back
 before walking on. A bucket put in hand for a drop that does not follow goes back about 5 s later, or at once in `'off'`
-mode, in both cases once no window is open; the slot held before is selected again only if staging selected another
-and that one is still selected. A partial path never ends past such a drop. The planner cannot tell a full block that
+mode, once the bot stands and no exclusive interrupt of yours is held, and the slot held before is selected again. With
+a window open then, the bucket stays where it is. On a route-hosting instance the put-back also waits until no window is
+open, no exclusive interrupt (auto-eat's included) is held and no action of the pathfinder's is in flight, and the slot
+held before is selected again only if staging selected another and that one is still selected. A partial path never ends past such a drop. The planner cannot tell a full block that
 holds water (leaves, a top slab) from stone, so a drop onto one is planned, then refused before stepping off
 (`path_reset`, reason `'clutch_unfit'`), and the path is planned again without that landing.
 
