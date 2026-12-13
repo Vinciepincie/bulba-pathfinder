@@ -126,13 +126,25 @@ const HOLD_KEYS: ReadonlyArray<{ forward?: boolean, back?: boolean, sneak?: bool
 const HOLD_STILL = 1e-3
 
 const abortedGetter = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'aborted')?.get
-/** A real AbortSignal's aborted flag, read by AbortSignal's own getter so no caller code runs; null for anything else. */
+const reasonGetter = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'reason')?.get
+/** A real AbortSignal's aborted flag, read by AbortSignal's own getter so no caller code runs; null for anything else.
+ * The getter only checks for an internal field, which a spread copies: the prototype must be AbortSignal's too. */
 function signalAborted (signal: unknown): boolean | null {
   try {
+    if (!Object.prototype.isPrototypeOf.call(AbortSignal.prototype, signal as object)) return null
     if (abortedGetter !== undefined) return abortedGetter.call(signal) === true
-    return signal instanceof AbortSignal ? signal.aborted : null
+    return (signal as AbortSignal).aborted
   } catch {
     return null
+  }
+}
+
+/** A signal's abort reason by AbortSignal's own getter; what reading it threw, if it throws. */
+function signalReason (signal: AbortSignal): unknown {
+  try {
+    return reasonGetter !== undefined ? reasonGetter.call(signal) : signal.reason
+  } catch (error) {
+    return error
   }
 }
 
@@ -2800,14 +2812,14 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     /** followRoute calls running their checks: more than one is a getter the checks read calling it again. */
     let admitting = 0
     /** Why a route cannot open now. Leftovers are refused, never cleared, so they stay visible. */
-    function routeRefusal (aborted: boolean): RouteRefusedCode | null {
+    function routeRefusal (aborted: () => boolean): RouteRefusedCode | null {
       if (opts.routeHosting !== true) return 'route_hosting_off'
-      // Read before the checks below: a getter it reads (the owner's controlState) can start pf work, or a dispose,
-      // that they then see.
+      // Read before the checks below: a getter it reads (the owner's controlState) can start pf work, a dispose or an
+      // abort, that they then see.
       const left = leftover()
       if (route !== null) return 'route_active'
       if (ended !== null) return 'ended'
-      if (aborted) return 'aborted'
+      if (aborted()) return 'aborted'
       // Inside pf's own tick, stop or fall event its last work is still to come, and a route would hold it back.
       // A query's search slice (searching) is still running. An aborted action's mineflayer call (opsRunning) can still click.
       // A getter these checks read can call followRoute again (admitting).
@@ -2850,9 +2862,9 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (typeof host?.run !== 'function' || typeof host.step !== 'function') throw new TypeError('followRoute needs a host with run and step')
       // Read once: a getter could answer differently the second time.
       const signal = options.signal ?? undefined
-      // Read once, before the checks: AbortSignal's own getter, which a Proxy can still trap, runs no more after them.
-      const aborted = signal === undefined ? false : signalAborted(signal)
-      if (aborted === null) throw new TypeError('followRoute needs an AbortSignal as its signal')
+      // AbortSignal's own getter, which a Proxy can still trap: a brand check first, then read again where it counts.
+      if (signal !== undefined && signalAborted(signal) === null) throw new TypeError('followRoute needs an AbortSignal as its signal')
+      const aborted = (): boolean => signal !== undefined && signalAborted(signal) === true
       // Checked and reserved in this call, before any await: a second caller sees the session at once.
       let refused: RouteRefusedCode | null
       admitting++
@@ -2873,13 +2885,15 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       cachedSnapshot = null
       pendingPatches.length = 0
       tellRoute('pathfinder:route_start', { route: id })
-      const onAbort = (): void => { session.abort.abort(signal?.reason) }
+      const onAbort = (): void => { if (signal !== undefined) session.abort.abort(signalReason(signal)) }
       let end: RouteEndEvent | null = null
       let unlisten: Disposable | null = null
       try {
         // Inside the try: a signal that throws here still ends the session it reserved. addAbortListener's listener
         // runs even after an earlier one stops the event's propagation.
         if (signal !== undefined) unlisten = addAbortListener(signal, onAbort)
+        // An abort since admission (a getter the listener's setup read) reaches run's signal before run starts.
+        if (aborted()) onAbort()
         const value = await host.run(session.abort.signal, id)
         end = routeEndOf(id, value, routeStats.ticks)
         return value

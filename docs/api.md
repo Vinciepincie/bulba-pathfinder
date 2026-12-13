@@ -228,7 +228,9 @@ called once, at once, with an `AbortSignal` and the route's number, and its prom
 gets the next number, 1 for the instance's first, then 2, 3 and so on, never reused; a refused call takes none.
 `followRoute` resolves with exactly what `run` resolved, and rejects with `run`'s own error. `options.signal`: aborting
 it aborts the signal `run` was given, even if an earlier listener stops the event's propagation. `null` is the same
-as no signal; any other value that is no `AbortSignal` is a `TypeError`, before anything opens. A `route_end` for a thrown value leaves out `detail`
+as no signal; any other value that is no `AbortSignal` is a `TypeError`, before anything opens. It is checked by its
+prototype and by `AbortSignal`'s own `aborted` getter, so a signal from another realm or a polyfill is one too; an
+object forged to pass both is not caught. A `route_end` for a thrown value leaves out `detail`
 when that value cannot be turned into a string.
 
 `step()` is read after every physics tick while the route is open. Return the step that tick ran in

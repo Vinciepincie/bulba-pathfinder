@@ -6,7 +6,7 @@ import prismarineItem from 'prismarine-item'
 import { createPathfinder } from '../src/plugin.js'
 import { Movements } from '../src/movements.js'
 import { GoalBlock } from '../src/goals.js'
-import { VoxelWorld, STONE, WATER, applyProfile, mcData } from './helpers/voxelWorld.js'
+import { VoxelWorld, STONE, WATER, LADDER_DRY, applyProfile, mcData } from './helpers/voxelWorld.js'
 import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
 import type { DriveableBot } from './helpers/fakeBot.js'
 import { autoEatIntegration } from '../src/integrations/autoEat.js'
@@ -457,6 +457,81 @@ describe('route hosting: merge review round 2', function () {
       await going.catch(() => {})
       const later = await ae.eatNow()
       expect({ ate, later, bites }).to.deep.equal({ ate: false, later: true, bites: [null] })
+    })
+  })
+
+  describe('R10: the signal option', () => {
+    it('a plain object spread from a real signal is a TypeError, before anything opens', async () => {
+      const { pf } = setup(flat())
+      const fake = { ...new AbortController().signal, aborted: false, addEventListener () {}, removeEventListener () {} }
+      const h = host()
+      let error: unknown = null
+      try {
+        const going = pf.followRoute(h, { signal: fake as unknown as AbortSignal })
+        h.finish()
+        await going
+      } catch (e) { error = e }
+      expect({ type: error instanceof TypeError, runs: h.runs }).to.deep.equal({ type: true, runs: 0 })
+    })
+
+    it('a reason getter that throws still aborts the host, and throws nothing out of the process', async () => {
+      const { pf } = setup(flat())
+      const theirs = process.listeners('uncaughtException')
+      process.removeAllListeners('uncaughtException')
+      const seen: string[] = []
+      const count = (e: Error): void => { seen.push(e.message) }
+      process.on('uncaughtException', count)
+      const ac = new AbortController()
+      Object.defineProperty(ac.signal, 'reason', { get () { throw new Error('reason getter') }, configurable: true })
+      let hostSignal: AbortSignal | null = null
+      let done: () => void = () => {}
+      const going = pf.followRoute({
+        run: async (s: AbortSignal) => { hostSignal = s; await new Promise<void>(resolve => { done = resolve }); return { ok: true } },
+        step: (): RouteStepInfo | null => null
+      }, { signal: ac.signal })
+      try {
+        ac.abort(new Error('caller stops'))
+        await new Promise(resolve => setTimeout(resolve, 10))
+      } finally {
+        process.removeListener('uncaughtException', count)
+        for (const l of theirs) process.on('uncaughtException', l)
+      }
+      const aborted = (hostSignal as AbortSignal | null)?.aborted
+      done()
+      await going.catch(() => {})
+      expect({ seen, aborted }).to.deep.equal({ seen: [], aborted: true })
+    })
+
+    it('a signal aborted by a getter admission reads (the owner\'s sneak) refuses the route aborted', async () => {
+      const world = flat()
+      world.fill(13, 0, -1, 13, 8, -1, STONE)
+      world.fill(13, 0, 0, 13, 8, 0, LADDER_DRY)
+      const { bot, pf } = setup(world)
+      pf.setGoal(new GoalBlock(12, 0, 0))
+      for (let i = 0; i < 8; i++) bot.tick()
+      bot.frozen = true
+      bot.entity.position.set(13.5, 2, 0.5)
+      bot.entity.onGround = false
+      bot.entity.velocity.set(0, 0, 0)
+      pf.stop()
+      bot.tick()
+      bot.entity.position.set(5.5, 0, 0.5)
+      bot.entity.onGround = true
+      bot.setControlState('sneak', false)
+      for (let i = 0; i < 3; i++) bot.tick()
+      const ac = new AbortController()
+      const real = bot.controlState
+      bot.controlState = new Proxy(real, {
+        get (target, key) {
+          if (key === 'sneak') ac.abort(new Error('caller stops'))
+          return Reflect.get(target, key)
+        }
+      })
+      let hostAbortedAtRun: boolean | null = null
+      const code = await pf.followRoute({ run: async (s: AbortSignal) => { hostAbortedAtRun = s.aborted; return { ok: true } }, step: () => null }, { signal: ac.signal })
+        .then(() => 'admitted', (e: { code?: string }) => e.code)
+      bot.controlState = real
+      expect({ code, hostAbortedAtRun }).to.deep.equal({ code: 'aborted', hostAbortedAtRun: null })
     })
   })
 
