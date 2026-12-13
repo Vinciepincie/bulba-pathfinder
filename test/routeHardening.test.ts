@@ -83,6 +83,68 @@ const bucketAt = (slot: number): { slot: number, name: string } => {
 describe('route hosting: merge review cases', function () {
   this.timeout(30000)
 
+  describe('M1: a climb hold whose sneak someone else let go of', () => {
+    /** pf stops on a ladder (its climb hold sneaks); the owner takes the body off it and lets go of sneak. */
+    function climbHoldThenOwner (): { bot: DriveableBot, pf: Pathfinder } {
+      const world = flat()
+      world.fill(13, 0, -1, 13, 8, -1, STONE)
+      world.fill(13, 0, 0, 13, 8, 0, LADDER_DRY)
+      const { bot, pf } = setup(world)
+      pf.setGoal(new GoalBlock(12, 0, 0))
+      for (let i = 0; i < 8; i++) bot.tick()
+      bot.frozen = true
+      bot.entity.position.set(13.5, 2, 0.5)
+      bot.entity.onGround = false
+      bot.entity.velocity.set(0, 0, 0)
+      pf.stop()
+      bot.tick()
+      expect(bot.controlState.sneak).to.equal(true)
+      bot.entity.position.set(5.5, 0, 0.5)
+      bot.entity.onGround = true
+      bot.setControlState('sneak', false)
+      for (let i = 0; i < 3; i++) bot.tick()
+      return { bot, pf }
+    }
+
+    /** Route 1, admitted, ends with the owner's sneak down (a builder's edge sneak). */
+    async function routeEndingSneaking (bot: DriveableBot, pf: Pathfinder): Promise<void> {
+      const h = host(() => { bot.setControlState('sneak', true) })
+      const going = pf.followRoute(h)
+      expect(h.runs).to.equal(1)
+      h.finish()
+      await going
+      await flush()
+      expect(bot.controlState.sneak).to.equal(true)
+    }
+
+    it('admits route 2 after route 1 ended sneaking', async () => {
+      const { bot, pf } = climbHoldThenOwner()
+      await routeEndingSneaking(bot, pf)
+      bot.tick()
+      expect(await ask(pf)).to.equal('admitted')
+    })
+
+    it('an interrupt granted between routes writes nothing to the owner\'s sneaking body', async () => {
+      const { bot, pf } = climbHoldThenOwner()
+      await routeEndingSneaking(bot, pf)
+      bot.entity.velocity.set(0.05, 0, 0.02)
+      const spy = spyWrites(bot)
+      const asked = pf.interrupt('test')
+      bot.tick()
+      const handle = await asked
+      spy.restore()
+      expect({ active: handle.active, sneak: bot.controlState.sneak, writes: spy.count() }).to.deep.equal({ active: true, sneak: true, writes: 0 })
+      handle.release()
+    })
+
+    it('a death between routes keeps the owner\'s sneak', async () => {
+      const { bot, pf } = climbHoldThenOwner()
+      await routeEndingSneaking(bot, pf)
+      bot.emit('death')
+      expect(bot.controlState.sneak).to.equal(true)
+    })
+  })
+
   describe('M15: a jumpOnce that failed', () => {
     it('leaves no jump key of pf\'s down when the next route starts', async () => {
       const rb = makeRouteBot(flat(), new Vec3(0.5, 0, 0.5))
