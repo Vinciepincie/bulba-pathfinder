@@ -334,6 +334,50 @@ describe('route hosting: merge review round 2', function () {
     })
   })
 
+  describe('R8: a dig given up on whose mineflayer dig still runs', () => {
+    it('refuses a route pf_busy until that dig settles, so its write never lands in a route', async () => {
+      const world = flat()
+      world.fill(1, 0, 0, 1, 0, 0, STONE)
+      const bot = makeDriveableBot(world, new Vec3(0.5, 0, 0.5))
+      Object.assign(bot.physics, { playerHalfWidth: 0.3, playerHeight: 1.8 })
+      let go: () => void = () => {}
+      let entered = false
+      const writes: Array<number | null> = []
+      let pf: Pathfinder | null = null
+      // A mineflayer dig that neither stopDigging nor its own timer settles: it finishes later, and writes then.
+      Object.assign(bot, {
+        dig: async () => {
+          entered = true
+          await new Promise<void>(resolve => { go = resolve })
+          writes.push(pf?.openRoute ?? null)
+        },
+        digTime: () => 10
+      })
+      bot.loadPlugin(createPathfinder({ physicsFactory: () => makeFakePhysics(world, bot), ...ROUTE_OPTIONS }) as unknown as (b: unknown) => void)
+      pf = (bot as unknown as { pathfinder: Pathfinder }).pathfinder
+      pf.setMovements(applyProfile(new Movements(bot as never) as never) as unknown as Movements)
+      const pump = setInterval(() => { bot.tick() }, 5)
+      try {
+        const cancel = new AbortController()
+        const digging = pf.dig(new Vec3(1, 0, 0), { approach: false, signal: cancel.signal, pacing: 'none' } as never).then(() => 'done', (e: Error) => e.name)
+        for (let i = 0; i < 400 && !entered; i++) await new Promise(resolve => setTimeout(resolve, 5))
+        expect(entered, 'bot.dig started').to.equal(true)
+        cancel.abort()
+        await digging
+        // The swing's own timeout (10 ms + its 2 s slack) runs out too.
+        await new Promise(resolve => setTimeout(resolve, 2300))
+      } finally {
+        clearInterval(pump)
+      }
+      const h = host()
+      const going = pf.followRoute(h).then(() => 'admitted', (e: { code?: string }) => e.code)
+      go()
+      await flush()
+      h.finish()
+      expect({ how: await going, writes }).to.deep.equal({ how: 'pf_busy', writes: [null] })
+    })
+  })
+
   describe('R4: getPathFromTo\'s arity', () => {
     it('pin: is 3, as before route hosting (movements, startPos, goal; options optional)', () => {
       const { pf } = setup(flat(), DEFAULT)

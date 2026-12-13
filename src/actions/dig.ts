@@ -6,7 +6,7 @@ import type { ActionContext } from './context.js'
 import { tpsScale } from './pacing.js'
 import {
   cellCentre, fmt, inReach, pickFace, reachToCell, eyePos,
-  settleAim, settleGrounded, waitTicks
+  settleAim, settleGrounded, trackOp, waitTicks
 } from './reach.js'
 
 /** How far the bot may drift mid-dig before the swing is abandoned. */
@@ -254,7 +254,10 @@ async function swingWatched (
   let digError: unknown = null
   try {
     ctx.pacer.noteAction(bot.heldItem?.name ?? null)
-    await withTimeout(ctx.rawDig(block, true, face), budget, () => {
+    const swing = ctx.rawDig(block, true, face)
+    // Its own timeout gives up on it, not the dig itself: counted until it settles (opsRunning).
+    trackOp(bot, swing)
+    await withTimeout(swing, budget, () => {
       abort('dig timed out')
     })
   } catch (err) {
