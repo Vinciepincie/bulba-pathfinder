@@ -774,4 +774,134 @@ describe('route hosting: merge review cases', function () {
       expect({ whileClicking, heldAtClick, after: held }).to.deep.equal({ whileClicking: [2], heldAtClick: [2], after: [2, 0] })
     })
   })
+
+  // Third round: a second review of the second round.
+  describe('M11c: a callback of a query\'s setup', () => {
+    it('opens no route from fall recovery\'s inventory read while computePath sets up its search', async () => {
+      const rb = makeRouteBot(flat(), new Vec3(0.4, 0, 0.5))
+      const slots: Array<{ slot: number, name: string } | null> = new Array(46).fill(null)
+      slots[20] = bucketAt(20)
+      Object.assign(rb.bot, { inventory: { slots, items: () => slots.filter(x => x !== null) } })
+      const h = host()
+      let going: Promise<unknown> | null = null
+      rb.pf.fallRecovery.mode = 'recover'
+      rb.pf.fallRecovery.inventory = () => {
+        if (going === null) going = rb.pf.followRoute(h).then(() => 'admitted', (e: { code?: string }) => e.code)
+        return slots
+      }
+      rb.pf.movements.maxClutchDropDown = 30
+      const status = await rb.pf.computePath(new GoalBlock(8, 0, 0)).then(r => r.status, (e: { code?: string }) => e.code)
+      h.finish()
+      expect({ asked: going !== null, how: await going, runs: h.runs, status }).to.deep.equal({ asked: true, how: 'pf_busy', runs: 0, status: 'success' })
+    })
+  })
+
+  describe('M13c: a getter read during admission (a Proxy around controlState)', () => {
+    it('cannot open a second route inside admission either', async () => {
+      const world = flat()
+      world.fill(13, 0, -1, 13, 8, -1, STONE)
+      world.fill(13, 0, 0, 13, 8, 0, LADDER_DRY)
+      const { bot, pf } = setup(world)
+      pf.setGoal(new GoalBlock(12, 0, 0))
+      for (let i = 0; i < 8; i++) bot.tick()
+      bot.frozen = true
+      bot.entity.position.set(13.5, 2, 0.5)
+      bot.entity.onGround = false
+      bot.entity.velocity.set(0, 0, 0)
+      pf.stop()
+      bot.tick()
+      bot.entity.position.set(5.5, 0, 0.5)
+      bot.entity.onGround = true
+      bot.setControlState('sneak', false)
+      for (let i = 0; i < 3; i++) bot.tick()
+      const events: string[] = []
+      bot.on('pathfinder:route_start' as never, ((e: { route: number }) => { events.push(`start(${e.route})`) }) as never)
+      bot.on('pathfinder:route_end' as never, ((e: { route: number }) => { events.push(`end(${e.route})`) }) as never)
+      const inner = host()
+      let innerGoing: Promise<End> | null = null
+      let armed = true
+      const real = bot.controlState
+      bot.controlState = new Proxy(real, {
+        get (target, key) {
+          if (armed && key === 'sneak') {
+            armed = false
+            innerGoing = pf.followRoute(inner)
+          }
+          return Reflect.get(target, key)
+        }
+      })
+      const outer = host()
+      const outerGoing = pf.followRoute(outer).catch(() => null)
+      inner.finish()
+      outer.finish()
+      await Promise.allSettled([innerGoing, outerGoing].filter(p => p !== null))
+      await flush()
+      bot.controlState = real
+      const starts = events.filter(e => e.startsWith('start')).length
+      expect({ balanced: starts === events.length - starts, ran: inner.runs + outer.runs, starts }).to.deep.equal({ balanced: true, ran: 1, starts: 1 })
+    })
+  })
+
+  describe('M5c: pf.open on a default instance', () => {
+    it('pin: opens as before with a read-only activateBlock (the default path calls openBlock as it is)', async () => {
+      const rb = makeRouteBot(flat(), new Vec3(0.4, 0, 0.5), { hitboxPrecisionFix: false, useWorkerThreads: false })
+      const bot = rb.bot as unknown as { emit: (e: string, ...a: unknown[]) => boolean, once: (e: string, l: (...a: unknown[]) => void) => void, activateBlock: (...a: unknown[]) => Promise<void>, openBlock: (...a: unknown[]) => Promise<unknown> }
+      const win = { id: 1, close: () => {} }
+      Object.defineProperty(bot, 'activateBlock', { value: async () => { setImmediate(() => { bot.emit('windowOpen', win) }) }, writable: false, configurable: true })
+      bot.openBlock = async (...a: unknown[]) => {
+        void bot.activateBlock(...a)
+        return await new Promise(resolve => { bot.once('windowOpen', resolve) })
+      }
+      let result = ''
+      const opening = rb.pf.open(new Vec3(1, -1, 0), { approach: false }).then(() => { result = 'done' }, (e: Error) => { result = `${e.name}: ${e.message}` })
+      for (let i = 0; i < 200 && result === ''; i++) {
+        rb.tick()
+        await new Promise(resolve => setTimeout(resolve, 5))
+      }
+      await opening
+      expect(result).to.equal('done')
+    })
+  })
+
+  describe('M8c: a shared pause in water right after pf\'s own stop', () => {
+    it('lets go of the jump the pause held once the brake ends', async () => {
+      const world = flat()
+      world.fill(-8, 0, -8, 24, 8, 24, WATER)
+      const rb = makeRouteBot(world, new Vec3(0.4, 0, 0.5))
+      rb.pf.setGoal(new GoalBlock(12, 0, 0))
+      rb.tick(10)
+      rb.pf.stop()
+      const asked = rb.pf.interrupt('watcher', { exclusive: false })
+      rb.tick(2)
+      const handle = await asked
+      for (let i = 0; i < 80; i++) rb.tick()
+      handle.release()
+      rb.tick(3)
+      let jumpAtRun: boolean | null = null
+      const code = await rb.pf.followRoute({ run: async () => { jumpAtRun = rb.bot.controlState.jump; return { ok: true } }, step: () => null })
+        .then(() => 'admitted', (err: { code?: string }) => err.code)
+      expect({ code, jumpAtRun }).to.deep.equal({ code: 'admitted', jumpAtRun: false })
+    })
+  })
+
+  describe('M15c: jumpOnce\'s bookkeeping', () => {
+    it('pin: a default instance reads no jumpQueued, so a getter that throws there changes nothing', async () => {
+      const { bot, pf } = setup(flat(), { hitboxPrecisionFix: false, useWorkerThreads: false })
+      Object.defineProperty(bot, 'jumpQueued', { get () { throw new Error('jumpQueued getter') }, configurable: true })
+      ;(bot as unknown as { waitForTicks: () => Promise<void> }).waitForTicks = async () => {}
+      let sync: unknown = null
+      let p: Promise<void> | null = null
+      try { p = pf.jumpOnce() } catch (e) { sync = e }
+      await p
+      expect(sync).to.equal(null)
+    })
+
+    it('a failed jumpOnce on a hosting instance keeps a jump someone else already held', async () => {
+      const rb = makeRouteBot(flat(), new Vec3(0.5, 0, 0.5))
+      ;(rb.bot as unknown as { waitForTicks: () => Promise<void> }).waitForTicks = async () => { throw new Error('the bot went away') }
+      rb.port.write({ jump: true })
+      await rb.pf.jumpOnce().catch(() => {})
+      expect(rb.bot.controlState.jump).to.equal(true)
+    })
+  })
 })

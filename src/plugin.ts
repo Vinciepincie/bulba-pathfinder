@@ -906,10 +906,12 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     pf.centreInCell = (cell: Vec3, tolerance?: number) => helper('centreInCell', () => geometry.centreInCell(bot, cell, tolerance))
     // A wait that failed leaves the jump key down: a hosting instance lets go of it before a route can open.
     pf.jumpOnce = (): Promise<void> => {
+      if (opts.routeHosting !== true) return geometry.jumpOnce(bot)
+      // A jump key or queued jump that was there before the call is someone else's: it stays.
+      const held = (bot.controlState as unknown as Record<string, boolean>).jump === true
       const queued = (bot as unknown as { jumpQueued?: boolean }).jumpQueued === true
       return helper('jumpOnce', () => geometry.jumpOnce(bot), () => {
-        bot.setControlState('jump', false)
-        // Pressing jump queued one for the next tick: drop it, unless it was queued before.
+        if (!held) bot.setControlState('jump', false)
         if (!queued && 'jumpQueued' in bot) (bot as unknown as { jumpQueued: boolean }).jumpQueued = false
       })
     }
@@ -1028,6 +1030,12 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let settling = false
     /** A hosting instance's brake pressed jump in water: it lets go of it when the brake ends. */
     let floatJump = false
+    /** Holds jump in water. A hosting instance with no goal claims the key (floatJump) only when it pressed it down. */
+    function pressFloat (): void {
+      const was = (bot.controlState as unknown as Record<string, boolean>).jump === true
+      bot.setControlState('jump', true)
+      if (opts.routeHosting === true && !goalActive() && !was) floatJump = true
+    }
     /** Keys of this plugin's own past goal that idle ticks still write: a coast, a climb hold, a brake, a one-tick key. */
     function leftover (): boolean {
       // A climb hold is only its sneak key: once someone else lets go of that, nothing of it is left.
@@ -1141,7 +1149,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         return typeof tps === 'function' ? tps.call(bot) : null
       },
       bestHarvestTool: (block) => (pf.bestHarvestTool as (b: unknown) => unknown)(block),
-      approach: approachBlock
+      approach: approachBlock,
+      hosting: opts.routeHosting === true
     }
 
     /** Shared interaction table; replacing an entry also changes executor interactions. */
@@ -2757,6 +2766,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       return gotoImpl(goal, options)
     }
 
+    /** followRoute calls running their checks: more than one is a getter the checks read calling it again. */
+    let admitting = 0
     /** Why a route cannot open now. Leftovers are refused, never cleared, so they stay visible. */
     function routeRefusal (aborted: boolean): RouteRefusedCode | null {
       if (opts.routeHosting !== true) return 'route_hosting_off'
@@ -2765,7 +2776,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (aborted) return 'aborted'
       // Inside pf's own tick, stop or fall event its last work is still to come, and a route would hold it back.
       // A query's search slice (searching) is still running. An aborted action's mineflayer call (opsRunning) can still click.
-      if (goalActive() || helping > 0 || acting > 0 || searching > 0 || opsRunning(bot) || inTick || stopping > 0 || guard?.inEvent() === true) return 'pf_busy'
+      // A getter these checks read can call followRoute again (admitting).
+      if (admitting > 1 || goalActive() || helping > 0 || acting > 0 || searching > 0 || opsRunning(bot) || inTick || stopping > 0 || guard?.inEvent() === true) return 'pf_busy'
       if (interrupts.paused) return 'interrupt_held'
       if (interrupts.wanted) return 'interrupt_wanted'
       if (guard?.active() === true) return 'fall_active'
@@ -2808,7 +2820,13 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const aborted = signal === undefined ? false : signalAborted(signal)
       if (aborted === null) throw new TypeError('followRoute needs an AbortSignal as its signal')
       // Checked and reserved in this call, before any await: a second caller sees the session at once.
-      const refused = routeRefusal(aborted)
+      let refused: RouteRefusedCode | null
+      admitting++
+      try {
+        refused = routeRefusal(aborted)
+      } finally {
+        admitting--
+      }
       if (refused !== null) throw routeRefusedError(refused)
       // An admitted route's number: one per route, never reused; a refusal above takes none.
       const id = ++routeEpoch
@@ -2940,7 +2958,20 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       })
     }
 
-    pf.getPathFromTo = function * (movements: Movements, startPos: Vec3, goal: Goal, options: {
+    // Each step of the search, its setup included, is search work: a callback of it can open no route.
+    pf.getPathFromTo = function * (...args: Parameters<typeof pathSlices>): Generator<{ result: ComputedPathResult, astarContext: unknown }> {
+      const inner = pathSlices(...args)
+      try {
+        for (;;) {
+          const step = searchWork(() => inner.next())
+          if (step.done === true) return
+          yield step.value
+        }
+      } finally {
+        inner.return(undefined)
+      }
+    }
+    function * pathSlices (movements: Movements, startPos: Vec3, goal: Goal, options: {
       optimizePath?: boolean
       resetEntityIntersects?: boolean
       timeout?: number
@@ -3128,47 +3159,60 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const signal = options.signal
       if (signal?.aborted === true) throw abortReason(signal)
       const movements = options.movements ?? stateMovements
-      movements.assertSupported(warn)
-      // A copy: the bot keeps moving while this runs.
-      const from = (options.from ?? bot.entity.position).clone()
-      const timeout = options.timeout ?? (pf.thinkTimeout as number)
-      const searchRadius = options.searchRadius ?? (pf.searchRadius as number)
-      const start = computeStartMove(from)
-      if (movements.allowEntityDetection) {
-        movements.clearCollisionIndex()
-        movements.updateCollisionIndex()
-      }
-      const descriptor = serializeGoal(goal)
-      const targets = descriptor !== null ? descriptorTargets(descriptor) : []
-      if (descriptor?.type === 'y') targets.push({ x: start.x, y: descriptor.y as number, z: start.z })
-      const lut = getLut(bot, movements)
-      const needStates = descriptor === null || goalNeedsRaycast(descriptor) || movements.canDig ||
-        (movements.allowParkourPhysics && movements.allowParkourExtended)
-      const startPos = options.from === undefined && bot.entity.onGround === true
-        ? { x: from.x, y: from.y, z: from.z }
-        : undefined
-      const startedAt = performance.now()
-      let grow = 1
-      for (let attempt = 0; ; attempt++) {
-        // A private snapshot: the walking path's own one stays out of it.
-        const box = computeBox(bot, from, targets, searchRadius, grow, opts.maxSnapshotCells)
-        const snapshot = buildSnapshot(bot, lut, box, needStates, nextSnapshotGeneration())
-        bakeEntityIndex(snapshot, movements)
-        applyBans(snapshot)
-        const raw = await runQuery({ movements, snapshot, lut, goal, descriptor, start, startPos, timeout, searchRadius, first: attempt === 0, signal, epoch })
-        // Before a larger snapshot, or the checks of the path found.
-        refuseInRoute('computePath', epoch)
-        if (raw.status === 'noPath' && raw.boundaryLimited && attempt < 5 &&
-            performance.now() - startedAt < timeout && snapshot.cellCount < opts.maxSnapshotCells) {
-          grow *= 1.8
-          continue
+      // Its synchronous parts, setup included, are search work: a callback of theirs (the logger, the goal, fall
+      // recovery's inventory) can open no route. Only its awaits are not.
+      let busy = true
+      searching++
+      const pause = (): void => { if (busy) { busy = false; searching-- } }
+      try {
+        movements.assertSupported(warn)
+        // A copy: the bot keeps moving while this runs.
+        const from = (options.from ?? bot.entity.position).clone()
+        const timeout = options.timeout ?? (pf.thinkTimeout as number)
+        const searchRadius = options.searchRadius ?? (pf.searchRadius as number)
+        const start = computeStartMove(from)
+        if (movements.allowEntityDetection) {
+          movements.clearCollisionIndex()
+          movements.updateCollisionIndex()
         }
-        const result = toResult(raw, contextFromRaw(raw))
-        result.path = searchWork(() => postProcessPath(result.path, from, movements))
-        return result
+        const descriptor = serializeGoal(goal)
+        const targets = descriptor !== null ? descriptorTargets(descriptor) : []
+        if (descriptor?.type === 'y') targets.push({ x: start.x, y: descriptor.y as number, z: start.z })
+        const lut = getLut(bot, movements)
+        const needStates = descriptor === null || goalNeedsRaycast(descriptor) || movements.canDig ||
+          (movements.allowParkourPhysics && movements.allowParkourExtended)
+        const startPos = options.from === undefined && bot.entity.onGround === true
+          ? { x: from.x, y: from.y, z: from.z }
+          : undefined
+        const startedAt = performance.now()
+        let grow = 1
+        for (let attempt = 0; ; attempt++) {
+          // A private snapshot: the walking path's own one stays out of it.
+          const box = computeBox(bot, from, targets, searchRadius, grow, opts.maxSnapshotCells)
+          const snapshot = buildSnapshot(bot, lut, box, needStates, nextSnapshotGeneration())
+          bakeEntityIndex(snapshot, movements)
+          applyBans(snapshot)
+          // runQuery's own part before its first await still counts.
+          const query = runQuery({ movements, snapshot, lut, goal, descriptor, start, startPos, timeout, searchRadius, first: attempt === 0, signal, epoch })
+          pause()
+          const raw = await query
+          busy = true
+          searching++
+          // Before a larger snapshot, or the checks of the path found.
+          refuseInRoute('computePath', epoch)
+          if (raw.status === 'noPath' && raw.boundaryLimited && attempt < 5 &&
+              performance.now() - startedAt < timeout && snapshot.cellCount < opts.maxSnapshotCells) {
+            grow *= 1.8
+            continue
+          }
+          const result = toResult(raw, contextFromRaw(raw))
+          result.path = postProcessPath(result.path, from, movements)
+          return result
+        }
+      } finally {
+        pause()
       }
     }
-
 
     listen('blockUpdate', ((oldBlock: BlockLike | null, newBlock: BlockLike | null) => {
       if (!oldBlock || !newBlock) return
@@ -3563,7 +3607,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         execBranch = 'interrupt'
         // Holding jump keeps a shared pause from sinking in water. An exclusive holder owns jump too.
         if (!handedOver() && (bot.entity as { isInWater?: boolean }).isInWater === true) {
-          bot.setControlState('jump', true)
+          pressFloat()
         }
         return
       }
@@ -3672,10 +3716,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         // Hold jump in water to avoid sinking during a solve.
         // Release climb holds here because terminal results can bypass resetPath.
         releaseClimbHold()
-        if ((bot.entity as { isInWater?: boolean }).isInWater === true) {
-          bot.setControlState('jump', true)
-          if (opts.routeHosting === true && !goalActive()) floatJump = true
-        }
+        if ((bot.entity as { isInWater?: boolean }).isInWater === true) pressFloat()
         if (recoverTicks > 0) {
           clearWedge()
           bot.setControlState('back', false)

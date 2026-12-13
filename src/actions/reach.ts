@@ -210,9 +210,16 @@ export function opsRunning (bot: object): boolean {
 
 /** Counts a mineflayer call that can still write to the bot (opsRunning) until it settles. */
 export function trackOp (bot: object, op: PromiseLike<unknown>): void {
+  // A thenable of the caller's is made a real promise first, so the count always comes down again.
+  let settles: Promise<unknown>
+  try {
+    settles = Promise.resolve(op)
+  } catch {
+    return
+  }
   running.set(bot, (running.get(bot) ?? 0) + 1)
   const settled = (): void => { running.set(bot, (running.get(bot) ?? 1) - 1) }
-  op.then(settled, settled)
+  void settles.then(settled, settled)
 }
 
 /**

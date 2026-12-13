@@ -348,7 +348,7 @@ describe('the default stays the default (route hosting, F6)', function () {
 
     it('followRoute assigns it only after routeRefusal came back null, with no await between', () => {
       const f = body('pf.followRoute = async', '=> {')
-      const ask = f.indexOf('const refused = routeRefusal(')
+      const ask = f.indexOf('refused = routeRefusal(')
       const refuse = f.indexOf('if (refused !== null) throw routeRefusedError(refused)')
       const set = f.indexOf('route = session')
       expect(ask).to.be.greaterThan(-1)

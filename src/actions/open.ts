@@ -177,7 +177,7 @@ async function clickAndWait (
   try {
     const cursor = new Vec3(0.5 + face.x * 0.5, 0.5 + face.y * 0.5, 0.5 + face.z * 0.5)
     const opening: Promise<WindowLike> = typeof bot.openBlock === 'function'
-      ? openTracked(bot, block, face, cursor)
+      ? openTracked(ctx, block, face, cursor)
       : activateAndWait(ctx, block, face, cursor)
     // The timed-out operation may still reject later; consume that rejection.
     opening.catch(() => {})
@@ -201,24 +201,43 @@ async function clickAndWait (
   }
 }
 
-/** mineflayer's openBlock starts its click without awaiting it: that click is counted (trackOp) until it settles,
- * so an open given up on still holds a route back while it can click. */
-function openTracked (bot: ActionContext['bot'], block: BlockLike, face: Vec3, cursor: Vec3): Promise<WindowLike> {
+/** mineflayer's openBlock starts its click without awaiting it. On a route-hosting instance that click is counted
+ * (trackOp) until it settles, so an open given up on still holds a route back while it can click. */
+function openTracked (ctx: ActionContext, block: BlockLike, face: Vec3, cursor: Vec3): Promise<WindowLike> {
+  const bot = ctx.bot
+  const open = (): Promise<WindowLike> => bot.openBlock!(block, face, cursor) as Promise<WindowLike>
+  if (ctx.hosting !== true) return open()
   const target = bot as unknown as { activateBlock: (...a: unknown[]) => unknown }
   const own = Object.prototype.hasOwnProperty.call(target, 'activateBlock')
-  const real = target.activateBlock
-  target.activateBlock = function (this: unknown, ...a: unknown[]): unknown {
+  const found = dataProperty(target, 'activateBlock')
+  // Only a plain writable function is wrapped, and only where the bot can take it as its own.
+  if (found === null || typeof found.value !== 'function' || (!own && !Object.isExtensible(target))) return open()
+  const real = found.value as (...a: unknown[]) => unknown
+  const wrapper = function (this: unknown, ...a: unknown[]): unknown {
     const click = real.apply(this, a)
     if (click !== null && typeof (click as PromiseLike<unknown>)?.then === 'function') trackOp(bot, click as PromiseLike<unknown>)
     return click
   }
+  target.activateBlock = wrapper
   try {
-    return bot.openBlock!(block, face, cursor) as Promise<WindowLike>
+    return open()
   } finally {
-    // openBlock calls it before its first await, so it is put back before anything else can call it.
-    if (own) target.activateBlock = real
-    else delete (target as { activateBlock?: unknown }).activateBlock
+    // mineflayer's openBlock calls it before its first await. Put back only if no one replaced it since.
+    if (target.activateBlock === wrapper) {
+      if (own) target.activateBlock = real
+      else delete (target as { activateBlock?: unknown }).activateBlock
+    }
   }
+}
+
+/** The writable data property `key` of `obj` or its prototypes, or null for an accessor or a read-only one. */
+function dataProperty (obj: object, key: string): PropertyDescriptor | null {
+  for (let o: object | null = obj; o !== null; o = Object.getPrototypeOf(o) as object | null) {
+    const d = Object.getOwnPropertyDescriptor(o, key)
+    if (d === undefined) continue
+    return 'value' in d && d.writable === true ? d : null
+  }
+  return null
 }
 
 /** Fallback when the bot has no openBlock helper. */
