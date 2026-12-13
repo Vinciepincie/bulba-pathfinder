@@ -144,6 +144,13 @@ describe('route hosting: merge review round 2', function () {
     })
   })
 
+  describe('R4: getPathFromTo\'s arity', () => {
+    it('pin: is 3, as before route hosting (movements, startPos, goal; options optional)', () => {
+      const { pf } = setup(flat(), DEFAULT)
+      expect(pf.getPathFromTo.length).to.equal(3)
+    })
+  })
+
   describe('R2: an unused staging and an aborted action still clicking, on a default instance', () => {
     it('is not put back while that mineflayer call runs, as on a hosting instance', async () => {
       let go: () => void = () => {}

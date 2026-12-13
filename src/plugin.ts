@@ -2973,8 +2973,9 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     }
 
     // Each step of the search, its setup included, is search work: a callback of it can open no route.
-    pf.getPathFromTo = function * (...args: Parameters<typeof pathSlices>): Generator<{ result: ComputedPathResult, astarContext: unknown }> {
-      const inner = pathSlices(...args)
+    // Three named parameters keep its length 3, as before.
+    pf.getPathFromTo = function * (movements: Movements, startPos: Vec3, goal: Goal, ...rest: SliceOptionsTail): Generator<{ result: ComputedPathResult, astarContext: unknown }> {
+      const inner = pathSlices(movements, startPos, goal, ...rest)
       try {
         for (;;) {
           const step = searchWork(() => inner.next())
@@ -2985,6 +2986,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         inner.return(undefined)
       }
     }
+    type SliceOptionsTail = Parameters<typeof pathSlices> extends [Movements, Vec3, Goal, ...infer T] ? T : never
     function * pathSlices (movements: Movements, startPos: Vec3, goal: Goal, options: {
       optimizePath?: boolean
       resetEntityIntersects?: boolean
