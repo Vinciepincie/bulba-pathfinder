@@ -287,6 +287,53 @@ describe('route hosting: merge review round 2', function () {
     })
   })
 
+  describe('R7: a route asked for from a callback of the eager first solve or of setMovements', () => {
+    it('an exclusion callback of the first slice that clears the goal opens no route: the slice never runs in one', async () => {
+      const rb = makeRouteBot(flat(), new Vec3(0.4, 0, 0.5))
+      const h = host()
+      let going: Promise<unknown> | null = null
+      let inRoute = 0
+      const movements = rb.pf.movements as unknown as { exclusionAreasStep: Array<(b: unknown) => number> }
+      movements.exclusionAreasStep.push(() => {
+        if (rb.pf.openRoute !== null) inRoute++
+        if (going === null) {
+          rb.pf.setGoal(null)
+          going = rb.pf.followRoute(h).then(() => 'admitted', (e: { code?: string }) => e.code)
+        }
+        return 0
+      })
+      rb.pf.setMovements(rb.pf.movements)
+      rb.pf.setGoal(new GoalBlock(8, 0, 0))
+      const open = rb.pf.openRoute
+      h.finish()
+      expect({ asked: going !== null, how: await going, runs: h.runs, open, inRoute }).to.deep.equal({ asked: true, how: 'pf_busy', runs: 0, open: null, inRoute: 0 })
+    })
+
+    it('a logger callback of setMovements opens no route: its snapshot warming never runs in one', async () => {
+      const h = host()
+      let going: Promise<unknown> | null = null
+      let rb: RouteBot | null = null
+      const options = { ...ROUTE_OPTIONS, logger: { warn: () => { if (going === null && rb !== null) going = rb.pf.followRoute(h).then(() => 'admitted', (e: { code?: string }) => e.code) } } }
+      rb = makeRouteBot(flat(), new Vec3(0.4, 0, 0.5), options)
+      const bot = rb.bot
+      // A profile that warns about an option it ignores, every time.
+      class Warning extends Movements {
+        assertSupported (warn: (m: string) => void = console.warn): void { warn('an option this planner ignores') }
+      }
+      const world = bot.world as { getColumn: (...a: unknown[]) => unknown }
+      const getColumn = world.getColumn
+      let readsInRoute = 0
+      world.getColumn = function (this: unknown, ...a: unknown[]) {
+        if (rb?.pf.openRoute !== null) readsInRoute++
+        return getColumn.apply(this, a)
+      }
+      rb.pf.setMovements(applyProfile(new Warning(bot as never) as never) as unknown as Movements)
+      world.getColumn = getColumn
+      h.finish()
+      expect({ asked: going !== null, how: await going, runs: h.runs, readsInRoute }).to.deep.equal({ asked: true, how: 'pf_busy', runs: 0, readsInRoute: 0 })
+    })
+  })
+
   describe('R4: getPathFromTo\'s arity', () => {
     it('pin: is 3, as before route hosting (movements, startPos, goal; options optional)', () => {
       const { pf } = setup(flat(), DEFAULT)

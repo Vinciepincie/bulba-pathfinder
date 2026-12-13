@@ -1725,7 +1725,12 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       return p.x !== lastSolveFrom.x || p.y !== lastSolveFrom.y || p.z !== lastSolveFrom.z
     }
 
+    /** A solve's setup and the main thread's first slice are search work: a callback of theirs opens no route. */
     function startSolve (): void {
+      searchWork(startSolveWork)
+    }
+
+    function startSolveWork (): void {
       if (!stateGoal || !stateMovements) return
       // A solve starts at the body, so a streamed leg already behind it cannot validate the new path.
       streamedLanding = null
@@ -1937,6 +1942,10 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     }
 
     function startMainThreadSolve (generation: number, snapshot: Snapshot, start: { x: number, y: number, z: number }): void {
+      searchWork(() => { mainThreadSolve(generation, snapshot, start) })
+    }
+
+    function mainThreadSolve (generation: number, snapshot: Snapshot, start: { x: number, y: number, z: number }): void {
       if (!stateGoal) return
       const stepExclusion = stateMovements.exclusionAreasStep.length > 0 ? liveStepExclusion : null
       const digData = stateMovements.canDig ? getDigDataCached(stateMovements) : null
@@ -2746,6 +2755,12 @@ export function createPathfinder (options: PathfinderOptions = {}) {
 
     pf.setMovements = (movements: Movements) => {
       refuseInRoute('setMovements')
+      // Its warning and snapshot warming are a search's setup: a logger callback there opens no route.
+      searchWork(() => { takeMovements(movements) })
+      resetPath('movements_updated')
+    }
+
+    function takeMovements (movements: Movements): void {
       movements.assertSupported(warn)
       stateMovements = movements
       snapshotStale = true
@@ -2764,7 +2779,6 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           for (let i = 0; i < 3; i++) buildSnapshot(bot, lut, box, false, nextSnapshotGeneration())
         }
       } catch { /* the solve path will retry */ }
-      resetPath('movements_updated')
     }
 
     pf.stop = () => {
