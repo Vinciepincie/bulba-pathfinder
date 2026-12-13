@@ -11,7 +11,7 @@ import { autoEatIntegration } from '../src/integrations/autoEat.js'
 import { VoxelWorld, STONE, WATER, LADDER_DRY, applyProfile, mcData } from './helpers/voxelWorld.js'
 import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
 import type { DriveableBot } from './helpers/fakeBot.js'
-import { flush, makeRouteBot, scriptHost, times, ROUTE_OPTIONS } from './helpers/routeBot.js'
+import { flush, keepSharedWarn, makeRouteBot, scriptHost, times, ROUTE_OPTIONS } from './helpers/routeBot.js'
 import type { Pathfinder, RouteHost, RouteRefusedError, RouteStepInfo } from '../src/api.js'
 import type { PathfinderOptions } from '../src/types.js'
 
@@ -82,6 +82,8 @@ const bucketAt = (slot: number): { slot: number, name: string } => {
 
 describe('route hosting: merge review cases', function () {
   this.timeout(30000)
+  // Some cases give pf a logger, which replaces the shared worker host's warn.
+  keepSharedWarn()
 
   describe('M1: a climb hold whose sneak someone else let go of', () => {
     /** pf stops on a ladder (its climb hold sneaks); the owner takes the body off it and lets go of sneak. */
@@ -498,6 +500,34 @@ describe('route hosting: merge review cases', function () {
       await rb.pf.followRoute({ run: async () => { throw odd }, step: () => null }).catch((e: unknown) => { caught = e })
       await flush()
       expect({ same: caught === odd, open: rb.pf.openRoute, ends: ends.map(e => [e.reason, e.detail]) }).to.deep.equal({ same: true, open: null, ends: [['thrown', undefined]] })
+    })
+  })
+
+  describe('M21: the route harness', () => {
+    it('records pf\'s inventory and hotbar writes as strays, as it does its key and look writes', () => {
+      const rb = makeRouteBot(flat(), new Vec3(0.5, 0, 0.5))
+      const b = rb.bot as unknown as { setQuickBarSlot?: (i: number) => void, clickWindow?: (s: number, m: number, n: number) => Promise<void>, equip?: (i: unknown, d: string) => Promise<void> }
+      expect([typeof b.setQuickBarSlot, typeof b.clickWindow, typeof b.equip]).to.deep.equal(['function', 'function', 'function'])
+      b.setQuickBarSlot!(3)
+      void b.clickWindow!(14, 0, 2)
+      void b.equip!(null, 'hand')
+      expect(rb.strays).to.deep.equal(['tick 0: setQuickBarSlot(3)', 'tick 0: clickWindow(14, 0, 2)', 'tick 0: equip(hand)'])
+    })
+
+    it('a script host lets go of its abort listener once it ends', async () => {
+      const rb = makeRouteBot(flat(), new Vec3(0.5, 0, 0.5))
+      const ac = new AbortController()
+      const added: string[] = []
+      const removed: string[] = []
+      const add = ac.signal.addEventListener.bind(ac.signal)
+      const remove = ac.signal.removeEventListener.bind(ac.signal)
+      ac.signal.addEventListener = ((t: string, l: EventListener, o?: AddEventListenerOptions) => { added.push(t); add(t, l, o) }) as typeof ac.signal.addEventListener
+      ac.signal.removeEventListener = ((t: string, l: EventListener) => { removed.push(t); remove(t, l) }) as typeof ac.signal.removeEventListener
+      const h = scriptHost(rb.port, times(2, { keys: { forward: true } }))
+      const going = h.run(ac.signal, 0)
+      rb.tick(3)
+      await going
+      expect({ added, removed }).to.deep.equal({ added: ['abort'], removed: ['abort'] })
     })
   })
 })

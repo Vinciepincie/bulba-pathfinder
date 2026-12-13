@@ -13,7 +13,7 @@ import type { FallInfo, GuardHost } from '../src/fall/guard.js'
 import { VoxelWorld, STONE, WATER, SLIME, LADDER_DRY, applyProfile, mcData } from './helpers/voxelWorld.js'
 import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
 import type { DriveableBot } from './helpers/fakeBot.js'
-import { drive, fakeTime, flush, makeRouteBot, routeStats, scriptHost, spyWork, times, ROUTE_OPTIONS } from './helpers/routeBot.js'
+import { drive, fakeTime, flush, keepSharedWarn, makeRouteBot, routeStats, scriptHost, spyWork, times, ROUTE_OPTIONS } from './helpers/routeBot.js'
 import type { RouteBot, ScriptHost, ScriptTick } from './helpers/routeBot.js'
 import type { Pathfinder, RouteAbortedError, RouteHost, RouteRefusedError, RouteStepInfo } from '../src/api.js'
 import type { InterruptHandle } from '../src/interrupt.js'
@@ -991,6 +991,8 @@ describe('route hosting', function () {
   })
 
   describe('the end of a route', () => {
+    // Its warning tests give pf a logger, which replaces the shared worker host's warn.
+    keepSharedWarn()
     const ABORTED = { ok: false, reason: 'aborted' }
     /** A travel that does not end by itself within a test. */
     const LONG = times(60, WALK)
@@ -1867,6 +1869,7 @@ describe('route hosting', function () {
       const tick = proto.tick
       const begin = proto.begin
       const wrapped = new WeakSet<GuardHost>()
+      const unwrap: Array<() => void> = []
       let tables = 0
       let episodes = 0
       proto.tick = function (...args) {
@@ -1875,6 +1878,7 @@ describe('route hosting', function () {
           wrapped.add(h)
           const real = h.tables
           h.tables = () => { tables++; return real() }
+          unwrap.push(() => { h.tables = real })
         }
         return tick.apply(this, args)
       }
@@ -1882,7 +1886,15 @@ describe('route hosting', function () {
         episodes++
         return begin.apply(this, args)
       }
-      return { tables: () => tables, episodes: () => episodes, restore: () => { proto.tick = tick; proto.begin = begin } }
+      return {
+        tables: () => tables,
+        episodes: () => episodes,
+        restore: () => {
+          proto.tick = tick
+          proto.begin = begin
+          for (const u of unwrap) u()
+        }
+      }
     }
 
     /** pathfinder:fall_start as heard, with the ticks pumped by then. */

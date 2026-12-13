@@ -17,6 +17,7 @@ import { SIM_CLIMBABLE } from '../src/playerSim.js'
 import { VoxelWorld, STONE, applyProfile, mcData } from './helpers/voxelWorld.js'
 import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
 import type { DriveableBot } from './helpers/fakeBot.js'
+import { keepSharedWarn } from './helpers/routeBot.js'
 import type { Pathfinder, PathStoppedError } from '../src/api.js'
 
 const require = createRequire(import.meta.url)
@@ -939,6 +940,8 @@ describe('public API', function () {
   })
 
   describe('logger', () => {
+    // A pf given a logger replaces the shared worker host's warn.
+    keepSharedWarn()
     it('receives warnings instead of the console', async () => {
       const lines: string[] = []
       const world = makeWorld()

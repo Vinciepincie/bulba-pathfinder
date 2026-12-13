@@ -11,7 +11,7 @@ import { PhysicsSim } from '../../src/physics.js'
 import { PlayerSim } from '../../src/playerSim.js'
 import { Snapshot } from '../../src/snapshot.js'
 import { Solver } from '../../src/solver.js'
-import { SolverWorkerHost } from '../../src/worker/host.js'
+import { SolverWorkerHost, getSharedWorkerHost } from '../../src/worker/host.js'
 import type { Pathfinder, RouteHost, RouteStepInfo } from '../../src/api.js'
 import type { PathfinderOptions } from '../../src/types.js'
 import { VoxelWorld, mcData } from './voxelWorld.js'
@@ -117,6 +117,16 @@ export function makeRouteBot (world: VoxelWorld, start: Vec3, options: Pathfinde
     Object.assign(bot.entity, { yaw, pitch })
   }
   bot.lookAt = async () => { if (!mine) stray('lookAt()') }
+  // Inventory and hotbar writes: the port makes none, so each one is a stray.
+  Object.assign(bot, {
+    quickBarSlot: 0,
+    setQuickBarSlot: (i: number) => {
+      stray(`setQuickBarSlot(${i})`)
+      loose.quickBarSlot = i
+    },
+    clickWindow: async (slot: number, button: number, mode: number) => { stray(`clickWindow(${slot}, ${button}, ${mode})`) },
+    equip: async (_item: unknown, destination: string) => { stray(`equip(${destination})`) }
+  })
 
   // pf first, as the builder requires: its vine probe at load is never taken for a real tick.
   bot.loadPlugin(createPathfinder(options) as unknown as (b: unknown) => void)
@@ -222,7 +232,8 @@ export function scriptHost (port: RoutePort, script: readonly ScriptTick[], end:
       let released = false
       let finish = (): void => {}
       const done = new Promise<void>(resolve => { finish = resolve })
-      signal.addEventListener('abort', () => { finish() }, { once: true })
+      const onAbort = (): void => { finish() }
+      signal.addEventListener('abort', onAbort, { once: true })
       port.hook({
         pre: (state) => {
           if (result === null && signal.aborted) {
@@ -250,6 +261,7 @@ export function scriptHost (port: RoutePort, script: readonly ScriptTick[], end:
         await done
         return result ?? { ok: false, reason: 'aborted' }
       } finally {
+        signal.removeEventListener('abort', onAbort)
         now = null
         port.hook(null)
         port.release()
@@ -261,6 +273,14 @@ export function scriptHost (port: RoutePort, script: readonly ScriptTick[], end:
 /** Runs a script on the port with no route: the owner's own moves around a travel (the builder's adjust). */
 export async function drive (port: RoutePort, script: readonly ScriptTick[]): Promise<RouteEnd> {
   return await scriptHost(port, script).run(new AbortController().signal, 0)
+}
+
+/** Puts the shared worker host's warn back after each test of the suite this is called in: a pf given a logger
+ * replaces it for the whole process. */
+export function keepSharedWarn (): void {
+  let before: SolverWorkerHost['warn'] | null = null
+  beforeEach(() => { before = getSharedWorkerHost().warn })
+  afterEach(() => { if (before !== null) getSharedWorkerHost().warn = before })
 }
 
 /** Lets promise continuations run. */
