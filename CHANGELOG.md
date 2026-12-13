@@ -22,15 +22,14 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   - Events `pathfinder:route_start`, `pathfinder:route_step` and `pathfinder:route_end`, each with its route's
     number, told on a microtask after the ticks they come from. A listener that throws is warned about.
   - `bot.pathfinder.routeHosting` tells whether an instance allows it.
-  - On a route-hosting instance a pause writes nothing unless the pathfinder has something of its own to stop, a brake
-    in water ends once the drift is gone, and an unused clutch staging is put back only with free hands (no
-    exclusive interrupt, auto-eat's included, and no action of the pathfinder's in flight) and no window open,
-    selecting back only a hotbar slot it selected itself.
+  - On a route-hosting instance a pause writes nothing unless the pathfinder has something of its own to stop, and a
+    brake in water ends once the drift is gone.
   - Types `RouteHost`, `RouteStepInfo`, `RouteRunResult`, `FollowRouteOptions`, `RouteRefusedError`,
     `RouteRefusedCode`, `RouteAbortedError`, `RouteAbortReason`, `RouteStartEvent`, `RouteStepEvent` and
     `RouteEndEvent`.
 
-  Without the option nothing changes, apart from the mode-`'off'` put-back under Fixed.
+  Without the option nothing changes, apart from the clutch put-back entries under Changed and Fixed, which apply to
+  every instance.
 
 ### Changed
 
@@ -42,15 +41,25 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   bot.
 - A take-off that fails its first search tries the other stands at once instead of after a stall.
 - A long plan whose hop checks run out of time no longer goes through a jump that was never checked.
+- The put-back of a bucket staged for a planned clutch drop that did not come, in every `fallRecovery` mode, with or
+  without route hosting:
+  - It waits while any exclusive interrupt holds the controls (auto-eat's and the pathfinder's own actions' included),
+    not only one of yours, so it no longer changes the held item under them. While an action of the pathfinder's is in
+    flight, or its mineflayer call still runs, it waits too, but at most 5 s more: actions run back to back (one
+    `dig` after another) would otherwise keep it in hand for good. Before, it went back at the 5 s mark whatever held
+    the hands.
+  - It selects the slot held before staging again only if staging selected another and that one is still selected,
+    so a slot chosen since stays. Before, the old slot was always selected again.
+  - With a window open at the 5 s mark it waits for the window to close and then puts the bucket back. Before, the
+    staging was dropped and the bucket stayed in the hotbar for good.
 
 ### Fixed
 
 - `allowStopSnap` no longer centres the bot into a ladder's plate or a fence post beside it.
-- A bucket staged for a planned clutch drop is put back once `fallRecovery.mode` is set to `'off'` and the bot
-  stands with no exclusive interrupt of yours held. With a window open then, the staging is let go of and the bucket
-  stays where it is, as in the other modes. Before, it stayed in hand for good. On 1.16.5 and older it first
-  waits, at most 5 s, for the server to confirm the staging click. Set back to `'recover'`, the executor stages the
-  bucket again: one more click pair and up to 1 s at the edge.
+- A bucket staged for a planned clutch drop is put back once `fallRecovery.mode` is set to `'off'`, on the first
+  tick the bot stands with free hands and no window open (the rules under Changed). Before, it stayed in hand for
+  good. On 1.16.5 and older it first waits, at most 5 s, for the server to confirm the staging click. Set back to
+  `'recover'`, the executor stages the bucket again: one more click pair and up to 1 s at the edge.
 
 ## 0.2.0 (2026-11-13)
 

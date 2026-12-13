@@ -110,8 +110,11 @@ export interface GuardHost {
   flight: () => { driving: boolean, floorY: number | null, clutch: { x: number, y: number, z: number } | null }
   /** An exclusive interrupt of the user's holds the controls (recovery stays hands-off). */
   userHolds: () => boolean
-  /** Any exclusive hold (auto-eat's too) or an action of pf's in flight: an unused staging waits to be put back. */
+  /** Any exclusive hold (auto-eat's and a pf action's too): an unused staging waits to be put back. */
   handsBusy?: () => boolean
+  /** An action of pf's in flight, or its mineflayer call still running: the put-back waits for it, at most
+   * ACTION_WAIT_TICKS, since actions back to back keep one in flight on every tick. */
+  acting?: () => boolean
   /** Stop autoEat and executor interactions before the guard writes. */
   takeOver: () => void
   /** The guard owned the controls and has let go; `planned` for a planned clutch drop. */
@@ -122,7 +125,15 @@ export interface GuardHost {
 }
 
 /** What staging a planned drop's bucket changed: the held slot before, the one it selected, the swap click. */
-interface Prep { prevQuickBar: number, selected: number | null, swap: { slot: number, hotbar: number } | null, at: number, item: string }
+interface Prep {
+  prevQuickBar: number
+  selected: number | null
+  swap: { slot: number, hotbar: number } | null
+  at: number
+  item: string
+  /** Ticks the put-back, otherwise free, has waited on pf's actions alone. */
+  actionWait: number
+}
 
 /** Ticks a knockback keeps an airborne body suspect. */
 const KNOCK_TICKS = 4
@@ -147,6 +158,8 @@ const TRACE = typeof process !== 'undefined' && process.env.PF_FALL_TRACE === '1
 function trace (msg: string): void { if (TRACE) console.log(`[fall] ${msg}`) }
 /** Ticks a staged bucket waits for its drop before the staging is undone. */
 const PREP_TICKS = 100
+/** Ticks an unused staging's put-back waits on pf's actions alone; after that only a hold of the hands keeps it. */
+const ACTION_WAIT_TICKS = 100
 /** Chance a clutch with one usable tick works, and with more. */
 const P_ONE_TICK = 0.85
 const P_MULTI_TICK = 0.97
@@ -299,13 +312,13 @@ export class FallGuard {
     if (opts.mode === 'off') {
       if (this.episode !== null) this.abort('mode_off')
       // No drop can come any more: put a staged clutch back without the PREP_TICKS wait, once its click has landed.
-      if (this.prep !== null && this.episode === null && this.handsFree() && !this.swapPending(this.prep)) this.undoPrep()
+      if (this.prep !== null && this.episode === null && this.handsFree(this.prep) && !this.swapPending(this.prep)) this.undoPrep()
       return
     }
     const ep = this.episode
     if (ep === null) {
       // Staged for a drop that never came (the path changed): put things back.
-      if (this.prep !== null && this.ticks - this.prep.at > PREP_TICKS && this.handsFree()) this.undoPrep()
+      if (this.prep !== null && this.ticks - this.prep.at > PREP_TICKS && this.handsFree(this.prep)) this.undoPrep()
       this.maybeStart()
       return
     }
@@ -313,8 +326,14 @@ export class FallGuard {
   }
 
   /** Standing, nobody else has the hands and no window is open (its slot numbers mean other slots): put back now. */
-  private handsFree (): boolean {
-    return this.supported() && !this.host.userHolds() && this.host.handsBusy?.() !== true && !this.windowOpen()
+  private handsFree (p: Prep): boolean {
+    if (!this.supported() || this.host.userHolds() || this.host.handsBusy?.() === true || this.windowOpen()) return false
+    if (this.host.acting?.() !== true) {
+      p.actionWait = 0
+      return true
+    }
+    // Actions back to back: between two of them no tick sees none in flight, but one sees no hold.
+    return ++p.actionWait > ACTION_WAIT_TICKS
   }
 
   private windowOpen (): boolean {
@@ -1032,7 +1051,7 @@ export class FallGuard {
     const b = this.bot
     const ref = this.refs(null).filter(r => r.kind === 'water').sort((x, y) => x.cost - y.cost)[0]
     const h = handFor(ref.slot)
-    this.prep ??= { prevQuickBar: b.quickBarSlot ?? 0, selected: null, swap: null, at: this.ticks, item: ref.item.name }
+    this.prep ??= { prevQuickBar: b.quickBarSlot ?? 0, selected: null, swap: null, at: this.ticks, item: ref.item.name, actionWait: 0 }
     this.prep.at = this.ticks
     if (h.hand === 1) return 'ready'
     if (h.hotbar !== null) {

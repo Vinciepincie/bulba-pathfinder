@@ -19,8 +19,9 @@ interface Rig {
   options: FallRecoveryOptions
   /** Every write to the bot, in order. */
   writes: string[]
-  /** The user's exclusive hold, any hold or action of pf's (busy), and an open route (the guard suspended). */
-  state: { holds: boolean, busy: boolean, suspended: boolean }
+  /** The user's exclusive hold, any exclusive hold (busy), an action of pf's in flight (acting), and an open route
+   * (the guard suspended). */
+  state: { holds: boolean, busy: boolean, acting: boolean, suspended: boolean }
   tick: (n?: number) => void
   stand: () => void
   fly: () => void
@@ -30,7 +31,7 @@ interface Rig {
 /** A guard on a bare bot standing on the ground; the body only moves when a test says so. */
 function rig (items: Array<[number, string]>, mode: FallRecoveryOptions['mode'] = 'recover'): Rig {
   const writes: string[] = []
-  const state = { holds: false, busy: false, suspended: false }
+  const state = { holds: false, busy: false, acting: false, suspended: false }
   const slots: any[] = new Array(46).fill(null)
   for (const [slot, name] of items) {
     const it = new Item(id(name), 1)
@@ -70,6 +71,7 @@ function rig (items: Array<[number, string]>, mode: FallRecoveryOptions['mode'] 
     flight: () => ({ driving: false, floorY: null, clutch: null }),
     userHolds: () => state.holds,
     handsBusy: () => state.busy,
+    acting: () => state.acting,
     takeOver: () => { writes.push('takeOver') },
     released: () => { writes.push('released') },
     warn: () => {},
@@ -158,16 +160,52 @@ describe('a clutch staged for a planned drop, then fall recovery off', () => {
     expect({ staged: r.guard.staged(), writes: r.writes }).to.deep.equal({ staged: false, writes: ['click 14 0 2'] })
   })
 
-  it('waits while any exclusive hold, auto-eat\'s included, or an action of pf\'s has the hands, in every mode', () => {
+  it('waits while any exclusive hold, auto-eat\'s included, has the hands, in every mode', () => {
     for (const mode of ['off', 'observe', 'recover'] as const) {
       const r = staged([[38, 'water_bucket']])
       r.options.mode = mode
       r.state.busy = true
-      r.tick(150)
+      r.tick(400)
       expect({ mode, staged: r.guard.staged(), writes: r.writes }).to.deep.equal({ mode, staged: true, writes: [] })
       r.state.busy = false
       r.tick()
       expect({ mode, staged: r.guard.staged(), writes: r.writes }).to.deep.equal({ mode, staged: false, writes: ['held 0'] })
+    }
+  })
+
+  it('waits while an action of pf\'s is in flight, at most ACTION_WAIT_TICKS (100) once otherwise free, in every mode', () => {
+    for (const mode of ['off', 'observe', 'recover'] as const) {
+      const due = mode === 'off' ? 0 : 100
+      // An action ending lets it go at once.
+      const ends = staged([[38, 'water_bucket']])
+      ends.options.mode = mode
+      ends.state.acting = true
+      ends.tick(due + 60)
+      ends.state.acting = false
+      ends.tick()
+      expect({ mode, staged: ends.guard.staged(), writes: ends.writes }).to.deep.equal({ mode, staged: false, writes: ['held 0'] })
+      // Actions back to back never end on a tick: it goes back between two of them, on the 101st tick.
+      const loop = staged([[38, 'water_bucket']])
+      loop.options.mode = mode
+      loop.state.acting = true
+      loop.tick(due + 100)
+      expect({ mode, staged: loop.guard.staged(), writes: loop.writes }).to.deep.equal({ mode, staged: true, writes: [] })
+      loop.tick()
+      expect({ mode, staged: loop.guard.staged(), writes: loop.writes }).to.deep.equal({ mode, staged: false, writes: ['held 0'] })
+      // Ticks an exclusive hold or the air keeps it are not counted: the bound is on the actions alone.
+      const held = staged([[38, 'water_bucket']])
+      held.options.mode = mode
+      held.state.acting = true
+      held.state.busy = true
+      held.tick(due + 300)
+      held.state.busy = false
+      held.fly()
+      held.tick(50)
+      held.stand()
+      held.tick(100)
+      expect({ mode, staged: held.guard.staged(), writes: held.writes }).to.deep.equal({ mode, staged: true, writes: [] })
+      held.tick()
+      expect({ mode, staged: held.guard.staged(), writes: held.writes }).to.deep.equal({ mode, staged: false, writes: ['held 0'] })
     }
   })
 

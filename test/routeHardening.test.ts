@@ -1159,3 +1159,53 @@ describe('route hosting: merge review cases', function () {
     })
   })
 })
+
+// The findings list's M1 (Vince's standing decision of 2026-12-02): the put-back waits for free hands in every mode,
+// but pf's own actions back to back keep one in flight on every tick. That wait is bounded.
+describe('M1: an unused staging and pf actions back to back, on a default instance', () => {
+  it('is put back at most ACTION_WAIT_TICKS after it is due, between two actions, while the loop goes on', async () => {
+    const world = new VoxelWorld({ x0: -4, y0: 0, z0: -4, x1: 8, y1: 20, z1: 4 })
+    world.fill(1, 1, -4, 8, 1, 4, STONE)
+    world.fill(-4, 13, -4, 0, 13, 4, STONE)
+    const { bot, pf } = setup(world, { hitboxPrecisionFix: false, useWorkerThreads: false }, new Vec3(0.5, 14, 0.5))
+    const slots: Array<{ slot: number } | null> = new Array(46).fill(null)
+    slots[38] = bucketAt(38)
+    const held: number[] = []
+    let clicks = 0
+    Object.assign(bot, {
+      inventory: { slots, items: () => slots.filter(s => s !== null) },
+      quickBarSlot: 0,
+      currentWindow: null,
+      setQuickBarSlot: (i: number) => { (bot as unknown as { quickBarSlot: number }).quickBarSlot = i; held.push(i) },
+      activateBlock: async () => { clicks++ }
+    })
+    pf.fallRecovery.mode = 'recover'
+    pf.movements.maxClutchDropDown = 30
+    pf.setGoal(new GoalBlock(4, 2, 0))
+    for (let i = 0; i < 300 && held.length === 0; i++) {
+      bot.tick()
+      await new Promise(resolve => setTimeout(resolve, 1))
+    }
+    expect(held).to.deep.equal([2])
+    pf.stop()
+    // `for (const b of blocks) await pf.activate(b)`: the next action is asked for before any tick sees none.
+    let looping = true
+    const loop = (async () => {
+      while (looping) await pf.activate(new Vec3(0, 13, 0), { approach: false, settle: false }).catch(() => { looping = false })
+    })()
+    // PREP_TICKS (100) to the put-back, then at most ACTION_WAIT_TICKS (100) more of actions alone.
+    for (let i = 0; i < 230 && held.length === 1; i++) {
+      bot.tick()
+      await new Promise(resolve => setTimeout(resolve, 1))
+    }
+    const during = clicks
+    const whileLooping = [...held]
+    looping = false
+    for (let i = 0; i < 5; i++) {
+      bot.tick()
+      await new Promise(resolve => setTimeout(resolve, 1))
+    }
+    await loop
+    expect({ whileLooping, busy: during > 150 }).to.deep.equal({ whileLooping: [2, 0], busy: true })
+  })
+})

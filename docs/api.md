@@ -285,7 +285,7 @@ before `run` is called, writes nothing and clears nothing, with an error named `
 | `interrupt_held` | An interrupt is held |
 | `interrupt_wanted` | An interrupt request is waiting |
 | `fall_active` | A fall is being observed or recovered |
-| `fall_staged` | A bucket is staged for a planned clutch drop, or a click of fall recovery's that moves one (staging it or putting it back) awaits the server's answer (1.16.5 and older; mineflayer gives up on that answer after 5 s, so one the server sends later still lands, in a route too, and the same holds for an `equip` of an action). It is put back by itself once the bot stands, no window is open, no exclusive interrupt is held (auto-eat's included) and no action of the pathfinder's is in flight: about 5 s after the drop did not come, or at once when `fallRecovery.mode` is `'off'` |
+| `fall_staged` | A bucket is staged for a planned clutch drop, or a click of fall recovery's that moves one (staging it or putting it back) awaits the server's answer (1.16.5 and older; mineflayer gives up on that answer after 5 s, so one the server sends later still lands, in a route too, and the same holds for an `equip` of an action). It is put back by itself once the bot stands, no window is open, no exclusive interrupt is held (auto-eat's included) and no action of the pathfinder's is in flight (that one for at most 5 s more): about 5 s after the drop did not come, or at once when `fallRecovery.mode` is `'off'` |
 | `pf_leftover` | The pathfinder still coasts, brakes, holds sneak on a climbable or has a one-tick key to release after its own last goal. A coast, a brake and a one-tick key end by themselves on later ticks; a brake in water ends once the drift is gone, and lets go of the jump it held. A climb hold lasts until sneak is released or the pathfinder's next goal |
 
 The types are exported from the package: `RouteHost`, `RouteStepInfo`, `RouteRunResult`, `FollowRouteOptions`,
@@ -591,7 +591,7 @@ bot.on('pathfinder:fall_finish', (o) => console.log(`lost ${o.damage} health`))
 |---|---|
 | `'observe'` (default) | Reports the fall and writes nothing. `info.plan` says what `'recover'` would do, with `executed: false`. |
 | `'recover'` | Also steers in the air toward the cheapest landing it can reach (water, a higher block, slime, hay), and uses a fall breaker from the inventory just before landing. It takes the controls from the path and from the auto-eat adapter, and hands them back on landing. An exclusive interrupt of your own keeps its controls: recovery then only reports. |
-| `'off'` | Nothing. A bucket already staged for a planned clutch drop is put back on the first tick the bot stands with no exclusive interrupt of yours held, once the server has confirmed the staging click (1.16.5 and older wait for it, at most 5 s). See [clutch drops](#planned-clutch-drops) for a window open then, and for a route-hosting instance. |
+| `'off'` | Nothing. A bucket already staged for a planned clutch drop is put back on the first tick the bot stands, with no exclusive interrupt held (auto-eat's included), no action of the pathfinder's in flight (that one for at most 5 s) and no window open, once the server has confirmed the staging click (1.16.5 and older wait for it, at most 5 s). See [clutch drops](#planned-clutch-drops). |
 
 In `'recover'` mode a recovery ends a `dig`, `place`, `open` or `activate` in progress with an abort error, and the
 path is planned again from where the bot landed (`path_reset`, reason `'fall'`).
@@ -678,10 +678,10 @@ Such a drop is only planned with a usable water-type bucket (through `items` and
 solid ground, and outside the Nether. The drop costs its height plus `clutchCost`, so a staircase still wins unless the
 drop saves real distance. The executor puts the bucket in hand before stepping off, places the water, and takes it back
 before walking on. A bucket put in hand for a drop that does not follow goes back about 5 s later, or at once in `'off'`
-mode, once the bot stands and no exclusive interrupt of yours is held, and the slot held before is selected again. With
-a window open then, the bucket stays where it is. On a route-hosting instance the put-back also waits until no window is
-open, no exclusive interrupt (auto-eat's included) is held and no action of the pathfinder's is in flight, and the slot
-held before is selected again only if staging selected another and that one is still selected. A partial path never ends past such a drop. The planner cannot tell a full block that
+mode, once the bot stands, no window is open and no exclusive interrupt is held (auto-eat's and the pathfinder's own
+actions' included). An action of the pathfinder's in flight holds it back too, but at most 5 s more, so actions run back
+to back cannot keep the bucket in hand for good. The slot held before is selected again only if staging selected
+another and that one is still selected. A partial path never ends past such a drop. The planner cannot tell a full block that
 holds water (leaves, a top slab) from stone, so a drop onto one is planned, then refused before stepping off
 (`path_reset`, reason `'clutch_unfit'`), and the path is planned again without that landing.
 
