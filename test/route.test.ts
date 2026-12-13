@@ -1807,7 +1807,7 @@ describe('route hosting', function () {
         expect(heard.map(h => [h.event, h.route])).to.deep.equal([['route_start', 1], ['route_end', 1], ['route_start', 2], ['route_end', 2]])
       })
 
-      it('reads the open route\'s number as openRoute: null before, the number until its run settles, null from its end', async () => {
+      it('reads the open route\'s number as openRoute: null before, the number until the route closes, null from its end', async () => {
         const rb = makeRouteBot(flat(), START)
         const pf = rb.pf
         expect(pf.openRoute).to.equal(null)

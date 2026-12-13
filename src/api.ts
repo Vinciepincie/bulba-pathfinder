@@ -256,7 +256,8 @@ export interface Pathfinder {
 
   /** True only on an instance created with `routeHosting: true`. */
   readonly routeHosting: boolean
-  /** The open route's number, from its admission until its `run` settles; null when no route is open. */
+  /** The open route's number, from its admission until the route closes, a microtask after its `run` settles;
+   * null when no route is open. */
   readonly openRoute: number | null
   /**
    * Host a route the caller drives: resolves with what `host.run` resolved, or rejects with its error.
