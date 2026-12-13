@@ -932,6 +932,16 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     function refuseInRoute (what: string, since?: number): void {
       if (route !== null || (since !== undefined && since !== routeEpoch)) throw routeRefusedError('route_active', what)
     }
+    /** Synchronous search work of a query running now: a callback of its (an exclusion, a goal) can open no route. */
+    let searching = 0
+    function searchWork<T> (fn: () => T): T {
+      searching++
+      try {
+        return fn()
+      } finally {
+        searching--
+      }
+    }
     /** Route events not yet told, in order. They go out on a microtask, never inside a tick. */
     const routeEvents: Array<[name: string, payload: object]> = []
     let routeFlushQueued = false
@@ -2730,8 +2740,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (ended !== null) return 'ended'
       if (signal?.aborted === true) return 'aborted'
       // Inside pf's own tick, stop or fall event its last work is still to come, and a route would hold it back.
-      // An aborted action's mineflayer call (opsRunning) can still click or place.
-      if (goalActive() || helping > 0 || acting > 0 || opsRunning(bot) || inTick || stopping > 0 || guard?.inEvent() === true) return 'pf_busy'
+      // A query's search slice (searching) is still running. An aborted action's mineflayer call (opsRunning) can still click.
+      if (goalActive() || helping > 0 || acting > 0 || searching > 0 || opsRunning(bot) || inTick || stopping > 0 || guard?.inEvent() === true) return 'pf_busy'
       if (interrupts.paused) return 'interrupt_held'
       if (interrupts.wanted) return 'interrupt_wanted'
       if (guard?.active() === true) return 'fall_active'
@@ -2956,21 +2966,22 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         get visitedChunks () { return solver.visitedChunks },
         compute: () => {
           refuseInRoute('getPathFromTo', epoch)
-          return toResult(solver.compute(tickTimeout), null)
+          return searchWork(() => toResult(solver.compute(tickTimeout), null))
         }
       }
 
       // Read-only queries must not change lastTouchedChunks, which controls movement replans on chunk loads.
-      let raw = solver.compute(tickTimeout)
-      let result = toResult(raw, { visitedChunks: solver.visitedChunks })
-      if (optimizePath) result.path = postProcessPath(result.path, startPos, movements)
+      const slice = (): ComputedPathResult => searchWork(() => {
+        const result = toResult(solver.compute(tickTimeout), { visitedChunks: solver.visitedChunks })
+        if (optimizePath) result.path = postProcessPath(result.path, startPos, movements)
+        return result
+      })
+      let result = slice()
       yield { result, astarContext }
       while (result.status === 'partial') {
         // A route may have opened since the last slice.
         refuseInRoute('getPathFromTo', epoch)
-        raw = solver.compute(tickTimeout)
-        result = toResult(raw, { visitedChunks: solver.visitedChunks })
-        if (optimizePath) result.path = postProcessPath(result.path, startPos, movements)
+        result = slice()
         yield { result, astarContext }
       }
     }
@@ -3068,7 +3079,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       for (;;) {
         refuseInRoute('computePath', q.epoch)
         if (signal?.aborted === true) throw abortReason(signal)
-        const raw = solver.compute(pf.tickTimeout as number)
+        const raw = searchWork(() => solver.compute(pf.tickTimeout as number))
         if (raw.status !== 'partial') return raw
         await new Promise(resolve => setImmediate(resolve))
       }
@@ -3116,7 +3127,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           continue
         }
         const result = toResult(raw, contextFromRaw(raw))
-        result.path = postProcessPath(result.path, from, movements)
+        result.path = searchWork(() => postProcessPath(result.path, from, movements))
         return result
       }
     }

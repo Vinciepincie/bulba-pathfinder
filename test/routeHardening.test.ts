@@ -369,6 +369,30 @@ describe('route hosting: merge review cases', function () {
     })
   })
 
+  describe('M11: a route asked for from a synchronous search callback', () => {
+    it('is refused pf_busy, and the search runs on with no route open', async () => {
+      const rb = makeRouteBot(flat(), new Vec3(0.4, 0, 0.5))
+      const h = host()
+      let going: Promise<unknown> | null = null
+      let inRoute = 0
+      const movements = rb.pf.movements as unknown as { exclusionAreasStep: Array<(b: unknown) => number> }
+      movements.exclusionAreasStep.push(() => {
+        if (going === null) going = rb.pf.followRoute(h).then(() => 'admitted', (e: { code?: string }) => e.code)
+        if (rb.pf.openRoute !== null) inRoute++
+        return 0
+      })
+      rb.pf.setMovements(rb.pf.movements)
+      let status = ''
+      try {
+        status = rb.pf.getPathTo(rb.pf.movements, new GoalBlock(8, 0, 0)).status
+      } catch (e) { status = (e as { code?: string }).code ?? String(e) }
+      const open = rb.pf.openRoute
+      h.finish()
+      const how = await going
+      expect({ how, runs: h.runs, status, open, inRoute }).to.deep.equal({ how: 'pf_busy', runs: 0, status: 'success', open: null, inRoute: 0 })
+    })
+  })
+
   describe('M15: a jumpOnce that failed', () => {
     it('leaves no jump key of pf\'s down when the next route starts', async () => {
       const rb = makeRouteBot(flat(), new Vec3(0.5, 0, 0.5))
