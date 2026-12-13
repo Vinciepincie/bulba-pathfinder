@@ -145,6 +145,112 @@ describe('route hosting: merge review cases', function () {
     })
   })
 
+  describe('M3: a route asked for from inside a recovery\'s last writes', () => {
+    it('is refused pf_busy from the restore click\'s inventory event, so no guard write lands in a route', async () => {
+      const world = flat()
+      const bot = makeDriveableBot(world, new Vec3(0.5, 20, 0.5))
+      Object.assign(bot.physics, { playerHalfWidth: 0.3, playerHeight: 1.8 })
+      bot.entity.onGround = false
+      bot.loadPlugin(createPathfinder({ physicsFactory: () => makeFakePhysics(world, bot), ...ROUTE_OPTIONS }) as unknown as (b: unknown) => void)
+      const pf = (bot as unknown as { pathfinder: Pathfinder }).pathfinder
+      pf.setMovements(applyProfile(new Movements(bot as never) as never) as unknown as Movements)
+      const slots: Array<{ slot: number, name: string } | null> = new Array(46).fill(null)
+      slots[14] = bucketAt(14)
+      const inv = Object.assign(new EventEmitter(), { slots, items: () => slots.filter(s => s !== null) })
+      const inRoute: string[] = []
+      const h = host()
+      let clicks = 0
+      let code = ''
+      Object.assign(bot, {
+        inventory: inv,
+        quickBarSlot: 0,
+        currentWindow: null,
+        // As mineflayer on 1.17 and newer: the slots change and updateSlot fires synchronously, then the packet goes.
+        clickWindow: async (slot: number, button: number, mode: number) => {
+          clicks++
+          const a = slots[slot]; const b = slots[36 + button]
+          slots[slot] = b; slots[36 + button] = a
+          if (a !== null) a.slot = 36 + button
+          if (b !== null) b.slot = slot
+          inv.emit('updateSlot', slot)
+          if (pf.openRoute !== null) inRoute.push(`window_click ${slot},${button},${mode}`)
+        },
+        setQuickBarSlot: (i: number) => {
+          if (pf.openRoute !== null) inRoute.push(`held_item_slot ${i}`)
+          ;(bot as unknown as { quickBarSlot: number }).quickBarSlot = i
+        },
+        activateItem: () => { if (pf.openRoute !== null) inRoute.push('use_item') }
+      })
+      pf.fallRecovery.mode = 'recover'
+      // The second click is the restore in the recovery's finish: a listener there asks for a route.
+      inv.on('updateSlot', () => {
+        if (clicks !== 2 || code !== '') return
+        code = 'asked'
+        pf.followRoute(h).then(() => { code = 'admitted' }, (e: RouteRefusedError) => { code = e.code })
+      })
+      let finished = false
+      bot.on('pathfinder:fall_finish' as never, () => { finished = true })
+      for (let i = 0; i < 200 && !finished; i++) bot.tick()
+      if (h.runs > 0) h.finish()
+      await flush()
+      expect({ finished, clicks, runs: h.runs, code, inRoute }).to.deep.equal({ finished: true, clicks: 2, runs: 0, code: 'pf_busy', inRoute: [] })
+    })
+  })
+
+  describe('M4: a put-back click the server has not confirmed yet', () => {
+    it('refuses a route fall_staged until it lands, then admits one', async () => {
+      const world = new VoxelWorld({ x0: -4, y0: 0, z0: -4, x1: 8, y1: 20, z1: 4 })
+      world.fill(1, 1, -4, 8, 1, 4, STONE)
+      world.fill(-4, 13, -4, 0, 13, 4, STONE)
+      const { bot, pf } = setup(world, ROUTE_OPTIONS, new Vec3(0.5, 14, 0.5))
+      const slots: Array<{ slot: number } | null> = new Array(46).fill(null)
+      slots[20] = bucketAt(20)
+      // A 1.16.5 click: applied only when the server confirms it (confirm()).
+      const queue: Array<() => void> = []
+      const clicks: Array<[number, number]> = []
+      const swap = (slot: number, hb: number): void => {
+        const a = slots[slot]; const b = slots[36 + hb]
+        slots[slot] = b; slots[36 + hb] = a
+        if (slots[slot] !== null) slots[slot]!.slot = slot
+        if (slots[36 + hb] !== null) slots[36 + hb]!.slot = 36 + hb
+      }
+      const confirm = (): void => { const f = queue.shift(); if (f !== undefined) f() }
+      Object.assign(bot, {
+        inventory: { slots, items: () => slots.filter(s => s !== null) },
+        quickBarSlot: 0,
+        currentWindow: null,
+        setQuickBarSlot: (i: number) => { (bot as unknown as { quickBarSlot: number }).quickBarSlot = i },
+        clickWindow: async (slot: number, hb: number, mode: number) => {
+          expect(mode).to.equal(2)
+          clicks.push([slot, hb])
+          await new Promise<void>((resolve) => { queue.push(() => { swap(slot, hb); resolve() }) })
+        }
+      })
+      pf.fallRecovery.mode = 'recover'
+      pf.movements.maxClutchDropDown = 30
+      pf.setGoal(new GoalBlock(4, 2, 0))
+      for (let i = 0; i < 300 && clicks.length === 0; i++) {
+        bot.tick()
+        await new Promise(resolve => setTimeout(resolve, 1))
+      }
+      expect(clicks).to.deep.equal([[20, 0]])
+      confirm()
+      await flush()
+      pf.stop()
+      for (let i = 0; i < 3; i++) bot.tick()
+      pf.fallRecovery.mode = 'off'
+      bot.tick()
+      // The put-back is out, not confirmed: the bucket is still in the hotbar.
+      expect(clicks).to.deep.equal([[20, 0], [20, 0]])
+      expect(slots[36]).to.not.equal(null)
+      const whileOut = await ask(pf)
+      confirm()
+      await flush()
+      bot.tick()
+      expect({ whileOut, after: await ask(pf), at20: slots[20] !== null, at36: slots[36] }).to.deep.equal({ whileOut: 'fall_staged', after: 'admitted', at20: true, at36: null })
+    })
+  })
+
   describe('M15: a jumpOnce that failed', () => {
     it('leaves no jump key of pf\'s down when the next route starts', async () => {
       const rb = makeRouteBot(flat(), new Vec3(0.5, 0, 0.5))

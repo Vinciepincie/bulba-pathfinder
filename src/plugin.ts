@@ -2726,7 +2726,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (interrupts.paused) return 'interrupt_held'
       if (interrupts.wanted) return 'interrupt_wanted'
       if (guard?.active() === true) return 'fall_active'
-      if (guard?.staged() === true) return 'fall_staged'
+      if (guard?.staged() === true || guard?.putBackPending() === true) return 'fall_staged'
       if (leftover()) return 'pf_leftover'
       return null
     }

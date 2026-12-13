@@ -215,6 +215,8 @@ export class FallGuard {
   private lastHealth = 20
   private disposed = false
   private telling = 0
+  /** Put-back clicks not settled yet. */
+  private clicking = 0
 
   constructor (private readonly host: GuardHost) {
     this.bot = host.bot as unknown as BotLike
@@ -230,6 +232,9 @@ export class FallGuard {
 
   /** A bucket is staged for a planned clutch drop, not yet taken or put back. */
   staged (): boolean { return this.prep !== null }
+
+  /** A put-back click is sent and not settled: 1.16.5 and older apply it only on the server's answer. */
+  putBackPending (): boolean { return this.clicking > 0 }
 
   /** A route ended: a flight it began is no take-off of a path. */
   forgetTakeoff (): void { this.takeoff = null }
@@ -337,12 +342,20 @@ export class FallGuard {
     this.telling++
     try {
       // Only if the staged item is still where staging put it.
-      if (p.swap !== null && this.swapInPlace(p)) void b.clickWindow(p.swap.slot, p.swap.hotbar, 2).catch(() => {})
+      if (p.swap !== null && this.swapInPlace(p)) this.swapBack(p.swap.slot, p.swap.hotbar)
       // Only a selection staging made, and nobody changed since.
       if (p.selected !== null && b.quickBarSlot === p.selected && p.selected !== p.prevQuickBar) b.setQuickBarSlot(p.prevQuickBar)
     } catch {} finally {
       this.telling--
     }
+  }
+
+  /** Clicks a staged item back, counted until the click settles. A failed click is let go of, as before. */
+  private swapBack (slot: number, hotbar: number): void {
+    const click = this.bot.clickWindow(slot, hotbar, 2)
+    this.clicking++
+    const settled = (): void => { this.clicking-- }
+    void Promise.resolve(click).then(settled, settled)
   }
 
   /** The 'move' event: the movement packet for this tick is out, so a clutch fired now is judged from it. */
@@ -955,10 +968,20 @@ export class FallGuard {
   }
 
   private finish (ep: Episode, aborted: string | null): void {
-    const b = this.bot
     if (this.episode !== ep) return
     this.episode = null
     this.armed = null
+    // The episode is gone, but its last writes and events are still to come: a listener sees the guard at work.
+    this.telling++
+    try {
+      this.finishWrites(ep, aborted)
+    } finally {
+      this.telling--
+    }
+  }
+
+  private finishWrites (ep: Episode, aborted: string | null): void {
+    const b = this.bot
     // Local keys after a dispose (no listener releases them later); after a disconnect nothing is sent.
     if (ep.owning && aborted !== 'disconnect') {
       try { this.releaseKeys() } catch {}
@@ -989,7 +1012,7 @@ export class FallGuard {
     ep.swap = null
     try {
       // Player-inventory slot numbers mean other slots in an open container: leave the swap then.
-      if (swap !== null && (b.currentWindow === null || b.currentWindow === undefined)) void b.clickWindow(swap.slot, swap.hotbar, 2).catch(() => {})
+      if (swap !== null && (b.currentWindow === null || b.currentWindow === undefined)) this.swapBack(swap.slot, swap.hotbar)
       if (b.quickBarSlot !== ep.prevQuickBar) b.setQuickBarSlot(ep.prevQuickBar)
     } catch {}
   }
