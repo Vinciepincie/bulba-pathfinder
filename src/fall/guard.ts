@@ -254,7 +254,8 @@ export class FallGuard {
   /** A route ended: a flight it began is no take-off of a path. */
   forgetTakeoff (): void { this.takeoff = null }
 
-  /** Inside one of the guard's own events or put-back writes: its listeners run before the rest of the guard's work. */
+  /** Inside the guard's tick or 'move' work, its events or put-back writes: a read or listener there comes before the
+   * rest of that work. */
   inEvent (): boolean { return this.telling > 0 }
 
   /** Cells the guard placed a breaker in this fall; block updates there are its own. */
@@ -303,6 +304,16 @@ export class FallGuard {
   /** Runs on each physicsTick before the executor. */
   tick (): void {
     if (this.disposed) return
+    // Its reads (blockAt, the held slot) come before its writes: a route asked for from one waits (inEvent).
+    this.telling++
+    try {
+      this.tickWork()
+    } finally {
+      this.telling--
+    }
+  }
+
+  private tickWork (): void {
     this.ticks++
     this.armed = null
     const e = this.bot.entity
@@ -379,6 +390,15 @@ export class FallGuard {
 
   /** The 'move' event: the movement packet for this tick is out, so a clutch fired now is judged from it. */
   onMove (): void {
+    this.telling++
+    try {
+      this.moveWork()
+    } finally {
+      this.telling--
+    }
+  }
+
+  private moveWork (): void {
     const a = this.armed
     if (a === null || a.tick !== this.ticks) return
     const p = this.bot.entity?.position

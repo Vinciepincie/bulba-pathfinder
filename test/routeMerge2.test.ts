@@ -217,6 +217,76 @@ describe('route hosting: merge review round 2', function () {
     })
   })
 
+  describe('R6: a route asked for while fall recovery starts an episode', () => {
+    /** A hosting bot falling from y 20 in 'recover' mode with a bucket in slot 14; `asking` gets the bot's reads. */
+    function falling (): { bot: DriveableBot, pf: Pathfinder, inRoute: string[] } {
+      const world = flat()
+      const bot = makeDriveableBot(world, new Vec3(0.5, 20, 0.5))
+      Object.assign(bot.physics, { playerHalfWidth: 0.3, playerHeight: 1.8 })
+      bot.entity.onGround = false
+      bot.loadPlugin(createPathfinder({ physicsFactory: () => makeFakePhysics(world, bot), ...ROUTE_OPTIONS }) as unknown as (b: unknown) => void)
+      const pf = (bot as unknown as { pathfinder: Pathfinder }).pathfinder
+      pf.setMovements(applyProfile(new Movements(bot as never) as never) as unknown as Movements)
+      const slots: Array<{ slot: number, name: string } | null> = new Array(46).fill(null)
+      slots[14] = bucketAt(14)
+      const inRoute: string[] = []
+      const note = (what: string): void => { if (pf.openRoute !== null) inRoute.push(what) }
+      const set = bot.setControlState
+      bot.setControlState = (k, v) => { note(`key ${k} ${String(v)}`); set(k, v) }
+      const look = bot.look
+      bot.look = async (yaw, pitch, force) => { note('look'); await look(yaw, pitch, force) }
+      Object.assign(bot, {
+        inventory: { slots, items: () => slots.filter(s => s !== null) },
+        currentWindow: null,
+        clickWindow: async (slot: number, button: number) => {
+          note(`click ${slot} ${button}`)
+          const a = slots[slot]; const b = slots[36 + button]
+          slots[slot] = b; slots[36 + button] = a
+        },
+        setQuickBarSlot: (i: number) => { note(`held ${i}`) },
+        activateItem: () => { note('use_item') }
+      })
+      pf.fallRecovery.mode = 'recover'
+      return { bot, pf, inRoute }
+    }
+
+    /** Asks for a route from `hook` while the fall goes on, until one opens or 200 ticks pass; then ends it. */
+    async function askDuring (bot: DriveableBot, pf: Pathfinder, arm: (ask: () => void) => void): Promise<string[]> {
+      const h = host()
+      const codes: string[] = []
+      let admitted = false
+      arm(() => {
+        if (admitted || codes.length > 50) return
+        pf.followRoute(h).then(() => {}, (e: RouteRefusedError) => { codes.push(e.code) })
+        if (pf.openRoute !== null) admitted = true
+      })
+      for (let i = 0; i < 200 && !admitted; i++) bot.tick()
+      for (let i = 0; i < 5; i++) bot.tick()
+      h.finish()
+      await flush()
+      return [...new Set(codes)].concat(admitted ? ['admitted'] : [])
+    }
+
+    it('from a blockAt the guard\'s fall detection reads: no recovery write lands in a route', async () => {
+      const { bot, pf, inRoute } = falling()
+      const codes = await askDuring(bot, pf, (ask) => {
+        const real = bot.blockAt
+        // Only the read of the detection itself, after the guard's check for an open route.
+        bot.blockAt = (pos: Vec3, extra?: boolean) => { if (new Error().stack?.includes('maybeStart') === true) ask(); return real(pos, extra) }
+      })
+      expect({ inRoute, asked: codes.length > 0 }).to.deep.equal({ inRoute: [], asked: true })
+    })
+
+    it('from the held-slot read as the episode begins: no recovery write lands in a route', async () => {
+      const { bot, pf, inRoute } = falling()
+      let slot = 0
+      const codes = await askDuring(bot, pf, (ask) => {
+        Object.defineProperty(bot, 'quickBarSlot', { get () { ask(); return slot }, set (v: number) { slot = v }, configurable: true })
+      })
+      expect({ inRoute, asked: codes.length > 0 }).to.deep.equal({ inRoute: [], asked: true })
+    })
+  })
+
   describe('R4: getPathFromTo\'s arity', () => {
     it('pin: is 3, as before route hosting (movements, startPos, goal; options optional)', () => {
       const { pf } = setup(flat(), DEFAULT)
