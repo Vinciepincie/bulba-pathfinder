@@ -123,6 +123,15 @@ const HOLD_KEYS: ReadonlyArray<{ forward?: boolean, back?: boolean, sneak?: bool
 /** Horizontal speed below which unkeyed drift is negligible for support holding. */
 const HOLD_STILL = 1e-3
 
+/** An error's text for a warning or a route end, or undefined when even that throws (Object.create(null)). */
+function printable (error: unknown): string | undefined {
+  try {
+    return error instanceof Error ? error.message : String(error)
+  } catch {
+    return undefined
+  }
+}
+
 /** Keep the resting start inside the position tolerance every accepted hop survives. */
 const PROG_LINEUP_TOL = 0.02
 /** Grounded this far below a program's start, the body is past the 1.2522-block jump apex: the take-off is lost. */
@@ -933,16 +942,15 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       queueMicrotask(flushRouteEvents)
     }
     function flushRouteEvents (): void {
-      try {
-        for (let next = routeEvents.shift(); next !== undefined; next = routeEvents.shift()) bot.emit(next[0] as never, next[1] as never)
-      } finally {
-        routeFlushQueued = false
-        // A listener threw: the events after it still go, on the next microtask.
-        if (routeEvents.length > 0) {
-          routeFlushQueued = true
-          queueMicrotask(flushRouteEvents)
+      for (let next = routeEvents.shift(); next !== undefined; next = routeEvents.shift()) {
+        // A listener that throws is warned about, as the fall guard does; the events after it still go, in order.
+        try {
+          bot.emit(next[0] as never, next[1] as never)
+        } catch (error) {
+          try { warn(`[bulba-pathfinder] a ${next[0]} listener threw: ${printable(error) ?? 'a value that cannot be printed'}`) } catch {}
         }
       }
+      routeFlushQueued = false
     }
     /** The route's open step ends: told with the phase it ended in and its own ticks. */
     function closeRouteStep (session: RouteSession): void {

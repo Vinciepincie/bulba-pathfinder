@@ -280,6 +280,62 @@ describe('route hosting: merge review cases', function () {
     })
   })
 
+  describe('M7: a route event listener that throws', () => {
+    function catchUncaught (): { seen: string[], restore: () => void } {
+      const theirs = process.listeners('uncaughtException')
+      process.removeAllListeners('uncaughtException')
+      const seen: string[] = []
+      const count = (e: Error): void => { seen.push(e.message) }
+      process.on('uncaughtException', count)
+      return {
+        seen,
+        restore: () => {
+          process.removeListener('uncaughtException', count)
+          for (const l of theirs) process.on('uncaughtException', l)
+        }
+      }
+    }
+
+    it('is warned about, not thrown out of the process, and the events after it still go in order', async () => {
+      const warnings: string[] = []
+      const { bot, pf } = setup(flat(), { ...ROUTE_OPTIONS, logger: { warn: m => { warnings.push(m) } } })
+      const heard: string[] = []
+      bot.once('pathfinder:route_start' as never, () => { throw new Error('listener bug') })
+      bot.on('pathfinder:route_end' as never, () => { heard.push('route_end') })
+      const uncaught = catchUncaught()
+      try {
+        const h = host()
+        const going = pf.followRoute(h)
+        await new Promise(resolve => setTimeout(resolve, 10))
+        h.finish()
+        await going
+        await new Promise(resolve => setTimeout(resolve, 10))
+      } finally { uncaught.restore() }
+      expect({ seen: uncaught.seen, heard, warned: warnings.some(w => w.includes('listener bug')) })
+        .to.deep.equal({ seen: [], heard: ['route_end'], warned: true })
+    })
+
+    it('route_end still comes before followRoute\'s caller goes on when a route_step end listener throws', async () => {
+      const { bot, pf } = setup(flat(), { ...ROUTE_OPTIONS, logger: { warn: () => {} } })
+      const order: string[] = []
+      bot.on('pathfinder:route_step' as never, ((e: { edge: string }) => { if (e.edge === 'end') throw new Error('step bug') }) as never)
+      bot.on('pathfinder:route_end' as never, (() => { order.push('route_end') }) as never)
+      const uncaught = catchUncaught()
+      try {
+        const h = host()
+        h.step = () => ({ i: 1, kind: 'level', phase: 'walk' })
+        const going = pf.followRoute(h)
+        bot.tick()
+        await flush()
+        h.finish()
+        await going
+        order.push('caller')
+        await new Promise(resolve => setTimeout(resolve, 10))
+      } finally { uncaught.restore() }
+      expect({ order, seen: uncaught.seen }).to.deep.equal({ order: ['route_end', 'caller'], seen: [] })
+    })
+  })
+
   describe('M15: a jumpOnce that failed', () => {
     it('leaves no jump key of pf\'s down when the next route starts', async () => {
       const rb = makeRouteBot(flat(), new Vec3(0.5, 0, 0.5))
