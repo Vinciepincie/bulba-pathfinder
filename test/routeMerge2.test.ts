@@ -6,10 +6,11 @@ import prismarineItem from 'prismarine-item'
 import { createPathfinder } from '../src/plugin.js'
 import { Movements } from '../src/movements.js'
 import { GoalBlock } from '../src/goals.js'
-import { VoxelWorld, STONE, applyProfile, mcData } from './helpers/voxelWorld.js'
+import { VoxelWorld, STONE, WATER, applyProfile, mcData } from './helpers/voxelWorld.js'
 import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
 import type { DriveableBot } from './helpers/fakeBot.js'
-import { flush, keepSharedWarn, ROUTE_OPTIONS } from './helpers/routeBot.js'
+import { flush, keepSharedWarn, makeRouteBot, ROUTE_OPTIONS } from './helpers/routeBot.js'
+import type { RouteBot } from './helpers/routeBot.js'
 import type { Pathfinder, RouteHost, RouteRefusedError, RouteStepInfo } from '../src/api.js'
 import type { PathfinderOptions } from '../src/types.js'
 import * as reach from '../src/actions/reach.js'
@@ -141,6 +142,78 @@ describe('route hosting: merge review round 2', function () {
       // PREP_TICKS (100) to the put-back, ACTION_WAIT_TICKS (100) more, then the gap after the action in flight.
       expect({ held, inTime: putBackAt >= 0 && putBackAt - stoppedAt <= 100 + 100 + 15, busy: actions > 10 })
         .to.deep.equal({ held: [2, 0], inTime: true, busy: true })
+    })
+  })
+
+  describe('R5: a helper that never takes jump, called while pf\'s water brake holds it', () => {
+    /** pf's own stop in deep water, a shared pause taken and let go of: the brake holds jump. */
+    async function brakingInWater (): Promise<RouteBot> {
+      const world = flat()
+      world.fill(-8, 0, -8, 24, 8, 24, WATER)
+      const rb = makeRouteBot(world, new Vec3(0.4, 0, 0.5))
+      rb.pf.setGoal(new GoalBlock(12, 0, 0))
+      rb.tick(10)
+      rb.pf.stop()
+      const asked = rb.pf.interrupt('watcher', { exclusive: false })
+      rb.tick(2)
+      const handle = await asked
+      rb.tick(3)
+      handle.release()
+      expect(rb.bot.controlState.jump, 'the brake holds jump').to.equal(true)
+      return rb
+    }
+
+    /** Lets the brake end, then asks for a route: its code and the jump key `run` finds. */
+    async function routeAfterBrake (rb: RouteBot): Promise<{ code: string, jumpAtRun: boolean | null }> {
+      for (let i = 0; i < 300; i++) {
+        rb.tick()
+        if (i % 50 === 0) await flush()
+      }
+      let jumpAtRun: boolean | null = null
+      const code = await rb.pf.followRoute({ run: async () => { jumpAtRun = rb.bot.controlState.jump; return { ok: true } }, step: () => null })
+        .then(() => 'admitted', (err: { code?: string }) => err.code ?? String(err))
+      return { code, jumpAtRun }
+    }
+
+    it('an already centred centreInCell leaves the brake its jump, which goes up when the brake ends', async () => {
+      const rb = await brakingInWater()
+      const p = rb.bot.entity.position
+      expect(await rb.pf.centreInCell(p.floored(), 10)).to.equal(true)
+      expect(await routeAfterBrake(rb)).to.deep.equal({ code: 'admitted', jumpAtRun: false })
+    })
+
+    it('an unstick with nothing to do leaves it too', async () => {
+      const rb = await brakingInWater()
+      expect(await rb.pf.unstick()).to.equal(true)
+      expect(await routeAfterBrake(rb)).to.deep.equal({ code: 'admitted', jumpAtRun: false })
+    })
+
+    it('a jumpOnce that failed leaves it too', async () => {
+      const rb = await brakingInWater()
+      const bot = rb.bot as unknown as { waitForTicks?: (n: number) => Promise<void> }
+      const real = bot.waitForTicks
+      bot.waitForTicks = async () => { throw new Error('the bot went away') }
+      await rb.pf.jumpOnce().catch(() => {})
+      bot.waitForTicks = real
+      expect(await routeAfterBrake(rb)).to.deep.equal({ code: 'admitted', jumpAtRun: false })
+    })
+
+    it('pin: a jump pressed by jumpOnce itself is the helper\'s: the brake does not let go of it under the helper', async () => {
+      const rb = await brakingInWater()
+      const writes: string[] = []
+      const set = rb.bot.setControlState
+      rb.bot.setControlState = (k, v) => { if (k === 'jump') writes.push(String(v)); set(k, v) }
+      const bot = rb.bot as unknown as { waitForTicks?: (n: number) => Promise<void> }
+      // The helper's tick: the body comes to rest in it, so the brake would end there.
+      bot.waitForTicks = async () => {
+        rb.bot.entity.velocity.set(0, rb.bot.entity.velocity.y, 0)
+        rb.tick()
+        writes.push('tick')
+      }
+      await rb.pf.jumpOnce()
+      rb.bot.setControlState = set
+      // jumpOnce's own press, the tick, then its own release: nothing of the brake's in between.
+      expect(writes).to.deep.equal(['true', 'tick', 'false'])
     })
   })
 

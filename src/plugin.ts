@@ -886,15 +886,18 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     function helper<T> (what: string, run: () => Promise<T>, failed?: () => void): Promise<T> {
       if (opts.routeHosting !== true) return run()
       if (route !== null) return Promise.reject(routeRefusedError('route_active', what))
-      // The helper takes the keys: a float jump pf pressed is no longer its own to let go of.
-      floatJump = false
+      // A float jump pf pressed stays its claim: only a helper that let go of jump ends it (settled).
       helping++
+      const settled = (): void => {
+        helping--
+        if (floatJump && (bot.controlState as unknown as Record<string, boolean>).jump !== true) floatJump = false
+      }
       // Counted on a promise of its own: one the caller drops still rejects unhandled, as before.
       return run().then((value) => {
-        helping--
+        settled()
         return value
       }, (error: unknown) => {
-        try { failed?.() } catch {} finally { helping-- }
+        try { failed?.() } catch {} finally { settled() }
         throw error
       })
     }
@@ -1047,7 +1050,9 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     function leftover (): boolean {
       // A climb hold is only its sneak key: once someone else lets go of that, nothing of it is left.
       const climbing = climbHold && (bot.controlState as unknown as Record<string, boolean>).sneak === true
-      return coastHold || climbing || settling || holdKeyed || gaitStrafed
+      // A float key the brake still claims, its brake over.
+      const floating = floatJump && (bot.controlState as unknown as Record<string, boolean>).jump === true
+      return coastHold || climbing || settling || holdKeyed || gaitStrafed || floating
     }
     /** A route-hosting instance with nothing of its own to stop: its body is the route owner's between routes too,
      * so a pause writes nothing. */
@@ -3726,8 +3731,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           if (still || afloat || cs.forward === true || cs.back === true || cs.left === true || cs.right === true) settling = false
           // A float key someone let go of is not pf's any more, even if pressed again later.
           if (floatJump && cs.jump !== true) floatJump = false
-          // However it ends, the float key it held goes up with it.
-          if (!settling && floatJump) {
+          // However it ends, the float key it held goes up with it, after any helper: one may hold jump itself.
+          if (!settling && floatJump && helping === 0) {
             floatJump = false
             if (cs.jump === true) bot.setControlState('jump', false)
           }
