@@ -131,7 +131,7 @@ interface Prep {
   swap: { slot: number, hotbar: number } | null
   at: number
   item: string
-  /** Ticks the put-back, otherwise free, has waited on pf's actions alone. */
+  /** Ticks since the put-back was due with an action of pf's in flight, held or not. */
   actionWait: number
 }
 
@@ -158,7 +158,8 @@ const TRACE = typeof process !== 'undefined' && process.env.PF_FALL_TRACE === '1
 function trace (msg: string): void { if (TRACE) console.log(`[fall] ${msg}`) }
 /** Ticks a staged bucket waits for its drop before the staging is undone. */
 const PREP_TICKS = 100
-/** Ticks an unused staging's put-back waits on pf's actions alone; after that only a hold of the hands keeps it. */
+/** Ticks an unused staging's put-back waits on pf's actions in flight; after that it goes on the first tick no hold
+ * keeps it (between two actions). */
 const ACTION_WAIT_TICKS = 100
 /** Chance a clutch with one usable tick works, and with more. */
 const P_ONE_TICK = 0.85
@@ -327,13 +328,11 @@ export class FallGuard {
 
   /** Standing, nobody else has the hands and no window is open (its slot numbers mean other slots): put back now. */
   private handsFree (p: Prep): boolean {
+    // Every tick with an action in flight counts, its own hold's included: back to back, only the gaps see no hold.
+    if (this.host.acting?.() === true) p.actionWait++
+    else p.actionWait = 0
     if (!this.supported() || this.host.userHolds() || this.host.handsBusy?.() === true || this.windowOpen()) return false
-    if (this.host.acting?.() !== true) {
-      p.actionWait = 0
-      return true
-    }
-    // Actions back to back: between two of them no tick sees none in flight, but one sees no hold.
-    return ++p.actionWait > ACTION_WAIT_TICKS
+    return p.actionWait === 0 || p.actionWait > ACTION_WAIT_TICKS
   }
 
   private windowOpen (): boolean {

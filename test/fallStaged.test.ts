@@ -173,7 +173,7 @@ describe('a clutch staged for a planned drop, then fall recovery off', () => {
     }
   })
 
-  it('waits while an action of pf\'s is in flight, at most ACTION_WAIT_TICKS (100) once otherwise free, in every mode', () => {
+  it('waits while an action of pf\'s is in flight, at most ACTION_WAIT_TICKS (100) ticks of it, held or not, in every mode', () => {
     for (const mode of ['off', 'observe', 'recover'] as const) {
       const due = mode === 'off' ? 0 : 100
       // An action ending lets it go at once.
@@ -192,20 +192,33 @@ describe('a clutch staged for a planned drop, then fall recovery off', () => {
       expect({ mode, staged: loop.guard.staged(), writes: loop.writes }).to.deep.equal({ mode, staged: true, writes: [] })
       loop.tick()
       expect({ mode, staged: loop.guard.staged(), writes: loop.writes }).to.deep.equal({ mode, staged: false, writes: ['held 0'] })
-      // Ticks an exclusive hold or the air keeps it are not counted: the bound is on the actions alone.
+      // Ticks an action's own hold or the air keeps it count too (R1): a multi-tick action is in flight on each.
+      // Past the bound it goes on the first tick the bot stands with no hold, between two actions.
       const held = staged([[38, 'water_bucket']])
       held.options.mode = mode
       held.state.acting = true
       held.state.busy = true
-      held.tick(due + 300)
-      held.state.busy = false
+      held.tick(due + 60)
       held.fly()
-      held.tick(50)
+      held.tick(60)
       held.stand()
-      held.tick(100)
+      held.tick(5)
       expect({ mode, staged: held.guard.staged(), writes: held.writes }).to.deep.equal({ mode, staged: true, writes: [] })
+      held.state.busy = false
       held.tick()
       expect({ mode, staged: held.guard.staged(), writes: held.writes }).to.deep.equal({ mode, staged: false, writes: ['held 0'] })
+      // A hold of the user's still keeps it past the bound, an action in flight or not.
+      const user = staged([[38, 'water_bucket']])
+      user.options.mode = mode
+      user.state.acting = true
+      user.state.holds = true
+      user.state.busy = true
+      user.tick(due + 300)
+      expect({ mode, staged: user.guard.staged(), writes: user.writes }).to.deep.equal({ mode, staged: true, writes: [] })
+      user.state.holds = false
+      user.state.busy = false
+      user.tick()
+      expect({ mode, staged: user.guard.staged(), writes: user.writes }).to.deep.equal({ mode, staged: false, writes: ['held 0'] })
     }
   })
 

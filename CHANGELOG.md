@@ -44,10 +44,11 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 - The put-back of a bucket staged for a planned clutch drop that did not come, in every `fallRecovery` mode, with or
   without route hosting:
   - It waits while any exclusive interrupt holds the controls (auto-eat's and the pathfinder's own actions' included),
-    not only one of yours, so it no longer changes the held item under them. While an action of the pathfinder's is in
-    flight, or its mineflayer call still runs, it waits too, but at most 5 s more: actions run back to back (one
-    `dig` after another) would otherwise keep it in hand for good. Before, it went back at the 5 s mark whatever held
-    the hands.
+    so it no longer changes the held item under them. While an action of the pathfinder's is in flight, or its
+    mineflayer call still runs, it waits too, but at most 5 s more: after 5 s of such ticks it goes back in a gap
+    between two actions, so actions run back to back (one `dig` after another) cannot keep it in hand for good.
+    Before, it waited only for an exclusive interrupt that was not auto-eat's, and not for an action queued or a
+    mineflayer call still running.
   - It selects the slot held before staging again only if staging selected another and that one is still selected,
     so a slot chosen since stays. Before, the old slot was always selected again.
   - With a window open at the 5 s mark it waits for the window to close and then puts the bucket back. Before, the
