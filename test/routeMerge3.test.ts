@@ -298,4 +298,32 @@ describe('route hosting: merge review round 3', function () {
       expect({ outside, inside }).to.deep.equal({ outside: [0.25, 0.375, 0], inside: [0, 0, 0] })
     })
   })
+
+  describe('5 (R7): the eager goal check in setGoal is a search callback', () => {
+    it('a route asked for from that isEnd, after it cleared the goal, is refused pf_busy', async () => {
+      const { bot, pf } = setup(flat())
+      let code: string | null = null
+      let calls = 0
+      const goal = {
+        isEnd: () => {
+          if (calls++ === 0) {
+            pf.setGoal(null)
+            const h = host()
+            const going = pf.followRoute(h)
+            h.finish()
+            going.then(() => { code = 'admitted' }, (e: RouteRefusedError) => { code = e.code })
+          }
+          return false
+        },
+        heuristic: () => 0,
+        hasChanged: () => false,
+        isValid: () => true
+      }
+      pf.setGoal(goal as never)
+      await flush()
+      bot.tick()
+      expect(code).to.equal('pf_busy')
+    })
+  })
+
 })

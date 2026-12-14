@@ -2759,9 +2759,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         stopping--
       }
       // Solve immediately once the entity is in the world; the usual goal and in-flight guards still apply.
-      if (eagerStart && stateGoal !== null && stateMovements !== undefined && !stopPathing &&
+      const g = stateGoal
+      // The goal's isEnd is a search callback: a route asked for from it waits (searching).
+      if (eagerStart && g !== null && stateMovements !== undefined && !stopPathing &&
           bot.entity?.position !== undefined && Number.isFinite(bot.entity.position.x) &&
-          !solveInFlight() && !stateGoal.isEnd(bot.entity.position.floored())) {
+          !solveInFlight() && !searchWork(() => g.isEnd(bot.entity.position.floored()))) {
         startSolve()
       }
     }
