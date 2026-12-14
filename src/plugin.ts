@@ -1049,12 +1049,15 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let settling = false
     /** A hosting instance's brake pressed jump in water: it lets go of it when the brake ends. */
     let floatJump = false
-    /** physTicks when pf last pressed jump, or let go of keys with a jump queued: mineflayer queues a pressed jump
-     * (jumpQueued) for the next tick, and letting go does not clear it. */
+    /** Simulations seen, counted on a hosting instance ahead of every physicsTick listener, also those loaded before
+     * pf: each simulation takes a queued jump. */
+    let simTicks = 0
+    /** simTicks when pf last pressed jump, or let go of keys with a jump queued: mineflayer queues a pressed jump
+     * (jumpQueued) for the next simulation, and letting go does not clear it. */
     let jumpTick = -1
-    /** Before pf lets go of keys it held: a jump queued now is pf's until the next tick. Hosting only. */
+    /** Before pf lets go of keys it held: a jump queued now is pf's until the next simulation. Hosting only. */
     function markQueuedJump (): void {
-      if (opts.routeHosting === true && (bot as unknown as { jumpQueued?: boolean }).jumpQueued === true) jumpTick = physTicks
+      if (opts.routeHosting === true && (bot as unknown as { jumpQueued?: boolean }).jumpQueued === true) jumpTick = simTicks
     }
     /** Holds jump in water. A hosting instance claims the key (floatJump) only when it pressed it down, under a goal
      * too: a goal that ends under a shared pause lets go of it only if claimed (leftover). */
@@ -1067,7 +1070,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       bot.setControlState('jump', true)
       if (!was) {
         floatJump = true
-        jumpTick = physTicks
+        jumpTick = simTicks
       }
     }
     /** A float key someone let go of is not pf's any more: a later press is theirs. Checked as a goal ends. */
@@ -1080,8 +1083,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const climbing = climbHold && (bot.controlState as unknown as Record<string, boolean>).sneak === true
       // A float key the brake still claims, its brake over.
       const floating = floatJump && (bot.controlState as unknown as Record<string, boolean>).jump === true
-      // A press of pf's this tick queued a jump that letting go does not clear: the next tick's simulation takes it.
-      const queued = jumpTick === physTicks && (bot as unknown as { jumpQueued?: boolean }).jumpQueued === true
+      // A press of pf's since the last simulation queued a jump that letting go does not clear: the next one takes it.
+      const queued = jumpTick === simTicks && (bot as unknown as { jumpQueued?: boolean }).jumpQueued === true
       return coastHold || climbing || settling || holdKeyed || gaitStrafed || floating || queued
     }
     /** A route-hosting instance with nothing of its own to stop: its body is the route owner's between routes too,
@@ -6414,9 +6417,16 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       })
     }
 
-    // Count before movement monitoring so the teleport check sees the physics tick gap. Keep it first: leftover()
-    // matches a jump pf queued in this tick's monitorMovement by physTicks (jumpTick).
+    // Count before movement monitoring so the teleport check sees the physics tick gap.
     listen('physicsTick', () => { physTicks++ })
+    if (opts.routeHosting === true) {
+      // First of all listeners, right after the simulation: one loaded before pf sees the new count too (jumpTick).
+      const simulated = (): void => { simTicks++ }
+      const emitter = bot as unknown as { prependListener?: (e: string, l: () => void) => unknown }
+      if (typeof emitter.prependListener === 'function') emitter.prependListener('physicsTick', simulated)
+      else bot.on('physicsTick' as never, simulated as never)
+      disposers.push(() => { bot.removeListener('physicsTick' as never, simulated as never) })
+    }
     guard = createGuard()
     // Before the executor: a recovery that takes the body this tick keeps the executor's hands off it.
     listen('physicsTick', () => { guard?.tick() })

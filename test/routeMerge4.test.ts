@@ -117,6 +117,39 @@ describe('route hosting: merge review round 4', function () {
       })
     })
   })
+  describe('F1: a jump pf queued in a physicsTick listener that runs before its own', () => {
+    it('a goal set and cleared there: its eager first drive\'s jump keeps a route waiting until the next tick', async () => {
+      const world = flat()
+      world.fill(3, 0, -8, 24, 0, 24, STONE)
+      let armed = false
+      let seen: { jump: boolean, queued: boolean } | null = null
+      // A plugin loaded before pf: its listener runs ahead of pf's.
+      const rb: RouteBot = makeRouteBot(world, new Vec3(2.5, 0, 0.5), ROUTE_OPTIONS, {
+        before: (bot) => {
+          bot.on('physicsTick', () => {
+            if (!armed || seen !== null) return
+            rb.pf.setGoal(new GoalBlock(6, 1, 0))
+            seen = { jump: rb.bot.controlState.jump, queued: queued(rb) }
+            rb.pf.setGoal(null)
+          })
+        }
+      })
+      rb.tick(5)
+      await flush()
+      armed = true
+      rb.tick()
+      expect(seen, 'the eager drive pressed jump').to.deep.equal({ jump: true, queued: true })
+      const sameTick = await routeNow(rb)
+      rb.tick()
+      await flush()
+      const next = await routeNow(rb)
+      expect({ sameTick, next: { code: next.code, atRun: next.atRun } }).to.deep.equal({
+        sameTick: { code: 'pf_leftover' },
+        next: { code: 'admitted', atRun: { jump: false, queued: false } }
+      })
+    })
+  })
+
   describe('F3: work a disposed instance left running holds a replacement instance\'s routes', () => {
     /** A route asked for on `pf` whose run presses jump and records it; settled at once. */
     async function askHolding (bot: DriveableBot, pf: Pathfinder): Promise<{ code: string, jumpAfter?: boolean }> {

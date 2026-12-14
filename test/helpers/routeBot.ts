@@ -72,8 +72,9 @@ export interface RouteBot {
 
 const held = (c: Record<string, boolean>): string => KEYS.filter(k => c[k]).join('+')
 
-/** `client`: give the bot a packet client (an emitter), so pf listens for entity_velocity and explosion on it. */
-export function makeRouteBot (world: VoxelWorld, start: Vec3, options: PathfinderOptions = ROUTE_OPTIONS, extra: { client?: boolean } = {}): RouteBot {
+/** `client`: give the bot a packet client (an emitter), so pf listens for entity_velocity and explosion on it.
+ * `before`: runs just before pf loads, as a plugin loaded ahead of it. */
+export function makeRouteBot (world: VoxelWorld, start: Vec3, options: PathfinderOptions = ROUTE_OPTIONS, extra: { client?: boolean, before?: (bot: DriveableBot) => void } = {}): RouteBot {
   const bot = makeDriveableBot(world, start)
   if (extra.client === true) Object.assign(bot, { _client: new EventEmitter() })
   const physWorld = { getBlock: (pos: Vec3) => bot.blockAt(pos, false) }
@@ -149,6 +150,7 @@ export function makeRouteBot (world: VoxelWorld, start: Vec3, options: Pathfinde
     }
   }
 
+  extra.before?.(bot)
   // pf first, as the builder requires: its vine probe at load is never taken for a real tick.
   bot.loadPlugin(createPathfinder(options) as unknown as (b: unknown) => void)
   const pf = (bot as unknown as { pathfinder: Pathfinder }).pathfinder
