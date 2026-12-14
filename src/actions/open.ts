@@ -201,12 +201,11 @@ async function clickAndWait (
   }
 }
 
-/** mineflayer's openBlock starts its click without awaiting it. On a route-hosting instance that click is counted
- * (trackOp) until it settles, so an open given up on still holds a route back while it can click. */
+/** Mineflayer starts its click without awaiting it. An aborted open can still use the held slot. */
 function openTracked (ctx: ActionContext, block: BlockLike, face: Vec3, cursor: Vec3): Promise<WindowLike> {
   const bot = ctx.bot
   const open = (): Promise<WindowLike> => bot.openBlock!(block, face, cursor) as Promise<WindowLike>
-  if (ctx.hosting !== true) return open()
+  if (ctx.trackOpen?.() !== true) return open()
   const target = bot as unknown as { activateBlock: (...a: unknown[]) => unknown }
   const own = Object.prototype.hasOwnProperty.call(target, 'activateBlock')
   const found = dataProperty(target, 'activateBlock')

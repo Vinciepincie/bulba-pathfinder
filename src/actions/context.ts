@@ -38,6 +38,6 @@ export interface ActionContext {
   approach: (pos: Vec3, reach: number, signal?: AbortSignal) => Promise<boolean>
   /** Equip through the action table, so an override of `actions.equip` covers every action. */
   equip: (item: unknown, destination?: string) => Promise<void>
-  /** A route-hosting instance (routeHosting): only it counts an open's click (opsRunning). */
-  hosting?: boolean
+  /** A route or a staged clutch may need to wait for the click inside openBlock. */
+  trackOpen?: () => boolean
 }

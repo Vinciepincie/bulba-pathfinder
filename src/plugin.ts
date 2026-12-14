@@ -1175,7 +1175,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       },
       bestHarvestTool: (block) => (pf.bestHarvestTool as (b: unknown) => unknown)(block),
       approach: approachBlock,
-      hosting: opts.routeHosting === true
+      trackOpen: () => opts.routeHosting === true || guard?.staged() === true
     }
 
     /** Shared interaction table; replacing an entry also changes executor interactions. */
