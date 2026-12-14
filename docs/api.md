@@ -285,12 +285,12 @@ before `run` is called, writes nothing and clears nothing, with an error named `
 | `route_active` | A route is open |
 | `ended` | `dispose()` was called or the connection ended |
 | `aborted` | `options.signal` was already aborted |
-| `pf_busy` | A goal, a path or a solve of the pathfinder's own, a `settle`, `unstick`, `centreInCell` or `jumpOnce` still running, or a `dig`, `place`, `open` or `activate` (or a dig or door of its own walk) not yet settled, also the mineflayer call of one that was aborted, and an action or a fall recovery swap click that a disposed instance on the same bot left running. Also a call from a listener of one of its own events, such as `path_stop`, `goal_reached` or a fall event, of an inventory or held-item change that putting a staged bucket back or a recovery's end makes, or from a read fall recovery makes of the bot in its tick (a `blockAt`, the held slot), or from a callback of a search or its setup (an exclusion area, a goal, the logger, `fallRecovery.inventory`) while it runs, or from a getter `followRoute`'s own checks read: call after an `await`. The click mineflayer's `openBlock` starts for an `open` is counted only on a route-hosting instance, and only when `bot.activateBlock` is a plain writable function and the `openBlock` in use calls it before its first `await`. Counting it swaps in a wrapper for `bot.activateBlock` while `openBlock` runs, and handles a rejection of that click, which mineflayer's `openBlock` leaves unhandled. A default instance calls `openBlock` as before |
+| `pf_busy` | A goal, a path or a solve of the pathfinder's own, a `settle`, `unstick`, `centreInCell` or `jumpOnce` still running, or a `dig`, `place`, `open` or `activate` (or a dig or door of its own walk) not yet settled, also the mineflayer call of one that was aborted, and an action, a fall recovery swap click or (if it hosted routes) a helper that a disposed instance on the same bot left running, though not all of a disposed instance's work (see [`dispose()`](#botpathfinderdispose)). Also a call from a listener of one of its own events, such as `path_stop`, `goal_reached` or a fall event, of an inventory or held-item change that putting a staged bucket back or a recovery's end makes, or from a read fall recovery makes of the bot in its tick (a `blockAt`, the held slot), or from a callback of a search or its setup (an exclusion area, a goal, the logger, `fallRecovery.inventory`) while it runs, or from a getter `followRoute`'s own checks read: call after an `await`. The click mineflayer's `openBlock` starts for an `open` is counted only on a route-hosting instance, and only when `bot.activateBlock` is a plain writable function and the `openBlock` in use calls it before its first `await`. Counting it swaps in a wrapper for `bot.activateBlock` while `openBlock` runs, and handles a rejection of that click, which mineflayer's `openBlock` leaves unhandled. A default instance calls `openBlock` as before |
 | `interrupt_held` | An interrupt is held |
 | `interrupt_wanted` | An interrupt request is waiting |
 | `fall_active` | A fall is being observed or recovered |
 | `fall_staged` | A bucket is staged for a planned clutch drop, or a click of fall recovery's that moves one (staging it or putting it back) awaits the server's answer (1.16.5 and older; mineflayer gives up on that answer after 5 s, so one the server sends later still lands, in a route too, and the same holds for an `equip` of an action). It is put back by itself once the bot stands, no window is open, no exclusive interrupt is held (auto-eat's included) and no action of the pathfinder's is in flight (that one for at most 5 s more): about 5 s after the drop did not come, or at once when `fallRecovery.mode` is `'off'`. If the server rejects a put-back click, the guard warns through the `logger` and does not click again; routes are refused until that hotbar slot holds something other than when the server said no (another item or count: a late confirmation, or you moved the item). Not refused if the slot already holds what the put-back brings (the staging was rejected too, or a resync) |
-| `pf_leftover` | The pathfinder still coasts, brakes, holds sneak on a climbable or has a one-tick key to release after its own last goal. A coast, a brake and a one-tick key end by themselves on later ticks; a brake in water ends once the drift is gone, and lets go of the jump it held. In flowing water the current keeps the bot drifting, so there the brake lasts until a movement key is pressed or the bot leaves the current. A climb hold lasts until sneak is released or the pathfinder's next goal. A jump the pathfinder pressed stays queued in mineflayer after the key is let go of (`setGoal(null)` on the tick of a jump), so a route asked for before the next physics tick is refused. |
+| `pf_leftover` | The pathfinder still coasts, brakes, holds sneak on a climbable or has a one-tick key to release after its own last goal. A coast, a brake and a one-tick key end by themselves on later ticks; a brake in water ends once the drift is gone, and lets go of the jump it held. In flowing water the current keeps the bot drifting, so there the brake lasts until a movement key is pressed or the bot leaves the current. A climb hold lasts until sneak is released or the pathfinder's next goal. A jump the pathfinder pressed stays queued in mineflayer after the key is let go of (`setGoal(null)` on the tick of a jump), so a route asked for before the next physics tick is refused. A limit: mineflayer's `creative.flyTo()` moves the body without a simulation, and one that runs while such a jump is queued can hide it: a route can then be admitted with the jump still queued, and the bot jumps on its first tick. Wait one physics tick after a flight before asking for a route. |
 
 The types are exported from the package: `RouteHost`, `RouteStepInfo`, `RouteRunResult`, `FollowRouteOptions`,
 `RouteRefusedError` and `RouteRefusedCode`, `RouteAbortedError` and `RouteAbortReason`, and the event payloads
@@ -302,12 +302,21 @@ Stop any goal, end pending actions and interrupts, remove every listener and tak
 route still open, the [auto-eat adapter](#auto-eat) takes no bite until that route has closed: no automatic one, also
 from an adapter loaded after the dispose, and `eatNow()` resolves `false` without eating.
 
-A new route-hosting instance on the same bot refuses routes with `pf_busy` until the disposed one's actions (also
-those run inside a `withInterrupt`), helpers (`settle`, `unstick`, `centreInCell`, `jumpOnce`) and fall recovery
-swap clicks have settled. What it cannot see: the click inside `openBlock` of an `open` on an instance without route
-hosting, a key that such an instance's failed wait left down, and a jump the old instance pressed on its last tick,
-which mineflayer keeps queued until the next physics tick. After a dispose, wait for the old instance's actions to
-settle, let go of any key you do not mean to hold, and wait one physics tick before a new instance hosts a route.
+Replacing an instance on the same bot (a `dispose()`, then a new instance) is supported only once the old instance's
+work has settled. After a dispose, before a new instance hosts a route: let the old instance's helpers, actions, stop
+and clicks settle, let go of any key a failed wait left down that you do not mean to hold, and wait one physics tick.
+Old work still running when the route opens can write into it. That is a known limit.
+
+The new route-hosting instance checks part of this itself. It refuses routes with `pf_busy` until the old instance's
+actions (also those run inside a `withInterrupt`) and fall recovery swap clicks have settled, and its helpers
+(`settle`, `unstick`, `centreInCell`, `jumpOnce`) too if the old instance hosted routes. It does not see:
+
+- helpers of an instance without route hosting, and the keys their cleanup lets go of when they end;
+- the click inside `openBlock` of an `open` on an instance without route hosting, and a key such an instance's failed
+  wait left down;
+- a `stop()` still running when a `path_stop` listener disposes the instance and starts the new one: the old stop
+  clears the keys after that listener returns, so start the new instance's route after an `await`;
+- a jump the old instance pressed on its last tick, which mineflayer keeps queued until the next physics tick.
 
 #### bot.pathfinder.isMoving(), isMining(), isBuilding()
 
