@@ -38,4 +38,6 @@ export interface ActionContext {
   approach: (pos: Vec3, reach: number, signal?: AbortSignal) => Promise<boolean>
   /** Equip through the action table, so an override of `actions.equip` covers every action. */
   equip: (item: unknown, destination?: string) => Promise<void>
+  /** A route-hosting instance: a key a failed wait left down is let go of before a route can open. */
+  hosting?: boolean
 }

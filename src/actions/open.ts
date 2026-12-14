@@ -3,7 +3,7 @@
 import { Vec3 } from 'vec3'
 import { ActionError, ActionErrors } from './types.js'
 import type { BlockLike, OpenOptions, WindowLike } from './types.js'
-import type { ActionContext } from './context.js'
+import type { ActionContext, DiggingBot } from './context.js'
 import {
   cellCentre, fmt, hasLineOfSight, inReach, pickFace, reachToCell, eyePos,
   settleAim, trackOp, waitTicks
@@ -25,10 +25,23 @@ const RUNGS: Rung[] = [
     resync: true,
     prepare: async (ctx) => {
       // A hop sends fresh position data before retrying an interaction from stale state.
-      ctx.bot.setControlState('jump', true)
-      await waitTicks(ctx.bot, 1)
-      ctx.bot.setControlState('jump', false)
-      await waitTicks(ctx.bot, 6)
+      const bot = ctx.bot as DiggingBot & { controlState?: Record<string, boolean>, jumpQueued?: boolean }
+      const hosting = ctx.hosting === true
+      const held = hosting && bot.controlState?.jump === true
+      const queued = hosting && bot.jumpQueued === true
+      bot.setControlState('jump', true)
+      try {
+        await waitTicks(bot, 1)
+      } catch (err) {
+        // A hosting instance lets go of what a failed wait left down (as jumpOnce): no route opens over it.
+        if (hosting) {
+          if (!held) bot.setControlState('jump', false)
+          if (!queued && 'jumpQueued' in bot) bot.jumpQueued = false
+        }
+        throw err
+      }
+      bot.setControlState('jump', false)
+      await waitTicks(bot, 6)
     }
   },
   {

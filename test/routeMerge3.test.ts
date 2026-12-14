@@ -240,4 +240,28 @@ describe('route hosting: merge review round 3', function () {
       })
     }
   })
+
+  describe('4 (R5/R8): the open action\'s resync jump when its tick wait fails', () => {
+    for (const [label, options, released] of [['a hosting instance lets go of it', ROUTE_OPTIONS, true], ['a default instance is unchanged', DEFAULT, false]] as const) {
+      it(label, async () => {
+        const { bot, pf } = setup(flat(), options)
+        const keys = bot.controlState as unknown as Record<string, boolean>
+        Object.assign(bot, {
+          // No physics tick comes while jump is down: mineflayer's wait gives up.
+          waitForTicks: async () => { if (keys.jump) throw new Error('Timeout waiting for 1 ticks after 5050ms') },
+          activateBlock: async () => {},
+          openBlock: async () => await new Promise(() => {})
+        })
+        let done = false
+        const opening = pf.open(new Vec3(1, -1, 0), { approach: false, windowTimeout: 5 }).then(() => null, (e: Error) => e.message).finally(() => { done = true })
+        // Ticks only while jump is up: the interrupt is granted on one.
+        for (let i = 0; i < 400 && !done; i++) { if (!keys.jump) bot.tick(); await new Promise(resolve => setTimeout(resolve, 1)) }
+        const err = await opening
+        expect(err).to.match(/Timeout waiting/)
+        const left = { jump: keys.jump, queued: (bot as unknown as { jumpQueued?: boolean }).jumpQueued === true }
+        expect(left).to.deep.equal(released ? { jump: false, queued: false } : { jump: true, queued: left.queued })
+        if (released) expect(await ask(pf)).to.equal('admitted')
+      })
+    }
+  })
 })

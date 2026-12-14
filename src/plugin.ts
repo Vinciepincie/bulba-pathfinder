@@ -1174,7 +1174,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         return typeof tps === 'function' ? tps.call(bot) : null
       },
       bestHarvestTool: (block) => (pf.bestHarvestTool as (b: unknown) => unknown)(block),
-      approach: approachBlock
+      approach: approachBlock,
+      hosting: opts.routeHosting === true
     }
 
     /** Shared interaction table; replacing an entry also changes executor interactions. */
