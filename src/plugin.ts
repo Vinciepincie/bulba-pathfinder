@@ -1060,6 +1060,10 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       bot.setControlState('jump', true)
       if (!was) floatJump = true
     }
+    /** A float key someone let go of is not pf's any more: a later press is theirs. Checked as a goal ends. */
+    function dropReleasedFloat (): void {
+      if (floatJump && (bot.controlState as unknown as Record<string, boolean>).jump !== true) floatJump = false
+    }
     /** Keys of this plugin's own past goal that idle ticks still write: a coast, a climb hold, a brake, a one-tick key. */
     function leftover (): boolean {
       // A climb hold is only its sneak key: once someone else lets go of that, nothing of it is left.
@@ -2288,6 +2292,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     }
 
     function fullStop (): void {
+      dropReleasedFloat()
       dropUnfiredPrefix()
       hopHold = false
       kernelHop = false
@@ -2675,6 +2680,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     }
 
     function resetPath (reason: string, clearStates = true): void {
+      dropReleasedFloat()
       if (!stopPathing && path.length > 0) bot.emit('path_reset' as never, reason as never)
       if (execTraceFile !== null && path.length > 0) takeoffNote = `reset:${reason}${(bot.entity as { onGround?: boolean }).onGround === true ? '' : ':air'}`
       path = []

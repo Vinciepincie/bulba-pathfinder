@@ -375,5 +375,27 @@ describe('route hosting: merge review round 3', function () {
         .then(() => 'admitted', (err: { code?: string }) => err.code ?? String(err))
       expect({ code, jumpAtRun }).to.deep.equal({ code: 'admitted', jumpAtRun: false })
     })
+
+    it('a claim whose jump someone let go of is dropped when the goal ends: a later press is the owner\'s', async () => {
+      const world = flat()
+      world.fill(-8, 0, -8, 24, 8, 24, WATER)
+      const rb = makeRouteBot(world, new Vec3(0.5, 2, 0.5))
+      rb.tick(40)
+      const asked = rb.pf.interrupt('watcher', { exclusive: false })
+      rb.tick(2)
+      const handle = await asked
+      rb.pf.setGoal(new GoalBlock(0, 2, 0))
+      rb.tick()
+      expect(rb.bot.controlState.jump, 'pressed for the goal').to.equal(true)
+      rb.bot.setControlState('jump', false)
+      // unstick clears the goal at once; the owner presses jump before it settles.
+      const unstuck = rb.pf.unstick()
+      rb.bot.setControlState('jump', true)
+      expect(await unstuck).to.equal(true)
+      handle.release()
+      await flush()
+      for (let i = 0; i < 30; i++) rb.bot.emit('physicsTick')
+      expect(rb.bot.controlState.jump, 'the owner\'s jump stays').to.equal(true)
+    })
   })
 })
