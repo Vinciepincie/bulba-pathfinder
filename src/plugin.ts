@@ -1049,8 +1049,13 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let settling = false
     /** A hosting instance's brake pressed jump in water: it lets go of it when the brake ends. */
     let floatJump = false
-    /** physTicks when pressFloat last pressed jump down: mineflayer queues that jump (jumpQueued) for the next tick. */
-    let floatPressTick = -1
+    /** physTicks when pf last pressed jump, or let go of keys with a jump queued: mineflayer queues a pressed jump
+     * (jumpQueued) for the next tick, and letting go does not clear it. */
+    let jumpTick = -1
+    /** Before pf lets go of keys it held: a jump queued now is pf's until the next tick. Hosting only. */
+    function markQueuedJump (): void {
+      if (opts.routeHosting === true && (bot as unknown as { jumpQueued?: boolean }).jumpQueued === true) jumpTick = physTicks
+    }
     /** Holds jump in water. A hosting instance claims the key (floatJump) only when it pressed it down, under a goal
      * too: a goal that ends under a shared pause lets go of it only if claimed (leftover). */
     function pressFloat (): void {
@@ -1062,7 +1067,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       bot.setControlState('jump', true)
       if (!was) {
         floatJump = true
-        floatPressTick = physTicks
+        jumpTick = physTicks
       }
     }
     /** A float key someone let go of is not pf's any more: a later press is theirs. Checked as a goal ends. */
@@ -1075,8 +1080,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const climbing = climbHold && (bot.controlState as unknown as Record<string, boolean>).sneak === true
       // A float key the brake still claims, its brake over.
       const floating = floatJump && (bot.controlState as unknown as Record<string, boolean>).jump === true
-      // Its press this tick queued a jump that letting go does not clear: the next tick's simulation takes it.
-      const queued = floatPressTick === physTicks && (bot as unknown as { jumpQueued?: boolean }).jumpQueued === true
+      // A press of pf's this tick queued a jump that letting go does not clear: the next tick's simulation takes it.
+      const queued = jumpTick === physTicks && (bot as unknown as { jumpQueued?: boolean }).jumpQueued === true
       return coastHold || climbing || settling || holdKeyed || gaitStrafed || floating || queued
     }
     /** A route-hosting instance with nothing of its own to stop: its body is the route owner's between routes too,
@@ -2313,6 +2318,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       // This stop's drift is ours to brake while idle, until the body is still or someone else drives.
       settling = true
       floatJump = false
+      markQueuedJump()
       if (handingOver && flyingFree()) {
         // A handover in flight releases every key but keeps the flight's momentum.
         bot.clearControlStates()
@@ -2726,13 +2732,16 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       stateMovements.clearCollisionIndex()
       if (handedOver()) {
         // The holder's controls stay as they are.
-      } else if (clearStates && !coastIfFlying()) {
-        bot.clearControlStates()
-        // The float jump it let go of is no longer pf's: a press after this is someone else's.
-        floatJump = false
+      } else if (clearStates) {
+        markQueuedJump()
+        if (!coastIfFlying()) {
+          bot.clearControlStates()
+          // The float jump it let go of is no longer pf's: a press after this is someone else's.
+          floatJump = false
+        }
       }
       // Even when retaining controls, release climb holds that could carry the body past the path.
-      else if (!clearStates) releaseClimbHold()
+      else releaseClimbHold()
       if (stopPathing) internalStop()
     }
 
@@ -3336,6 +3345,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       climbHold = false
       coastHold = false
       if (!handedOver() && ours) {
+        markQueuedJump()
         bot.clearControlStates()
         floatJump = false
       }
