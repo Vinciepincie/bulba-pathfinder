@@ -231,6 +231,9 @@ export class FallGuard {
   private telling = 0
   /** Swap clicks not settled yet. */
   private clicking = 0
+  /** Per hotbar slot, a put-back click the server rejected: what the slot held then and what the click would have
+   * brought. Routes wait until the slot holds something else. */
+  private readonly failedRestores = new Map<number, { stuck: string | null, previous: string | null }>()
 
   constructor (private readonly host: GuardHost) {
     this.bot = host.bot as unknown as BotLike
@@ -248,8 +251,8 @@ export class FallGuard {
   staged (): boolean { return this.prep !== null }
 
   /** A swap click of the guard's (staging or putting back) is not settled: 1.16.5 and older apply it only on the
-   * server's answer. */
-  clickPending (): boolean { return this.clicking > 0 }
+   * server's answer. Or a put-back was rejected and its hotbar slot is unchanged since. */
+  clickPending (): boolean { return this.clicking > 0 || this.failedRestores.size > 0 }
 
   /** A route ended: a flight it began is no take-off of a path. */
   forgetTakeoff (): void { this.takeoff = null }
@@ -320,6 +323,7 @@ export class FallGuard {
     if (e === undefined || e === null) return
     const opts = this.host.options
     this.track()
+    if (this.failedRestores.size > 0 && !this.windowOpen()) this.reconcileRestores()
     if (this.host.suspended?.() === true) return
     if (opts.mode === 'off') {
       if (this.episode !== null) this.abort('mode_off')
@@ -372,7 +376,7 @@ export class FallGuard {
     this.telling++
     try {
       // Only if the staged item is still where staging put it.
-      if (p.swap !== null && this.swapInPlace(p)) this.swap(p.swap.slot, p.swap.hotbar)
+      if (p.swap !== null && this.swapInPlace(p)) this.swap(p.swap.slot, p.swap.hotbar, true)
       // Only a selection staging made, and nobody changed since.
       if (p.selected !== null && b.quickBarSlot === p.selected && p.selected !== p.prevQuickBar) b.setQuickBarSlot(p.prevQuickBar)
     } catch {} finally {
@@ -380,12 +384,41 @@ export class FallGuard {
     }
   }
 
-  /** A number-key swap click, counted until it settles. A failed click is let go of, as before. */
-  private swap (slot: number, hotbar: number): void {
-    const click = this.bot.clickWindow(slot, hotbar, 2)
+  /** A number-key swap click, counted until it settles. A rejected put-back (`restoring`) is warned about and kept. */
+  private swap (slot: number, hotbar: number, restoring = false): void {
+    const slots = this.bot.inventory?.slots
+    const at = restoring ? { stuck: slots?.[36 + hotbar]?.name ?? null, previous: slots?.[slot]?.name ?? null } : null
+    let click: unknown
+    try {
+      click = this.bot.clickWindow(slot, hotbar, 2)
+    } catch (err) {
+      if (at !== null) this.restoreFailed(hotbar, at, err)
+      throw err
+    }
     this.clicking++
     const settled = (): void => { this.clicking-- }
-    void Promise.resolve(click).then(settled, settled)
+    void Promise.resolve(click).then(settled, (err: unknown) => {
+      settled()
+      if (at !== null) this.restoreFailed(hotbar, at, err)
+    })
+  }
+
+  /** No retry: a click mineflayer gave up on can still land late, and a second one would undo it. */
+  private restoreFailed (hotbar: number, at: { stuck: string | null, previous: string | null }, err: unknown): void {
+    if (!this.disposed && at.stuck !== at.previous) this.failedRestores.set(hotbar, at)
+    let why = 'an error'
+    try { why = err instanceof Error ? err.message : String(err) } catch {}
+    try {
+      this.host.warn(`fall recovery could not put ${at.stuck ?? 'an item'} back from hotbar slot ${hotbar}: ${why}; routes wait until that slot changes`)
+    } catch {}
+  }
+
+  /** A late confirmation, or anyone moving the item, changes the slot: the hotbar is known again. */
+  private reconcileRestores (): void {
+    for (const [hotbar, at] of this.failedRestores) {
+      const item = this.bot.inventory?.slots?.[36 + hotbar]
+      if (item !== undefined && (item?.name ?? null) !== at.stuck) this.failedRestores.delete(hotbar)
+    }
   }
 
   /** The 'move' event: the movement packet for this tick is out, so a clutch fired now is judged from it. */
@@ -1051,7 +1084,7 @@ export class FallGuard {
     ep.swap = null
     try {
       // Player-inventory slot numbers mean other slots in an open container: leave the swap then.
-      if (swap !== null && (b.currentWindow === null || b.currentWindow === undefined)) this.swap(swap.slot, swap.hotbar)
+      if (swap !== null && (b.currentWindow === null || b.currentWindow === undefined)) this.swap(swap.slot, swap.hotbar, true)
       if (b.quickBarSlot !== ep.prevQuickBar) b.setQuickBarSlot(ep.prevQuickBar)
     } catch {}
   }

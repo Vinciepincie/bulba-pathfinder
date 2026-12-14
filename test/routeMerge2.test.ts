@@ -559,6 +559,78 @@ describe('route hosting: merge review round 2', function () {
     })
   })
 
+  describe('R11: a put-back click the server rejects (tests after implementation B)', () => {
+    /** A bucket in main slot 14; the first click (staging or the episode's swap) lands, every later one is refused. */
+    async function rejected (planned: boolean): Promise<{ bot: DriveableBot, pf: Pathfinder, slots: Array<{ slot: number } | null>, warnings: string[], clicks: () => number, swap: () => void }> {
+      const warnings: string[] = []
+      const opts = { ...ROUTE_OPTIONS, logger: { warn: (s: string) => { warnings.push(s) } } }
+      const { bot, pf } = planned ? setup(ledge(), opts, new Vec3(0.5, 14, 0.5)) : setup(flat(), opts, new Vec3(0.5, 20, 0.5))
+      const slots: Array<{ slot: number } | null> = new Array(46).fill(null)
+      slots[14] = bucketAt(14)
+      const swap = (): void => {
+        const item = slots[14] ?? slots[36]!
+        item.slot = slots[14] !== null ? 36 : 14
+        slots[14] = item.slot === 14 ? item : null
+        slots[36] = item.slot === 36 ? item : null
+      }
+      let clicks = 0
+      Object.assign(bot, {
+        quickBarSlot: 0,
+        currentWindow: null,
+        inventory: { slots, items: () => slots.filter(Boolean) },
+        clickWindow: async () => {
+          if (++clicks === 1) swap()
+          else throw new Error('server refused')
+        },
+        activateItem: () => {},
+        setQuickBarSlot: () => {}
+      })
+      pf.fallRecovery.mode = 'recover'
+      if (planned) {
+        pf.movements.maxClutchDropDown = 30
+        pf.setGoal(new GoalBlock(4, 2, 0))
+        for (let i = 0; i < 300 && slots[36] === null; i++) {
+          bot.tick()
+          await flush()
+        }
+        pf.stop()
+        for (let i = 0; i < 3; i++) bot.tick()
+        pf.fallRecovery.mode = 'off'
+        bot.tick()
+      } else {
+        bot.entity.onGround = false
+        for (let i = 0; i < 200 && clicks < 2; i++) bot.tick()
+      }
+      await flush()
+      expect(clicks, 'the put-back was sent').to.equal(2)
+      return { bot, pf, slots, warnings, clicks: () => clicks, swap }
+    }
+
+    for (const planned of [true, false]) {
+      const after = planned ? 'an unused staging' : 'a recovery'
+      it(`after ${after}: warns, refuses fall_staged while the slot is unchanged, admits once it is put back by hand`, async () => {
+        const { bot, pf, warnings, clicks, swap } = await rejected(planned)
+        const pending = await ask(pf)
+        bot.tick()
+        const still = await ask(pf)
+        swap()
+        bot.tick()
+        expect({ pending, still, warned: warnings.some(s => s.includes('server refused')), after: await ask(pf), clicks: clicks() })
+          .to.deep.equal({ pending: 'fall_staged', still: 'fall_staged', warned: true, after: 'admitted', clicks: 2 })
+      })
+    }
+
+    it('admits once the slot holds anything else, not only the old item (the owner emptied the bucket)', async () => {
+      const { bot, pf, slots } = await rejected(true)
+      expect(await ask(pf)).to.equal('fall_staged')
+      const empty = new Item((mcData.itemsByName as Record<string, { id: number }>).bucket.id, 1)
+      empty.slot = 36
+      slots[36] = empty
+      bot.tick()
+      expect(await ask(pf)).to.equal('admitted')
+    })
+  })
+
   describe('R14: the route harness', () => {
     it('records pf\'s block, item and hand calls and direct slot and held-slot writes as strays', async () => {
       const rb = makeRouteBot(flat(), new Vec3(0.5, 0, 0.5))
