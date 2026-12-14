@@ -7,10 +7,10 @@ import prismarineItem from 'prismarine-item'
 import { createPathfinder } from '../src/plugin.js'
 import { Movements } from '../src/movements.js'
 import { GoalBlock } from '../src/goals.js'
-import { VoxelWorld, STONE, applyProfile, mcData } from './helpers/voxelWorld.js'
+import { VoxelWorld, STONE, WATER, applyProfile, mcData } from './helpers/voxelWorld.js'
 import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
 import type { DriveableBot } from './helpers/fakeBot.js'
-import { flush, keepSharedWarn, ROUTE_OPTIONS } from './helpers/routeBot.js'
+import { flush, keepSharedWarn, makeRouteBot, ROUTE_OPTIONS } from './helpers/routeBot.js'
 import type { Pathfinder, RouteHost, RouteRefusedError, RouteStepInfo } from '../src/api.js'
 import type { PathfinderOptions } from '../src/types.js'
 
@@ -351,6 +351,29 @@ describe('route hosting: merge review round 3', function () {
       h.finish()
       await flush()
       expect({ code, inRoute }).to.deep.equal({ code: 'pf_busy', inRoute: [] })
+    })
+  })
+
+  describe('3 (R5): a float jump pressed for a goal during a shared pause', () => {
+    it('is let go of when unstick clears that goal, so a route after the pause does not start with it', async () => {
+      const world = flat()
+      world.fill(-8, 0, -8, 24, 8, 24, WATER)
+      const rb = makeRouteBot(world, new Vec3(0.5, 2, 0.5))
+      rb.tick(40)
+      expect(rb.bot.controlState.jump, 'idle, nothing pressed').to.equal(false)
+      const asked = rb.pf.interrupt('watcher', { exclusive: false })
+      rb.tick(2)
+      const handle = await asked
+      rb.pf.setGoal(new GoalBlock(0, 2, 0))
+      rb.tick()
+      expect(rb.bot.controlState.jump, 'pressed for the goal').to.equal(true)
+      expect(await rb.pf.unstick()).to.equal(true)
+      handle.release()
+      await flush()
+      let jumpAtRun: boolean | null = null
+      const code = await rb.pf.followRoute({ run: async () => { jumpAtRun = rb.bot.controlState.jump; return { ok: true } }, step: () => null })
+        .then(() => 'admitted', (err: { code?: string }) => err.code ?? String(err))
+      expect({ code, jumpAtRun }).to.deep.equal({ code: 'admitted', jumpAtRun: false })
     })
   })
 })

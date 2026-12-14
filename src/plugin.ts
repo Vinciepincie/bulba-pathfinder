@@ -1049,7 +1049,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let settling = false
     /** A hosting instance's brake pressed jump in water: it lets go of it when the brake ends. */
     let floatJump = false
-    /** Holds jump in water. A hosting instance with no goal claims the key (floatJump) only when it pressed it down. */
+    /** Holds jump in water. A hosting instance claims the key (floatJump) only when it pressed it down, under a goal
+     * too: a goal that ends under a shared pause lets go of it only if claimed (leftover). */
     function pressFloat (): void {
       if (opts.routeHosting !== true) {
         bot.setControlState('jump', true)
@@ -1057,7 +1058,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       }
       const was = (bot.controlState as unknown as Record<string, boolean>).jump === true
       bot.setControlState('jump', true)
-      if (!goalActive() && !was) floatJump = true
+      if (!was) floatJump = true
     }
     /** Keys of this plugin's own past goal that idle ticks still write: a coast, a climb hold, a brake, a one-tick key. */
     function leftover (): boolean {
