@@ -1,5 +1,5 @@
-// Merge review round 4: each `it` names its item (F1-F3 in the round-4 list) and what the route contract, or the
-// default path, promises.
+// Merge review round 3, F items: each `it` names its item (F1-F3 in the round-3 merge3 reviews) and what the route
+// contract, or the default path, promises.
 import { expect } from 'chai'
 import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
@@ -59,7 +59,7 @@ async function routeNow (rb: RouteBot): Promise<{ code: string, atRun?: { jump: 
   return { code: await going, atRun, vy }
 }
 
-describe('route hosting: merge review round 4', function () {
+describe('route hosting: merge review round 3, F items', function () {
   this.timeout(60000)
   keepSharedWarn()
 

@@ -6433,7 +6433,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       })
     }
 
-    // Count before movement monitoring so the teleport check sees the physics tick gap.
+    // Count before movement monitoring so the teleport check sees the physics tick gap. Keep it first: leftover()
+    // matches a jump pf queued in this tick's monitorMovement by physTicks (jumpTick).
     listen('physicsTick', () => { physTicks++ })
     guard = createGuard()
     // Before the executor: a recovery that takes the body this tick keeps the executor's hands off it.
