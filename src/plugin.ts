@@ -1180,6 +1180,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       },
       bestHarvestTool: (block) => (pf.bestHarvestTool as (b: unknown) => unknown)(block),
       approach: approachBlock,
+      // 'observe' and 'off' never stage, so a default open there is left as mineflayer runs it.
+      trackOpen: () => opts.routeHosting === true || guard?.staged() === true || fallRecovery.mode === 'recover',
       hosting: opts.routeHosting === true
     }
 

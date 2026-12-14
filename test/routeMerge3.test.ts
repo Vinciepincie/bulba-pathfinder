@@ -205,8 +205,8 @@ describe('route hosting: merge review round 3', function () {
     })
   })
 
-  describe('2 (R2): openBlock\'s click is counted whenever the open started', () => {
-    it('an open aborted before any staging still holds a later staging\'s put-back on a default instance', async () => {
+  describe('2 (R2): in recover mode openBlock\'s click is counted whenever the open started', () => {
+    it('an open aborted before any staging still holds a later staging\'s put-back on a default instance in recover mode', async () => {
       const { bot, pf, held, stage } = ledge(DEFAULT)
       let finish: (() => void) | undefined
       Object.assign(bot, {
@@ -235,15 +235,25 @@ describe('route hosting: merge review round 3', function () {
     })
   })
 
-  describe('8 (R2): a rejected activation inside openBlock is still unhandled, as mineflayer leaves it', () => {
-    const cases = [['a default instance, a clutch staged', DEFAULT, true, false], ['a default instance, nothing staged', DEFAULT, false, false], ['a hosting instance', ROUTE_OPTIONS, false, false], ['an openBlock that handles it (no report)', DEFAULT, true, true]] as const
-    for (const [label, options, staged, handles] of cases) {
-      it(`on ${label}`, async () => {
+  describe('8 (R2): a rejected activation inside openBlock', () => {
+    // Policy: where the click is counted (a route-hosting instance, a clutch staged, or 'recover' mode) pf handles its
+    // rejection; elsewhere openBlock runs as mineflayer has it and a rejection it leaves is unhandled, as before.
+    const cases = [
+      ['a default instance in observe mode: unhandled, as before', DEFAULT, 'observe', false, false, true],
+      ['a default instance in recover mode, a clutch staged: handled', DEFAULT, 'recover', true, false, false],
+      ['a default instance in recover mode, nothing staged: handled', DEFAULT, 'recover', false, false, false],
+      ['a hosting instance: handled', ROUTE_OPTIONS, 'observe', false, false, false],
+      ['an activateBlock that handles its own click, in recover mode: no report', DEFAULT, 'recover', false, true, false]
+    ] as const
+    for (const [label, options, mode, staged, selfHandled, reported] of cases) {
+      it(label, async () => {
         const { bot, pf, stage } = ledge(options)
         if (staged) await stage()
+        pf.fallRecovery.mode = mode
         const seen: unknown[] = []
         let calls = 0
-        const onUnhandled = (reason: unknown): void => { seen.push((reason as Error)?.message) }
+        const refused = new Error('activation refused')
+        const onUnhandled = (reason: unknown): void => { seen.push(reason) }
         // Mocha re-emits what it traps: only this listener, for the test's span.
         const others = process.listeners('unhandledRejection')
         process.removeAllListeners('unhandledRejection')
@@ -251,10 +261,14 @@ describe('route hosting: merge review round 3', function () {
         try {
           Object.assign(bot, {
             waitForTicks: async () => {},
-            activateBlock: async () => { calls++; throw new Error('activation refused') },
+            activateBlock: () => {
+              calls++
+              const click = Promise.reject(refused)
+              if (selfHandled) click.catch(() => {})
+              return click
+            },
             openBlock: async (block: unknown) => {
-              const click = bot.activateBlock(block) as unknown as Promise<void>
-              if (handles) click.catch(() => {})
+              void bot.activateBlock(block)
               return await new Promise(resolve => bot.once('windowOpen', resolve))
             }
           })
@@ -269,7 +283,8 @@ describe('route hosting: merge review round 3', function () {
           for (const l of others) process.on('unhandledRejection', l)
         }
         expect(calls).to.be.greaterThan(0)
-        expect(seen).to.deep.equal(new Array(handles ? 0 : calls).fill('activation refused'))
+        expect(seen.length).to.equal(reported ? calls : 0)
+        for (const r of seen) expect(r).to.equal(refused)
       })
     }
   })

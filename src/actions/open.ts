@@ -215,10 +215,11 @@ async function clickAndWait (
 }
 
 /** Mineflayer starts its click without awaiting it. An aborted open can still use the held slot, also one a clutch
- * is staged into after the open began: counted on every instance. */
+ * is staged into after the open began: counted wherever staging can happen (trackOpen). */
 function openTracked (ctx: ActionContext, block: BlockLike, face: Vec3, cursor: Vec3): Promise<WindowLike> {
   const bot = ctx.bot
   const open = (): Promise<WindowLike> => bot.openBlock!(block, face, cursor) as Promise<WindowLike>
+  if (ctx.trackOpen?.() !== true) return open()
   const target = bot as unknown as { activateBlock: (...a: unknown[]) => unknown }
   const own = Object.prototype.hasOwnProperty.call(target, 'activateBlock')
   const found = dataProperty(target, 'activateBlock')
@@ -227,10 +228,10 @@ function openTracked (ctx: ActionContext, block: BlockLike, face: Vec3, cursor: 
   const real = found.value as (...a: unknown[]) => unknown
   const wrapper = function (this: unknown, ...a: unknown[]): unknown {
     const click = real.apply(this, a)
-    if (click === null || typeof (click as PromiseLike<unknown>)?.then !== 'function') return click
-    trackOp(bot, click as PromiseLike<unknown>)
-    // openBlock gets a copy that settles alike: a rejection it leaves unhandled is still reported as one.
-    return Promise.prototype.then.call(Promise.resolve(click), (v: unknown) => v, (err: unknown) => { throw err })
+    // Counting handles a rejection openBlock leaves unhandled: a copy rejecting again could report one a plugin's
+    // activateBlock already handled, so none is made (docs/api.md, pf_busy).
+    if (click !== null && typeof (click as PromiseLike<unknown>)?.then === 'function') trackOp(bot, click as PromiseLike<unknown>)
+    return click
   }
   target.activateBlock = wrapper
   try {

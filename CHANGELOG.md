@@ -49,6 +49,9 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
     between two actions, so actions run back to back (one `dig` after another) cannot keep it in hand for good.
     Before, it waited only for an exclusive interrupt that was not auto-eat's, and not for an action queued or a
     mineflayer call still running.
+  - In `'recover'` mode, with a clutch staged or with route hosting, the click that mineflayer's `openBlock` starts
+    for an `open` is counted too. The pathfinder then handles a rejection of that click, which mineflayer leaves
+    unhandled. In `'observe'` and `'off'` mode an `open` runs as before.
   - It selects the slot held before staging again only if staging selected another and that one is still selected,
     so a slot chosen since stays. Before, the old slot was always selected again.
   - With a window open at the 5 s mark it waits for the window to close and then puts the bucket back. Before, the
