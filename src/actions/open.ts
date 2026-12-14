@@ -214,8 +214,10 @@ function openTracked (ctx: ActionContext, block: BlockLike, face: Vec3, cursor: 
   const real = found.value as (...a: unknown[]) => unknown
   const wrapper = function (this: unknown, ...a: unknown[]): unknown {
     const click = real.apply(this, a)
-    if (click !== null && typeof (click as PromiseLike<unknown>)?.then === 'function') trackOp(bot, click as PromiseLike<unknown>)
-    return click
+    if (click === null || typeof (click as PromiseLike<unknown>)?.then !== 'function') return click
+    trackOp(bot, click as PromiseLike<unknown>)
+    // openBlock gets a copy that settles alike: a rejection it leaves unhandled is still reported as one.
+    return Promise.prototype.then.call(Promise.resolve(click), (v: unknown) => v, (err: unknown) => { throw err })
   }
   target.activateBlock = wrapper
   try {

@@ -202,4 +202,42 @@ describe('route hosting: merge review round 3', function () {
     })
   })
 
+  describe('8 (R2): a rejected activation inside openBlock is still unhandled, as mineflayer leaves it', () => {
+    const cases = [['a default instance, a clutch staged', DEFAULT, true, false], ['a default instance, nothing staged', DEFAULT, false, false], ['a hosting instance', ROUTE_OPTIONS, false, false], ['an openBlock that handles it (no report)', DEFAULT, true, true]] as const
+    for (const [label, options, staged, handles] of cases) {
+      it(`on ${label}`, async () => {
+        const { bot, pf, stage } = ledge(options)
+        if (staged) await stage()
+        const seen: unknown[] = []
+        let calls = 0
+        const onUnhandled = (reason: unknown): void => { seen.push((reason as Error)?.message) }
+        // Mocha re-emits what it traps: only this listener, for the test's span.
+        const others = process.listeners('unhandledRejection')
+        process.removeAllListeners('unhandledRejection')
+        process.on('unhandledRejection', onUnhandled)
+        try {
+          Object.assign(bot, {
+            waitForTicks: async () => {},
+            activateBlock: async () => { calls++; throw new Error('activation refused') },
+            openBlock: async (block: unknown) => {
+              const click = bot.activateBlock(block) as unknown as Promise<void>
+              if (handles) click.catch(() => {})
+              return await new Promise(resolve => bot.once('windowOpen', resolve))
+            }
+          })
+          const ac = new AbortController()
+          const action = pf.open(new Vec3(0, 13, 0), { approach: false, signal: ac.signal }).catch((e: Error) => e.name)
+          for (let i = 0; i < 3; i++) { bot.tick(); await flush() }
+          ac.abort()
+          await action
+          await new Promise(resolve => setTimeout(resolve, 20))
+        } finally {
+          process.removeListener('unhandledRejection', onUnhandled)
+          for (const l of others) process.on('unhandledRejection', l)
+        }
+        expect(calls).to.be.greaterThan(0)
+        expect(seen).to.deep.equal(new Array(handles ? 0 : calls).fill('activation refused'))
+      })
+    }
+  })
 })
