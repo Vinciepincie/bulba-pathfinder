@@ -3351,6 +3351,16 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     }
 
     listen('forcedMove', (() => {
+      // Its path_reset listeners run before its last key writes: a route asked for there waits (stopping).
+      stopping++
+      try {
+        onForcedMove()
+      } finally {
+        stopping--
+      }
+    }) as never)
+
+    function onForcedMove (): void {
       guard?.onForcedMove()
       lastForcedMoveAt = performance.now()
       forcedAtTick = physTicks
@@ -3390,7 +3400,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           bot.setControlState('sprint', false)
         }
       }
-    }) as never)
+    }
 
     listen('chunkColumnLoad', ((chunk: Vec3) => {
       const cx = chunk.x >> 4

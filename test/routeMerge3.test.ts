@@ -326,4 +326,31 @@ describe('route hosting: merge review round 3', function () {
     })
   })
 
+  describe('6: a forced move off the path', () => {
+    it('a route asked for from its path_reset listener is refused, and no key of a route is let go of', async () => {
+      const { bot, pf } = setup(flat())
+      pf.setGoal(new GoalBlock(12, 0, 0))
+      for (let i = 0; i < 100 && !pf.isMoving(); i++) { bot.tick(); await flush() }
+      for (let i = 0; i < 3; i++) { bot.tick(); await flush() }
+      expect(pf.isMoving(), 'walking').to.equal(true)
+      const real = bot.setControlState.bind(bot)
+      const inRoute: string[] = []
+      bot.setControlState = (k: never, v: boolean) => { if (pf.openRoute !== null) inRoute.push(`${String(k)}=${String(v)}`); real(k, v) }
+      let code: string | null = null
+      const h = host(() => { bot.setControlState('forward', true) })
+      bot.once('path_reset', () => {
+        pf.setGoal(null)
+        const going = pf.followRoute(h)
+        going.then(() => { code = 'admitted' }, (e: RouteRefusedError) => { code = e.code })
+      })
+      bot.entity.position.set(0.5, 0, 8.5)
+      bot.entity.velocity.set(0, 0, 0)
+      bot.entity.onGround = true
+      bot.emit('forcedMove')
+      await flush()
+      h.finish()
+      await flush()
+      expect({ code, inRoute }).to.deep.equal({ code: 'pf_busy', inRoute: [] })
+    })
+  })
 })
