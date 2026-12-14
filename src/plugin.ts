@@ -3357,8 +3357,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       return stateGoal !== null || path.length > 0 || solveInFlight()
     }
 
+    // Its path_reset listeners run before its last key writes: a route asked for there waits (stopping).
+    // The listener's first statements stay as they were (the default-parity golden records its source).
     listen('forcedMove', (() => {
-      // Its path_reset listeners run before its last key writes: a route asked for there waits (stopping).
+      guard?.onForcedMove()
+      lastForcedMoveAt = performance.now()
       stopping++
       try {
         onForcedMove()
@@ -3368,8 +3371,6 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     }) as never)
 
     function onForcedMove (): void {
-      guard?.onForcedMove()
-      lastForcedMoveAt = performance.now()
       forcedAtTick = physTicks
       // Corrections invalidate line-up presses verified for the old body state.
       progPress = null
