@@ -1049,6 +1049,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let settling = false
     /** A hosting instance's brake pressed jump in water: it lets go of it when the brake ends. */
     let floatJump = false
+    /** physTicks when pressFloat last pressed jump down: mineflayer queues that jump (jumpQueued) for the next tick. */
+    let floatPressTick = -1
     /** Holds jump in water. A hosting instance claims the key (floatJump) only when it pressed it down, under a goal
      * too: a goal that ends under a shared pause lets go of it only if claimed (leftover). */
     function pressFloat (): void {
@@ -1058,7 +1060,10 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       }
       const was = (bot.controlState as unknown as Record<string, boolean>).jump === true
       bot.setControlState('jump', true)
-      if (!was) floatJump = true
+      if (!was) {
+        floatJump = true
+        floatPressTick = physTicks
+      }
     }
     /** A float key someone let go of is not pf's any more: a later press is theirs. Checked as a goal ends. */
     function dropReleasedFloat (): void {
@@ -1070,7 +1075,9 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const climbing = climbHold && (bot.controlState as unknown as Record<string, boolean>).sneak === true
       // A float key the brake still claims, its brake over.
       const floating = floatJump && (bot.controlState as unknown as Record<string, boolean>).jump === true
-      return coastHold || climbing || settling || holdKeyed || gaitStrafed || floating
+      // Its press this tick queued a jump that letting go does not clear: the next tick's simulation takes it.
+      const queued = floatPressTick === physTicks && (bot as unknown as { jumpQueued?: boolean }).jumpQueued === true
+      return coastHold || climbing || settling || holdKeyed || gaitStrafed || floating || queued
     }
     /** A route-hosting instance with nothing of its own to stop: its body is the route owner's between routes too,
      * so a pause writes nothing. */

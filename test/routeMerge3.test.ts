@@ -290,28 +290,40 @@ describe('route hosting: merge review round 3', function () {
   })
 
   describe('4 (R5/R8): the open action\'s resync jump when its tick wait fails', () => {
-    for (const [label, options, released] of [['a hosting instance lets go of it', ROUTE_OPTIONS, true], ['a default instance is unchanged', DEFAULT, false]] as const) {
+    const cases = [
+      ['a hosting instance lets go of the jump and the queued jump it made', ROUTE_OPTIONS, false, { jump: false, queued: false }],
+      ['a hosting instance keeps a jump that was down before', ROUTE_OPTIONS, true, { jump: true, queued: true }],
+      ['a default instance is unchanged', DEFAULT, false, { jump: true, queued: true }]
+    ] as const
+    for (const [label, options, heldBefore, left] of cases) {
       it(label, async () => {
         const { bot, pf } = setup(flat(), options)
-        const keys = bot.controlState as unknown as Record<string, boolean>
+        const loose = bot as unknown as { jumpQueued: boolean, controlState: Record<string, boolean> }
+        const set = bot.setControlState.bind(bot)
+        let pressed = false
+        // As mineflayer: a press queues a jump that only a physics tick takes.
+        bot.setControlState = (k: never, v: boolean) => {
+          if (k === 'jump' && v) { pressed = true; if (!loose.controlState.jump) loose.jumpQueued = true }
+          set(k, v)
+        }
+        loose.jumpQueued = false
         Object.assign(bot, {
-          // No physics tick comes while jump is down: mineflayer's wait gives up.
-          waitForTicks: async () => { if (keys.jump) throw new Error('Timeout waiting for 1 ticks after 5050ms') },
+          // The resync's one-tick wait gets no physics tick: mineflayer's wait gives up.
+          waitForTicks: async (n: number) => { if (n === 1 && pressed) throw new Error('Timeout waiting for 1 ticks after 5050ms') },
           activateBlock: async () => {},
           openBlock: async () => await new Promise(() => {})
         })
+        if (heldBefore) bot.setControlState('jump', true)
+        pressed = false
         let done = false
         const opening = pf.open(new Vec3(1, -1, 0), { approach: false, windowTimeout: 5 }).then(() => null, (e: Error) => e.message).finally(() => { done = true })
-        // Ticks only while jump is up: the interrupt is granted on one.
-        for (let i = 0; i < 400 && !done; i++) { if (!keys.jump) bot.tick(); await new Promise(resolve => setTimeout(resolve, 1)) }
-        const err = await opening
-        expect(err).to.match(/Timeout waiting/)
-        const left = { jump: keys.jump, queued: (bot as unknown as { jumpQueued?: boolean }).jumpQueued === true }
-        expect(left).to.deep.equal(released ? { jump: false, queued: false } : { jump: true, queued: left.queued })
-        if (released) expect(await ask(pf)).to.equal('admitted')
+        for (let i = 0; i < 400 && !done; i++) { bot.tick(); loose.jumpQueued = heldBefore; await new Promise(resolve => setTimeout(resolve, 1)) }
+        expect(await opening).to.match(/Timeout waiting/)
+        expect({ jump: loose.controlState.jump, queued: loose.jumpQueued }).to.deep.equal(left)
       })
     }
   })
+
 
   describe('7: a self velocity packet on a version with lpVec3 velocity', () => {
     /** A hosting bot whose protocol carries velocity as lpVec3 (1.21.11 among them), with a packet client. */
@@ -417,10 +429,14 @@ describe('route hosting: merge review round 3', function () {
       expect(await rb.pf.unstick()).to.equal(true)
       handle.release()
       await flush()
-      let jumpAtRun: boolean | null = null
-      const code = await rb.pf.followRoute({ run: async () => { jumpAtRun = rb.bot.controlState.jump; return { ok: true } }, step: () => null })
+      const queued = (): boolean => (rb.bot as unknown as { jumpQueued?: boolean }).jumpQueued === true
+      let atRun: { jump: boolean, queued: boolean } | null = null
+      const route = async (): Promise<string> => await rb.pf.followRoute({ run: async () => { atRun = { jump: rb.bot.controlState.jump, queued: queued() }; return { ok: true } }, step: () => null })
         .then(() => 'admitted', (err: { code?: string }) => err.code ?? String(err))
-      expect({ code, jumpAtRun }).to.deep.equal({ code: 'admitted', jumpAtRun: false })
+      // The press queued a jump in mineflayer that letting go of the key does not clear: the next tick takes it.
+      const sameTick = { code: await route(), queued: queued() }
+      rb.tick()
+      expect({ sameTick, code: await route(), atRun }).to.deep.equal({ sameTick: { code: 'pf_leftover', queued: true }, code: 'admitted', atRun: { jump: false, queued: false } })
     })
 
     it('a claim whose jump someone let go of is dropped when the goal ends: a later press is the owner\'s', async () => {
