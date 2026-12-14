@@ -153,7 +153,7 @@ describe('route hosting: merge review round 3', function () {
     })
 
     it('the same item name on both sides (a stack of empty buckets held, the water poured): routes wait', async () => {
-      const { bot, pf, slots, clicks } = airborne(item('bucket', 36, 16))
+      const { bot, pf, slots, clicks, warnings } = airborne(item('bucket', 36, 16))
       for (let i = 0; i < 200 && clicks.length < 1; i++) bot.tick()
       expect(clicks.length, 'staged').to.equal(1)
       clicks[0].settle(true)
@@ -167,6 +167,7 @@ describe('route hosting: merge review round 3', function () {
       bot.entity.onGround = true
       bot.tick()
       expect(await ask(pf)).to.equal('fall_staged')
+      expect(warnings.length === 1 && warnings[0].includes('routes wait until that slot changes')).to.equal(true)
       slots[36] = item('bucket', 36, 17)
       bot.tick()
       expect(await ask(pf)).to.equal('admitted')
@@ -184,6 +185,7 @@ describe('route hosting: merge review round 3', function () {
       bot.entity.onGround = true
       bot.tick()
       expect({ code: await ask(pf), warned: warnings.length }).to.deep.equal({ code: 'admitted', warned: 1 })
+      expect(warnings[0], 'nothing to wait for').to.not.include('routes wait')
     })
 
     it('a resync that put the slots back before the refusal is read: nothing is stuck', async () => {

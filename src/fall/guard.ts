@@ -429,12 +429,13 @@ export class FallGuard {
     // Nothing is stuck if the slot already holds what the put-back brings (staging rejected too, or a resync), or,
     // that unknown, if both sides are alike.
     const fine = restoreTo !== null ? stuck === restoreTo : stuck === this.slotKey(slot)
-    if (!this.disposed && stuck !== null && !fine) this.failedRestores.set(hotbar, stuck)
+    const held = !this.disposed && stuck !== null && !fine
+    if (held) this.failedRestores.set(hotbar, stuck)
     let why = 'an error'
     try { why = err instanceof Error ? err.message : String(err) } catch {}
     try {
       const name = this.bot.inventory?.slots?.[36 + hotbar]?.name ?? 'an item'
-      this.host.warn(`fall recovery could not put ${name} back from hotbar slot ${hotbar}: ${why}; routes wait until that slot changes`)
+      this.host.warn(`fall recovery could not put ${name} back from hotbar slot ${hotbar}: ${why}${held ? '; routes wait until that slot changes' : ''}`)
     } catch {}
   }
 
