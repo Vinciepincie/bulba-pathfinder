@@ -906,11 +906,18 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       let ended = (): void => {}
       const end = new Promise<void>(resolve => { ended = resolve })
       helpers.add(end)
+      // A jump still queued from before the call, with no simulation since, is someone else's.
+      const startTick = physTicks
+      const startBody = bot.entity?.position
+      const queuedBefore = (bot as unknown as { jumpQueued?: boolean }).jumpQueued === true
       const settled = (): void => {
         helping--
         helpers.delete(end)
         ended()
         if (floatJump && (bot.controlState as unknown as Record<string, boolean>).jump !== true) floatJump = false
+        // A press whose ticks never came (mineflayer's wait timed out) is still queued: pf's until the next simulation.
+        const simulated = physTicks !== startTick || bot.entity?.position !== startBody
+        if ((bot as unknown as { jumpQueued?: boolean }).jumpQueued === true && (!queuedBefore || simulated)) markJump()
       }
       // Counted on a promise of its own: one the caller drops still rejects unhandled, as before.
       return run().then((value) => {
