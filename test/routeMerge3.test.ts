@@ -5,6 +5,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { createPathfinder } from '../src/plugin.js'
 import { Movements } from '../src/movements.js'
+import { GoalBlock } from '../src/goals.js'
 import { VoxelWorld, STONE, applyProfile, mcData } from './helpers/voxelWorld.js'
 import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
 import type { DriveableBot } from './helpers/fakeBot.js'
@@ -52,6 +53,37 @@ async function ask (pf: Pathfinder): Promise<string> {
     await going
     return 'admitted'
   } catch (e) { return (e as RouteRefusedError).code }
+}
+
+const DEFAULT: PathfinderOptions = { hitboxPrecisionFix: false, useWorkerThreads: false }
+
+/** A clutch-drop world: a ledge at y 13, the floor at y 1. The bot starts on the ledge, a bucket in hotbar slot 2. */
+function ledge (options: PathfinderOptions): { bot: DriveableBot, pf: Pathfinder, held: number[], stage: () => Promise<void> } {
+  const world = new VoxelWorld({ x0: -4, y0: 0, z0: -4, x1: 8, y1: 20, z1: 4 })
+  world.fill(1, 1, -4, 8, 1, 4, STONE)
+  world.fill(-4, 13, -4, 0, 13, 4, STONE)
+  const { bot, pf } = setup(world, options, new Vec3(0.5, 14, 0.5))
+  const slots: Slot[] = new Array(46).fill(null)
+  slots[38] = item('water_bucket', 38)
+  const held: number[] = []
+  Object.assign(bot, {
+    quickBarSlot: 0,
+    currentWindow: null,
+    inventory: { slots, items: () => slots.filter(Boolean) },
+    setQuickBarSlot: (i: number) => { Object.assign(bot, { quickBarSlot: i }); held.push(i) }
+  })
+  pf.fallRecovery.mode = 'recover'
+  pf.movements.maxClutchDropDown = 30
+  const stage = async (): Promise<void> => {
+    pf.setGoal(new GoalBlock(4, 2, 0))
+    for (let i = 0; i < 300 && held.length === 0; i++) {
+      bot.tick()
+      await flush()
+    }
+    pf.stop()
+    for (let i = 0; i < 3; i++) bot.tick()
+  }
+  return { bot, pf, held, stage }
 }
 
 type Slot = { slot: number, name: string, count: number } | null
@@ -139,4 +171,35 @@ describe('route hosting: merge review round 3', function () {
       expect(await ask(pf)).to.equal('admitted')
     })
   })
+
+  describe('2 (R2): openBlock\'s click is counted whenever the open started', () => {
+    it('an open aborted before any staging still holds a later staging\'s put-back on a default instance', async () => {
+      const { bot, pf, held, stage } = ledge(DEFAULT)
+      let finish: (() => void) | undefined
+      Object.assign(bot, {
+        waitForTicks: async () => {},
+        activateBlock: async () => await new Promise<void>(resolve => { finish = resolve }),
+        openBlock: async (block: unknown) => {
+          void bot.activateBlock(block)
+          return await new Promise(resolve => bot.once('windowOpen', resolve))
+        }
+      })
+      const ac = new AbortController()
+      const action = pf.open(new Vec3(0, 13, 0), { approach: false, signal: ac.signal }).catch((e: Error) => e.name)
+      for (let i = 0; i < 20 && finish === undefined; i++) { bot.tick(); await flush() }
+      expect(finish).to.be.a('function')
+      ac.abort()
+      expect(await action).to.equal('ActionAborted')
+      await stage()
+      expect(held).to.deep.equal([2])
+      pf.fallRecovery.mode = 'off'
+      bot.tick()
+      const pending = [...held]
+      finish!()
+      await flush()
+      bot.tick()
+      expect([pending, held]).to.deep.equal([[2], [2, 0]])
+    })
+  })
+
 })

@@ -201,11 +201,11 @@ async function clickAndWait (
   }
 }
 
-/** Mineflayer starts its click without awaiting it. An aborted open can still use the held slot. */
+/** Mineflayer starts its click without awaiting it. An aborted open can still use the held slot, also one a clutch
+ * is staged into after the open began: counted on every instance. */
 function openTracked (ctx: ActionContext, block: BlockLike, face: Vec3, cursor: Vec3): Promise<WindowLike> {
   const bot = ctx.bot
   const open = (): Promise<WindowLike> => bot.openBlock!(block, face, cursor) as Promise<WindowLike>
-  if (ctx.trackOpen?.() !== true) return open()
   const target = bot as unknown as { activateBlock: (...a: unknown[]) => unknown }
   const own = Object.prototype.hasOwnProperty.call(target, 'activateBlock')
   const found = dataProperty(target, 'activateBlock')
