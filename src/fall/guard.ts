@@ -233,8 +233,9 @@ export class FallGuard {
   private lastHealth = 20
   private disposed = false
   private telling = 0
-  /** Swap clicks not settled yet. */
+  /** Swap clicks not settled yet, and their handled settlements (a dispose leaves them to the bot). */
   private clicking = 0
+  private readonly clicks = new Set<Promise<void>>()
   /** Per hotbar slot, a put-back click the server rejected: what the slot held when it said no (name and count).
    * Routes wait until the slot holds something else. */
   private readonly failedRestores = new Map<number, string>()
@@ -307,6 +308,9 @@ export class FallGuard {
     this.abort('disposed')
     this.disposed = true
   }
+
+  /** Swap clicks not answered yet, each settling after its own handling. */
+  pendingClicks (): Array<Promise<void>> { return [...this.clicks] }
 
   /** Runs on each physicsTick before the executor. */
   tick (): void {
@@ -402,10 +406,12 @@ export class FallGuard {
     }
     this.clicking++
     const settled = (): void => { this.clicking-- }
-    void Promise.resolve(click).then(settled, (err: unknown) => {
+    const watched = Promise.resolve(click).then(settled, (err: unknown) => {
       settled()
       if (restoring) this.restoreFailed(slot, hotbar, restoreTo, err)
     })
+    this.clicks.add(watched)
+    void watched.finally(() => { this.clicks.delete(watched) })
     return before
   }
 

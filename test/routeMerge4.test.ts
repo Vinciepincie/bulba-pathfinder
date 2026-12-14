@@ -2,15 +2,39 @@
 // default path, promises.
 import { expect } from 'chai'
 import { Vec3 } from 'vec3'
+import prismarineItem from 'prismarine-item'
+import { createPathfinder } from '../src/plugin.js'
+import { Movements } from '../src/movements.js'
 import { GoalBlock } from '../src/goals.js'
-import { VoxelWorld, STONE, LAVA } from './helpers/voxelWorld.js'
-import { flush, keepSharedWarn, makeRouteBot } from './helpers/routeBot.js'
+import { VoxelWorld, STONE, LAVA, applyProfile, mcData } from './helpers/voxelWorld.js'
+import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
+import type { DriveableBot } from './helpers/fakeBot.js'
+import { flush, keepSharedWarn, makeRouteBot, ROUTE_OPTIONS } from './helpers/routeBot.js'
 import type { RouteBot } from './helpers/routeBot.js'
+import type { Pathfinder } from '../src/api.js'
+import type { PathfinderOptions } from '../src/types.js'
 
 function flat (): VoxelWorld {
   const world = new VoxelWorld({ x0: -8, y0: -12, z0: -8, x1: 24, y1: 30, z1: 24 })
   world.fill(-8, -1, -8, 24, -1, 24, STONE)
   return world
+}
+
+function setup (world: VoxelWorld, options: PathfinderOptions = ROUTE_OPTIONS, start = new Vec3(0.5, 0, 0.5)): { bot: DriveableBot, pf: Pathfinder } {
+  const bot = makeDriveableBot(world, start)
+  Object.assign(bot.physics, { playerHalfWidth: 0.3, playerHeight: 1.8 })
+  bot.loadPlugin(createPathfinder({ physicsFactory: () => makeFakePhysics(world, bot), ...options }) as unknown as (b: unknown) => void)
+  const pf = (bot as unknown as { pathfinder: Pathfinder }).pathfinder
+  pf.setMovements(applyProfile(new Movements(bot as never) as never) as unknown as Movements)
+  return { bot, pf }
+}
+
+type Slot = { slot: number, name: string, count: number } | null
+const Item = (prismarineItem as unknown as (v: string) => new (type: number, count: number) => NonNullable<Slot>)(mcData.version.minecraftVersion as string)
+const item = (name: string, slot: number, count = 1): NonNullable<Slot> => {
+  const b = new Item((mcData.itemsByName as Record<string, { id: number }>)[name].id, count)
+  b.slot = slot
+  return b
 }
 
 const queued = (rb: RouteBot): boolean => (rb.bot as unknown as { jumpQueued?: boolean }).jumpQueued === true
@@ -91,6 +115,90 @@ describe('route hosting: merge review round 4', function () {
         sameTick: { code: 'pf_leftover' },
         next: { code: 'admitted', atRun: { jump: false, queued: false } }
       })
+    })
+  })
+  describe('F3: work a disposed instance left running holds a replacement instance\'s routes', () => {
+    /** A route asked for on `pf` whose run presses jump and records it; settled at once. */
+    async function askHolding (bot: DriveableBot, pf: Pathfinder): Promise<{ code: string, jumpAfter?: boolean }> {
+      let finish = (): void => {}
+      let ran = false
+      const going = pf.followRoute({
+        run: async () => {
+          ran = true
+          bot.setControlState('jump', true)
+          await new Promise<void>(resolve => { finish = resolve })
+          return { ok: true }
+        },
+        step: () => null
+      }).then(() => 'admitted', (err: { code?: string }) => err.code ?? String(err))
+      if (!ran) return { code: await going }
+      // The old instance's late work, if any, runs now: inside the route.
+      for (let i = 0; i < 5; i++) await flush()
+      const jumpAfter = (bot.controlState as unknown as Record<string, boolean>).jump
+      finish()
+      bot.setControlState('jump', false)
+      return { code: await going, jumpAfter }
+    }
+
+    function reinstall (bot: DriveableBot, old: Pathfinder): Pathfinder {
+      old.dispose()
+      bot.loadPlugin(createPathfinder({ physicsFactory: () => makeFakePhysics(flat(), bot), ...ROUTE_OPTIONS }) as unknown as (b: unknown) => void)
+      return (bot as unknown as { pathfinder: Pathfinder }).pathfinder
+    }
+
+    it('an open whose resync jump waits for a tick: its cleanup comes before the new instance\'s route', async () => {
+      const { bot, pf } = setup(flat())
+      let pressed = false
+      const set = bot.setControlState.bind(bot)
+      bot.setControlState = (k: never, v: boolean) => {
+        if (k === 'jump' && v) pressed = true
+        set(k, v)
+      }
+      Object.assign(bot, {
+        // The resync's one-tick wait never gets its tick: only the dispose ends it.
+        waitForTicks: async (n: number) => { if (n === 1 && pressed) await new Promise(() => {}) },
+        activateBlock: async () => {},
+        openBlock: async () => await new Promise(() => {})
+      })
+      const opening = pf.open(new Vec3(1, -1, 0), { approach: false, windowTimeout: 5 }).then(() => null, (e: Error) => e.name)
+      for (let i = 0; i < 400 && !pressed; i++) { bot.tick(); await new Promise(resolve => setTimeout(resolve, 1)) }
+      expect(pressed, 'the resync pressed jump').to.equal(true)
+      const pf2 = reinstall(bot, pf)
+      const sameTurn = await askHolding(bot, pf2)
+      await opening
+      await flush()
+      const later = await askHolding(bot, pf2)
+      expect({ sameTurn, later }).to.deep.equal({ sameTurn: { code: 'pf_busy' }, later: { code: 'admitted', jumpAfter: true } })
+    })
+
+    it('a swap click of fall recovery\'s not yet answered (1.16.5 and older): routes wait for it', async () => {
+      const { bot, pf } = setup(flat(), ROUTE_OPTIONS, new Vec3(0.5, 20, 0.5))
+      const slots: Slot[] = new Array(46).fill(null)
+      slots[14] = item('water_bucket', 14)
+      const clicks: Array<() => void> = []
+      Object.assign(bot, {
+        quickBarSlot: 0,
+        currentWindow: null,
+        inventory: { slots, items: () => slots.filter(Boolean) },
+        clickWindow: async () => { await new Promise<void>(resolve => { clicks.push(resolve) }) },
+        activateItem: () => {},
+        setQuickBarSlot: () => {}
+      })
+      pf.fallRecovery.mode = 'recover'
+      bot.entity.onGround = false
+      for (let i = 0; i < 200 && clicks.length < 1; i++) bot.tick()
+      expect(clicks.length, 'staged').to.equal(1)
+      const pf2 = reinstall(bot, pf)
+      // The replacement finds the body standing on the floor.
+      bot.entity.position.set(0.5, 0, 0.5)
+      bot.entity.velocity.set(0, 0, 0)
+      bot.entity.onGround = true
+      for (let i = 0; i < 3; i++) bot.tick()
+      const pending = await askHolding(bot, pf2)
+      clicks[0]()
+      await flush()
+      const answered = await askHolding(bot, pf2)
+      expect({ pending, answered }).to.deep.equal({ pending: { code: 'pf_busy' }, answered: { code: 'admitted', jumpAfter: true } })
     })
   })
 })

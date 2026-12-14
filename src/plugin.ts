@@ -49,7 +49,7 @@ import type {
   ActionTable, ActivateOptions, BlockTarget, DigOptions, OpenOptions, PlaceOptions, WindowLike
 } from './actions/types.js'
 import type { ActionContext, DiggingBot } from './actions/context.js'
-import { bindLifecycle, fmt, opsRunning, resolveBlock, toVec3, inReach } from './actions/reach.js'
+import { bindLifecycle, fmt, leaveBehind, leftBehindRunning, opsRunning, resolveBlock, toVec3, inReach } from './actions/reach.js'
 import { holdEating } from './integrations/autoEat.js'
 import { throwIfAborted } from './actions/dig.js'
 import { GoalLookAtBlock, GoalNear } from './goals.js'
@@ -1207,9 +1207,15 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     /** pf's own actions queued or running (pf.dig and friends, the executor's digs and doors): each can walk, look
      * or swing until it settles, so no route opens over one. */
     let acting = 0
+    /** Those actions' promises: a dispose leaves them to the bot (leaveBehind). */
+    const inFlight = new Set<Promise<unknown>>()
     function counted<T> (p: Promise<T>): Promise<T> {
       acting++
-      const done = (): void => { acting-- }
+      inFlight.add(p)
+      const done = (): void => {
+        acting--
+        inFlight.delete(p)
+      }
       p.then(done, done)
       return p
     }
@@ -2848,7 +2854,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       // Inside pf's own tick, stop or fall event its last work is still to come, and a route would hold it back.
       // A query's search slice (searching) is still running. An aborted action's mineflayer call (opsRunning) can still click.
       // A getter these checks read can call followRoute again (admitting).
-      if (admitting > 1 || goalActive() || helping > 0 || acting > 0 || searching > 0 || opsRunning(bot) || inTick || stopping > 0 || guard?.inEvent() === true) return 'pf_busy'
+      // A disposed instance's actions and swap clicks still settling (leftBehindRunning) can write too.
+      if (admitting > 1 || goalActive() || helping > 0 || acting > 0 || searching > 0 || opsRunning(bot) || leftBehindRunning(bot) || inTick || stopping > 0 || guard?.inEvent() === true) return 'pf_busy'
       if (interrupts.paused) return 'interrupt_held'
       if (interrupts.wanted) return 'interrupt_wanted'
       if (guard?.active() === true) return 'fall_active'
@@ -6535,6 +6542,9 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     pf.dispose = () => {
       if (disposed) return
       disposed = true
+      // Their cleanup can still write: a replacement instance on this bot opens no route until they settle.
+      for (const p of inFlight) leaveBehind(bot, p)
+      for (const c of guard?.pendingClicks() ?? []) leaveBehind(bot, c)
       guard?.dispose()
       if (ended === null) ended = 'disposed'
       interrupts.close('The pathfinder was disposed.')

@@ -198,6 +198,8 @@ const lifecycles = new WeakMap<object, AbortSignal>()
 /** Per bot, whichever instance started them: mineflayer calls of actions still running, also those an aborted
  * action gave up on. */
 const running = new WeakMap<object, number>()
+/** Per bot: work a disposed instance left running. Only route admission reads it. */
+const leftBehind = new WeakMap<object, number>()
 
 /** Fires when the connection or the plugin is gone, and waits on this bot should give up. */
 export function bindLifecycle (bot: object, signal: AbortSignal): void {
@@ -211,13 +213,27 @@ export function opsRunning (bot: object): boolean {
 
 /** Counts a mineflayer call that can still write to the bot (opsRunning) until it settles. */
 export function trackOp (bot: object, op: PromiseLike<unknown>): void {
+  countUntilSettled(running, bot, op)
+}
+
+/** Work of a disposed instance (an action, a swap click) that can still write to the bot: a replacement instance
+ * opens no route until it settles. */
+export function leaveBehind (bot: object, work: PromiseLike<unknown>): void {
+  countUntilSettled(leftBehind, bot, work)
+}
+
+export function leftBehindRunning (bot: object): boolean {
+  return (leftBehind.get(bot) ?? 0) > 0
+}
+
+function countUntilSettled (counts: WeakMap<object, number>, bot: object, op: PromiseLike<unknown>): void {
   let done = false
   const settled = (): void => {
     if (done) return
     done = true
-    running.set(bot, (running.get(bot) ?? 1) - 1)
+    counts.set(bot, (counts.get(bot) ?? 1) - 1)
   }
-  running.set(bot, (running.get(bot) ?? 0) + 1)
+  counts.set(bot, (counts.get(bot) ?? 0) + 1)
   try {
     // A caller's thenable becomes a real promise; Promise's own then ignores one overridden on it.
     Promise.prototype.then.call(Promise.resolve(op), settled, settled)
