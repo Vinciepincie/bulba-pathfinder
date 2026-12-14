@@ -1,6 +1,6 @@
 // Route hosting edge cases found in the merge review: each `it` names its finding (M1 to M21) and asserts what the
 // route contract promises. pf writes nothing in a route, refuses one it cannot stand aside for, and tells every end.
-import { EventEmitter } from 'node:events'
+import { EventEmitter, getEventListeners } from 'node:events'
 import { expect } from 'chai'
 import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
@@ -11,7 +11,7 @@ import { autoEatIntegration } from '../src/integrations/autoEat.js'
 import { VoxelWorld, STONE, WATER, LADDER_DRY, applyProfile, mcData } from './helpers/voxelWorld.js'
 import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
 import type { DriveableBot } from './helpers/fakeBot.js'
-import { flush, keepSharedWarn, makeRouteBot, scriptHost, times, ROUTE_OPTIONS } from './helpers/routeBot.js'
+import { fakeTime, flush, keepSharedWarn, makeRouteBot, scriptHost, times, ROUTE_OPTIONS } from './helpers/routeBot.js'
 import type { Pathfinder, RouteHost, RouteRefusedError, RouteStepInfo } from '../src/api.js'
 import type { PathfinderOptions } from '../src/types.js'
 import * as reach from '../src/actions/reach.js'
@@ -119,6 +119,28 @@ describe('route hosting: merge review cases', function () {
       await flush()
       expect(bot.controlState.sneak).to.equal(true)
     }
+
+    it('R10 refuses an abort during the last control read without taking a route number', async () => {
+      const { bot, pf } = climbHoldThenOwner()
+      const ac = new AbortController()
+      const controls = bot.controlState
+      bot.controlState = new Proxy(controls, {
+        get (target, key) {
+          if (key === 'sneak') ac.abort()
+          return Reflect.get(target, key)
+        }
+      })
+      const h = host()
+      const going = pf.followRoute(h, { signal: ac.signal }).then(() => 'admitted', (e: RouteRefusedError) => e.code)
+      h.finish()
+      bot.controlState = controls
+      const result = await going
+      const next = pf.followRoute(h)
+      const id = pf.openRoute
+      h.finish()
+      await next
+      expect({ result, id }).to.deep.equal({ result: 'aborted', id: 1 })
+    })
 
     it('admits route 2 after route 1 ended sneaking', async () => {
       const { bot, pf } = climbHoldThenOwner()
@@ -1063,10 +1085,12 @@ describe('route hosting: merge review cases', function () {
   describe('M5d: trackOp', () => {
     it('a promise whose own then throws neither throws nor stays counted', async () => {
       const bot = {}
+      reach.bindLifecycle(bot, new AbortController().signal)
       const p = Promise.resolve()
       ;(p as unknown as { then: () => never }).then = () => { throw new Error('then') }
       let thrown: unknown = null
       try { reach.trackOp(bot, p) } catch (e) { thrown = e }
+      expect(reach.opsRunning(bot)).to.equal(true)
       await flush()
       expect({ thrown, running: reach.opsRunning(bot) }).to.deep.equal({ thrown: null, running: false })
     })
@@ -1094,6 +1118,21 @@ describe('route hosting: merge review cases', function () {
       rb.tick(3)
       handle.release()
       return rb
+    }
+
+    for (const helper of ['unstick', 'centreInCell', 'jumpOnce']) {
+      it('R5 keeps the brake jump through ' + helper + ' until the brake ends', async () => {
+        const rb = await pausedInWater()
+        expect(rb.bot.controlState.jump).to.equal(true)
+        if (helper === 'unstick') await rb.pf.unstick()
+        if (helper === 'centreInCell') await rb.pf.centreInCell(rb.bot.entity.position, 1)
+        if (helper === 'jumpOnce') {
+          Object.assign(rb.bot, { waitForTicks: async () => { throw new Error('no tick') } })
+          expect(await rb.pf.jumpOnce().catch((e: Error) => e.message)).to.equal('no tick')
+        }
+        rb.tick(80)
+        expect([await ask(rb.pf), rb.bot.controlState.jump]).to.deep.equal(['admitted', false])
+      })
     }
 
     it('a jump pressed after a settle() stays when the brake ends', async () => {
@@ -1206,5 +1245,288 @@ describe('M1: an unused staging and pf actions back to back, on a default instan
     }
     await loop
     expect({ whileLooping, busy: during > 150 }).to.deep.equal({ whileLooping: [2, 0], busy: true })
+  })
+})
+
+describe('route hosting and clutch restoration, round two', function () {
+  keepSharedWarn()
+  const defaults = { hitboxPrecisionFix: false, useWorkerThreads: false }
+
+  function drop (slot: number, options: PathfinderOptions = defaults) {
+    const world = new VoxelWorld({ x0: -4, y0: 0, z0: -4, x1: 8, y1: 20, z1: 4 })
+    world.fill(1, 1, -4, 8, 1, 4, STONE)
+    world.fill(-4, 13, -4, 0, 13, 4, STONE)
+    const { bot, pf } = setup(world, options, new Vec3(0.5, 14, 0.5))
+    const slots: Array<{ slot: number } | null> = new Array(46).fill(null)
+    slots[slot] = bucketAt(slot)
+    const held: number[] = []
+    Object.assign(bot, {
+      quickBarSlot: 0,
+      inventory: { slots, items: () => slots.filter(Boolean) },
+      setQuickBarSlot: (i: number) => { Object.assign(bot, { quickBarSlot: i }); held.push(i) }
+    })
+    pf.fallRecovery.mode = 'recover'
+    pf.movements.maxClutchDropDown = 30
+    const stage = async (): Promise<void> => {
+      pf.setGoal(new GoalBlock(4, 2, 0))
+      for (let i = 0; i < 300 && held.length === 0 && slots[36] === null; i++) {
+        bot.tick()
+        await flush()
+      }
+      pf.stop()
+      for (let i = 0; i < 3; i++) bot.tick()
+    }
+    return { bot, pf, slots, held, stage }
+  }
+
+  it('R1 counts ten-tick activations and puts back in the first free gap', async () => {
+    const { bot, pf, held, stage } = drop(38)
+    await stage()
+    expect(held).to.deep.equal([2])
+    let remaining = 0
+    let finish = (): void => {}
+    bot.activateBlock = async () => await new Promise<void>(resolve => { remaining = 10; finish = resolve })
+    let looping = true
+    const loop = (async () => {
+      while (looping) await pf.activate(new Vec3(0, 13, 0), { approach: false, settle: false })
+    })()
+    let elapsed = 0
+    while (held.length === 1 && elapsed < 215) {
+      bot.tick()
+      elapsed++
+      if (held.length === 2) expect(remaining).to.equal(0)
+      if (remaining > 0 && --remaining === 0) finish()
+      await flush()
+    }
+    const during = [...held]
+    looping = false
+    finish()
+    await loop
+    expect(during).to.deep.equal([2, 0])
+    expect(elapsed).to.be.within(197, 211)
+  })
+
+  for (const mode of ['off', 'recover'] as const) {
+    it('R2 keeps the default held slot until an aborted activation settles in ' + mode, async () => {
+      const { bot, pf, held, stage } = drop(38)
+      await stage()
+      let finish: (() => void) | undefined
+      let clicked = -1
+      bot.activateBlock = async () => {
+        await new Promise<void>(resolve => { finish = resolve })
+        clicked = (bot as unknown as { quickBarSlot: number }).quickBarSlot
+      }
+      const ac = new AbortController()
+      const action = pf.activate(new Vec3(0, 13, 0), { approach: false, settle: false, signal: ac.signal }).catch((e: Error) => e.name)
+      for (let i = 0; i < 20 && !finish; i++) { bot.tick(); await flush() }
+      expect(finish).to.be.a('function')
+      ac.abort()
+      expect(await action).to.equal('ActionAborted')
+      pf.fallRecovery.mode = mode
+      for (let i = 0; i < (mode === 'off' ? 1 : 110); i++) bot.tick()
+      const pending = [...held]
+      finish!()
+      await flush()
+      bot.tick()
+      expect({ pending, clicked, held }).to.deep.equal({ pending: [2], clicked: 2, held: [2, 0] })
+    })
+  }
+
+  it('R2 waits for the click started by a default openBlock while staged', async () => {
+    const { bot, pf, held, stage } = drop(38)
+    await stage()
+    let finish: (() => void) | undefined
+    Object.assign(bot, {
+      waitForTicks: async () => {},
+      activateBlock: async () => await new Promise<void>(resolve => { finish = resolve }),
+      openBlock: async (block: unknown) => {
+        void bot.activateBlock(block)
+        return await new Promise(resolve => bot.once('windowOpen', resolve))
+      }
+    })
+    const ac = new AbortController()
+    const action = pf.open(new Vec3(0, 13, 0), { approach: false, signal: ac.signal }).catch((e: Error) => e.name)
+    for (let i = 0; i < 20 && !finish; i++) { bot.tick(); await flush() }
+    expect(finish).to.be.a('function')
+    ac.abort()
+    expect(await action).to.equal('ActionAborted')
+    pf.fallRecovery.mode = 'off'
+    bot.tick()
+    const pending = [...held]
+    finish!()
+    await flush()
+    bot.tick()
+    expect([pending, held]).to.deep.equal([[2], [2, 0]])
+  })
+
+  it('R3 counts calls on a replacement default instance as on a fresh default', async () => {
+    const { bot, pf } = setup(flat())
+    const probe = async (target: object): Promise<boolean> => {
+      reach.trackOp(target, Promise.resolve())
+      const running = reach.opsRunning(target)
+      await flush()
+      return running
+    }
+    pf.dispose()
+    bot.loadPlugin(createPathfinder(defaults) as unknown as (b: unknown) => void)
+    const fresh = setup(flat(), defaults)
+    expect(await probe(bot)).to.equal(await probe(fresh.bot))
+  })
+
+  it('R4 keeps the default generator arity', () => {
+    expect(setup(flat(), defaults).pf.getPathFromTo.length).to.equal(3)
+  })
+
+  it('R6 refuses a route during the recovery start inventory read', async () => {
+    const { bot, pf } = setup(flat(), ROUTE_OPTIONS, new Vec3(0.5, 20, 0.5))
+    bot.entity.onGround = false
+    pf.fallRecovery.mode = 'recover'
+    let attempt: Promise<string> | undefined
+    Object.defineProperty(bot, 'quickBarSlot', { get () { attempt ??= ask(pf); return 0 } })
+    for (let i = 0; i < 80 && !attempt; i++) bot.tick()
+    expect(await attempt).to.equal('pf_busy')
+  })
+
+  it('R7 protects the eager first slice after an exclusion clears the goal', async () => {
+    const { pf } = setup(flat())
+    let attempt: Promise<string> | undefined
+    let overlap = 0
+    pf.movements.exclusionAreasStep.push(() => {
+      if (!attempt) { pf.setGoal(null); attempt = ask(pf) }
+      if (pf.openRoute !== null) overlap++
+      return 0
+    })
+    pf.setGoal(new GoalBlock(8, 0, 0))
+    expect([await attempt, overlap, await ask(pf)]).to.deep.equal(['pf_busy', 0, 'admitted'])
+  })
+
+  it('R7 guards snapshot warming from the movements warning callback', async () => {
+    let attempt: Promise<string> | undefined
+    const { pf } = setup(flat(), { ...ROUTE_OPTIONS, logger: { warn: () => { attempt = ask(pf) } } })
+    // Make the warning deterministic even if another suite used the once-only warning.
+    pf.movements.assertSupported = warn => warn!('unsupported')
+    pf.setMovements(pf.movements)
+    expect([await attempt, await ask(pf)]).to.deep.equal(['pf_busy', 'admitted'])
+  })
+
+  it('R8 counts the raw dig after its abort and timeout', async () => {
+    const world = flat()
+    const bot = makeDriveableBot(world, new Vec3(0.5, 0, 0.5))
+    let finish: (() => void) | undefined
+    Object.assign(bot, {
+      waitForTicks: async () => {},
+      dig: async () => await new Promise<void>(resolve => { finish = resolve })
+    })
+    bot.loadPlugin(createPathfinder(ROUTE_OPTIONS) as unknown as (b: unknown) => void)
+    const pf = bot.pathfinder as Pathfinder
+    const ac = new AbortController()
+    const clock = fakeTime()
+    try {
+      const dig = pf.dig(new Vec3(1, -1, 0), {
+        signal: ac.signal, equipTool: false, pacing: 'none', requireCursor: false, allowGeometric: true
+      }).catch((e: Error) => e.name)
+      for (let i = 0; i < 20 && !finish; i++) { bot.tick(); await flush() }
+      expect(finish).to.be.a('function')
+      ac.abort()
+      clock.advance(60000)
+      expect(await dig).to.equal('ActionAborted')
+      const pending = await ask(pf)
+      finish!()
+      await flush()
+      expect([pending, await ask(pf)]).to.deep.equal(['pf_busy', 'admitted'])
+    } finally { clock.restore() }
+  })
+
+  for (const failure of ['getter', 'suspend', 'resume']) {
+    it('R9 finishes disposal and reports the original rejection despite a throwing ' + failure, async () => {
+      const { bot, pf } = setup(flat(), { ...ROUTE_OPTIONS, logger: { warn: () => {} } })
+      const fail = (): never => { throw new Error(failure) }
+      Object.defineProperty(bot, 'pathfinderAutoEat', {
+        get: () => failure === 'getter' ? fail() : {
+          suspend: () => { if (failure === 'suspend') fail() },
+          resume: () => { if (failure === 'resume') fail() }
+        }
+      })
+      const original = new Error('host')
+      let ends = 0
+      bot.on('pathfinder:route_end' as never, () => { ends++ })
+      const result = pf.followRoute({ run: async () => { throw original }, step: () => null }).catch((e: Error) => e.message)
+      let threw = false
+      try { pf.dispose() } catch { threw = true }
+      expect({ threw, detached: !bot.pathfinder, result: await result, ends }).to.deep.equal({ threw: false, detached: true, result: 'host', ends: 1 })
+    })
+  }
+
+  it('R10 rejects a spread signal before run', async () => {
+    const { pf } = setup(flat())
+    const signal = { ...new AbortController().signal, aborted: false, addEventListener () {}, removeEventListener () {} } as AbortSignal
+    const h = host()
+    const result = pf.followRoute(h, { signal }).catch((e: Error) => e.name)
+    h.finish()
+    expect([await result, h.runs]).to.deep.equal(['TypeError', 0])
+  })
+
+  it('R10 forwards abort even if the reason throws', async () => {
+    const { pf } = setup(flat())
+    const { signal } = new AbortController()
+    Object.defineProperty(signal, 'reason', { get () { throw new Error('reason') } })
+    const h = host()
+    let received: AbortSignal | undefined
+    const going = pf.followRoute({ step: h.step, run: (s, id) => { received = s; return h.run(s, id) } }, { signal })
+    // Invoke directly so a broken listener fails here instead of crashing Node on nextTick.
+    try {
+      const [forward] = getEventListeners(signal, 'abort')
+      forward()
+      expect(received?.aborted).to.equal(true)
+    } finally { h.finish(); await going }
+  })
+
+  it('R10 sees an abort during listener registration: run starts with its signal aborted', async () => {
+    const { pf } = setup(flat())
+    const ac = new AbortController()
+    const add = ac.signal.addEventListener.bind(ac.signal)
+    ac.signal.addEventListener = (...args) => { ac.abort(); add(...args) }
+    let atEntry: boolean | null = null
+    const h = host()
+    const run = h.run
+    h.run = async (signal?: AbortSignal) => { atEntry = signal?.aborted ?? null; return await run() }
+    const result = pf.followRoute(h, { signal: ac.signal }).catch((e: Error) => e.name)
+    h.finish()
+    await result
+    expect([h.runs, atEntry, pf.openRoute]).to.deep.equal([1, true, null])
+  })
+
+  for (const late of [false, true]) {
+    it('R12 gates explicit and automatic eating with the adapter installed ' + (late ? 'after' : 'before') + ' disposal', async () => {
+      const { bot, pf } = setup(flat())
+      const bites: Array<number | null> = []
+      Object.assign(bot, { food: 10, autoEat: { eat: async () => { bites.push(pf.openRoute) } } })
+      const install = (): void => bot.loadPlugin(autoEatIntegration({ checkEveryTicks: 1 }) as unknown as (b: unknown) => void)
+      if (!late) install()
+      const h = host()
+      const going = pf.followRoute(h)
+      pf.dispose()
+      if (late) install()
+      const adapter = (bot as unknown as { pathfinderAutoEat: { eatNow: () => Promise<boolean> } }).pathfinderAutoEat
+      bot.tick()
+      await flush()
+      const ate = await adapter.eatNow()
+      h.finish()
+      await going
+      bot.tick()
+      await flush()
+      expect({ ate, bites }).to.deep.equal({ ate: false, bites: [null] })
+    })
+  }
+
+  it('R14 records action calls and direct hotbar and inventory writes', async () => {
+    const { bot, strays } = makeRouteBot(flat(), new Vec3(0.5, 0, 0.5))
+    const b = bot as unknown as Record<string, (block: unknown) => unknown>
+    const calls = ['activateBlock', 'placeBlock', 'dig', 'swingArm', 'activateItem', 'toss']
+    for (const method of calls) await b[method]?.(bot.blockAt(new Vec3(1, -1, 0)))
+    const inv = bot.inventory as { slots: unknown[] }
+    inv.slots[38] = null
+    Object.assign(bot, { quickBarSlot: 5 })
+    expect(strays.map(s => s.slice(8).replace(/\(.*\)$/, '()'))).to.deep.equal([...calls.map(m => m + '()'), 'inventory.slots[38] = null', 'quickBarSlot = 5'])
   })
 })
