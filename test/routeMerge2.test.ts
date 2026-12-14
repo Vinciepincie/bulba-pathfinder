@@ -535,6 +535,22 @@ describe('route hosting: merge review round 2', function () {
     })
   })
 
+  describe('R14: the route harness', () => {
+    it('records pf\'s block, item and hand calls and direct slot and held-slot writes as strays', async () => {
+      const rb = makeRouteBot(flat(), new Vec3(0.5, 0, 0.5))
+      const b = rb.bot as unknown as Record<string, (...a: unknown[]) => unknown> & { quickBarSlot: number, inventory: { slots: unknown[] } }
+      const calls = ['activateBlock', 'placeBlock', 'dig', 'swingArm', 'activateItem', 'deactivateItem', 'consume', 'toss', 'tossStack']
+      expect(calls.map(c => typeof b[c])).to.deep.equal(calls.map(() => 'function'))
+      for (const c of calls) await Promise.resolve(b[c]({ position: new Vec3(1, -1, 0), name: 'stone' })).catch(() => {})
+      b.quickBarSlot = 5
+      b.inventory.slots[38] = null
+      expect(rb.strays.map(s => s.replace(/\(.*\)$/, '()'))).to.deep.equal([
+        ...calls.map(c => `tick 0: ${c}()`), 'tick 0: quickBarSlot = 5', 'tick 0: inventory.slots[38] = null'
+      ])
+      expect(b.quickBarSlot).to.equal(5)
+    })
+  })
+
   describe('R4: getPathFromTo\'s arity', () => {
     it('pin: is 3, as before route hosting (movements, startPos, goal; options optional)', () => {
       const { pf } = setup(flat(), DEFAULT)

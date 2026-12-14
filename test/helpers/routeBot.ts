@@ -118,15 +118,36 @@ export function makeRouteBot (world: VoxelWorld, start: Vec3, options: Pathfinde
   }
   bot.lookAt = async () => { if (!mine) stray('lookAt()') }
   // Inventory and hotbar writes: the port makes none, so each one is a stray.
+  let heldSlot = 0
+  Object.defineProperty(bot, 'quickBarSlot', {
+    get: () => heldSlot,
+    set: (i: number) => { stray(`quickBarSlot = ${i}`); heldSlot = i },
+    configurable: true,
+    enumerable: true
+  })
   Object.assign(bot, {
-    quickBarSlot: 0,
     setQuickBarSlot: (i: number) => {
       stray(`setQuickBarSlot(${i})`)
-      loose.quickBarSlot = i
+      heldSlot = i
     },
     clickWindow: async (slot: number, button: number, mode: number) => { stray(`clickWindow(${slot}, ${button}, ${mode})`) },
     equip: async (_item: unknown, destination: string) => { stray(`equip(${destination})`) }
   })
+  const inventory = (bot as unknown as { inventory: { slots: unknown[] } }).inventory
+  inventory.slots = new Proxy(inventory.slots, {
+    set: (target, key, value) => {
+      if (typeof key === 'string' && /^\d+$/.test(key)) stray(`inventory.slots[${key}] = ${value === null ? 'null' : 'an item'}`)
+      return Reflect.set(target, key, value)
+    }
+  })
+  // Block, item and hand calls: the port makes none either. The fake bot's own behaviour, where it has one, stays.
+  for (const name of ['activateBlock', 'placeBlock', 'dig', 'swingArm', 'activateItem', 'deactivateItem', 'consume', 'toss', 'tossStack']) {
+    const real = loose[name] as ((...a: unknown[]) => unknown) | undefined
+    loose[name] = (...a: unknown[]): unknown => {
+      stray(`${name}(${a.map(x => (x as { position?: Vec3 })?.position?.toString() ?? String(x)).join(', ')})`)
+      return real !== undefined ? real.apply(bot, a) : Promise.resolve()
+    }
+  }
 
   // pf first, as the builder requires: its vine probe at load is never taken for a real tick.
   bot.loadPlugin(createPathfinder(options) as unknown as (b: unknown) => void)
