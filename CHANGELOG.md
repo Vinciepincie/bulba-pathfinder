@@ -56,7 +56,8 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
     Before, it waited only for an exclusive interrupt that was not auto-eat's, and not for an action queued or a
     mineflayer call still running.
   - Without route hosting, `open` calls mineflayer's `openBlock` as before, so the put-back does not wait for the
-    click an aborted `open` left running. A route-hosting instance counts that click, and handles its rejection.
+    click an aborted `open` left running. A route-hosting instance counts that click, and handles its rejection. It
+    counts from the `openBlock` call, so a plugin's `openBlock` that awaits before it clicks is counted too.
   - It selects the slot held before staging again only if staging selected another and that one is still selected,
     so a slot chosen since stays. Before, the old slot was always selected again.
   - With a window open at the 5 s mark it waits for the window to close and then puts the bucket back. Before, the

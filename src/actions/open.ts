@@ -1,5 +1,6 @@
 // Bound window-open waits and remove abandoned listeners so later windows cannot satisfy them.
 // Accept any window type and use target updates to distinguish processed clicks from silent drops.
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { Vec3 } from 'vec3'
 import { ActionError, ActionErrors } from './types.js'
 import type { BlockLike, OpenOptions, WindowLike } from './types.js'
@@ -214,8 +215,12 @@ async function clickAndWait (
   }
 }
 
+/** The open whose openBlock runs in this async context: its click is told from anyone else's by it. */
+const openRun = new AsyncLocalStorage<object>()
+
 /** Mineflayer starts its click without awaiting it, so an aborted open can still click: counted on a hosting instance
- * only. A default instance calls openBlock as before (docs/api.md, pf_busy). */
+ * only, from the openBlock call until that click settles. A default instance calls openBlock as before (docs/api.md,
+ * pf_busy). */
 function openTracked (ctx: ActionContext, block: BlockLike, face: Vec3, cursor: Vec3): Promise<WindowLike> {
   const bot = ctx.bot
   const open = (): Promise<WindowLike> => bot.openBlock!(block, face, cursor) as Promise<WindowLike>
@@ -226,23 +231,45 @@ function openTracked (ctx: ActionContext, block: BlockLike, face: Vec3, cursor: 
   // Only a plain writable function is wrapped, and only where the bot can take it as its own.
   if (found === null || typeof found.value !== 'function' || (!own && !Object.isExtensible(target))) return open()
   const real = found.value as (...a: unknown[]) => unknown
-  const wrapper = function (this: unknown, ...a: unknown[]): unknown {
-    const click = real.apply(this, a)
-    // Counting handles a rejection openBlock leaves unhandled: a copy rejecting again could report one a plugin's
-    // activateBlock already handled, so none is made (docs/api.md, pf_busy).
-    if (click !== null && typeof (click as PromiseLike<unknown>)?.then === 'function') trackOp(bot, click as PromiseLike<unknown>)
-    return click
-  }
-  target.activateBlock = wrapper
-  try {
-    return open()
-  } finally {
-    // mineflayer's openBlock calls it before its first await. Put back only if no one replaced it since.
+  const token = {}
+  let waiting = true
+  let started = (): void => {}
+  // Until its click starts or openBlock settles: one that awaits first (a plugin's rate limiter) can still click.
+  trackOp(bot, new Promise<void>(resolve => { started = resolve }))
+  const restore = (): void => {
+    if (!waiting) return
+    waiting = false
+    started()
+    // Put back only if no one replaced it since.
     if (target.activateBlock === wrapper) {
       if (own) target.activateBlock = real
       else delete (target as { activateBlock?: unknown }).activateBlock
     }
   }
+  const wrapper = function (this: unknown, ...a: unknown[]): unknown {
+    // Only a call from this openBlock's own async run is its click: anyone else's passes through.
+    if (openRun.getStore() !== token) return real.apply(this, a)
+    try {
+      const click = real.apply(this, a)
+      // Counting handles a rejection openBlock leaves unhandled: a copy rejecting again could report one a plugin's
+      // activateBlock already handled, so none is made (docs/api.md, pf_busy).
+      if (click !== null && typeof (click as PromiseLike<unknown>)?.then === 'function') trackOp(bot, click as PromiseLike<unknown>)
+      return click
+    } finally {
+      restore()
+    }
+  }
+  target.activateBlock = wrapper
+  let result: Promise<WindowLike>
+  try {
+    // mineflayer's openBlock clicks before its first await, so the wrapper is off again before this returns.
+    result = openRun.run(token, open)
+  } catch (err) {
+    restore()
+    throw err
+  }
+  Promise.resolve(result).then(restore, restore)
+  return result
 }
 
 /** The writable data property `key` of `obj` or its prototypes, or null for an accessor or a read-only one. */
