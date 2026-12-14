@@ -1,5 +1,6 @@
 // Merge review round 3: each `it` names its item (number in the round-3 list) and what the route contract, or the
 // default path, promises.
+import { EventEmitter } from 'node:events'
 import { expect } from 'chai'
 import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
@@ -263,5 +264,38 @@ describe('route hosting: merge review round 3', function () {
         if (released) expect(await ask(pf)).to.equal('admitted')
       })
     }
+  })
+
+  describe('7: a self velocity packet on a version with lpVec3 velocity', () => {
+    /** A hosting bot whose protocol carries velocity as lpVec3 (1.21.11 among them), with a packet client. */
+    function lpBot (): { bot: DriveableBot, pf: Pathfinder, client: EventEmitter } {
+      const world = flat()
+      const bot = makeDriveableBot(world, new Vec3(0.5, 0, 0.5))
+      Object.assign(bot.physics, { playerHalfWidth: 0.3, playerHeight: 1.8 })
+      const client = new EventEmitter()
+      const types = { packet_entity_velocity: ['container', [{ name: 'entityId', type: 'varint' }, { name: 'velocity', type: 'lpVec3' }]] }
+      Object.assign(bot, { _client: client, registry: Object.assign(Object.create(bot.registry as object), { protocol: { play: { toClient: { types } } } }) })
+      Object.assign(bot.entity, { id: 7 })
+      bot.loadPlugin(createPathfinder({ physicsFactory: () => makeFakePhysics(world, bot), ...ROUTE_OPTIONS }) as unknown as (b: unknown) => void)
+      const pf = (bot as unknown as { pathfinder: Pathfinder }).pathfinder
+      pf.setMovements(applyProfile(new Movements(bot as never) as never) as unknown as Movements)
+      return { bot, pf, client }
+    }
+
+    it('is applied with no route open, and left to the route owner inside one', async () => {
+      const { bot, pf, client } = lpBot()
+      client.emit('entity_velocity', { entityId: 7, velocity: { x: 0.25, y: 0.375, z: 0 } })
+      const outside = bot.entity.velocity.toArray()
+      bot.entity.velocity.set(0, 0, 0)
+      const h = host()
+      const going = pf.followRoute(h)
+      await flush()
+      expect(pf.openRoute).to.equal(1)
+      client.emit('entity_velocity', { entityId: 7, velocity: { x: 0.25, y: 0.375, z: 0 } })
+      const inside = bot.entity.velocity.toArray()
+      h.finish()
+      await going
+      expect({ outside, inside }).to.deep.equal({ outside: [0.25, 0.375, 0], inside: [0, 0, 0] })
+    })
   })
 })

@@ -6439,7 +6439,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const self = bot.entity as { id?: number, velocity: Vec3 } | undefined
       if (self === undefined || packet.entityId !== self.id) return
       const v = packet.velocity as { x: number, y: number, z: number } | undefined
-      if (motionExact && v !== undefined) self.velocity.set(v.x, v.y, v.z)
+      // In a route the velocity is the owner's: no write, mineflayer's own conversion stands.
+      if (motionExact && v !== undefined && route === null) self.velocity.set(v.x, v.y, v.z)
       guard?.onVelocity(self.velocity.x, self.velocity.y, self.velocity.z)
       hurtSeen = true
       // Damage on an exempt landing indicates the server uses the older fall rule.

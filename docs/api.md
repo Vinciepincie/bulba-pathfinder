@@ -262,7 +262,9 @@ does not count as a fall of the next goal's. An
 interrupt asked for during a route, `force` and an expired `timeout` included, waits for the route to end and is
 granted on a tick after it, or by its timer once the route has ended if its `timeout` ran out in the route. On a
 route-hosting instance a pause writes nothing, not even jump in water, unless the pathfinder has something of its own
-to stop: a goal, a path, a solve or one of the leftovers below.
+to stop: a goal, a path, a solve or one of the leftovers below. On versions that send velocity as `lpVec3` (1.21.11
+among them) the pathfinder replaces mineflayer's scaling of a self velocity packet with the server's value. In a route it
+does not, so the route owner applies that packet itself if it needs to.
 
 While it is open, `setGoal` (`null` too), `goto`, `setMovements`, `computePath`, `getPathTo`, `getPathFromTo`,
 `settle`, `unstick`, `centreInCell` and `jumpOnce` do nothing and fail with a `RouteRefused` error, code
