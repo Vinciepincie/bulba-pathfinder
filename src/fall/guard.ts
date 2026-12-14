@@ -125,10 +125,14 @@ export interface GuardHost {
 }
 
 /** What staging a planned drop's bucket changed: the held slot before, the one it selected, the swap click. */
+/** A staging swap click: the main slot, the hotbar slot, and what that hotbar slot held before it (name and count,
+ * null unknown), which a put-back brings back. */
+interface StagingSwap { slot: number, hotbar: number, held: string | null }
+
 interface Prep {
   prevQuickBar: number
   selected: number | null
-  swap: { slot: number, hotbar: number } | null
+  swap: StagingSwap | null
   at: number
   item: string
   /** Ticks since the put-back was due with an action of pf's in flight, held or not. */
@@ -187,7 +191,7 @@ interface Episode {
   /** The slot the water came from: the pickup uses its empty bucket. */
   waterSlot: number
   /** Swap made to bring a main-inventory item into the hotbar: undone after landing. */
-  swap: { slot: number, hotbar: number } | null
+  swap: StagingSwap | null
   prevQuickBar: number
   emittedStart: boolean
   emittedLethal: boolean
@@ -376,7 +380,7 @@ export class FallGuard {
     this.telling++
     try {
       // Only if the staged item is still where staging put it.
-      if (p.swap !== null && this.swapInPlace(p)) this.swap(p.swap.slot, p.swap.hotbar, true)
+      if (p.swap !== null && this.swapInPlace(p)) this.swap(p.swap.slot, p.swap.hotbar, p.swap.held)
       // Only a selection staging made, and nobody changed since.
       if (p.selected !== null && b.quickBarSlot === p.selected && p.selected !== p.prevQuickBar) b.setQuickBarSlot(p.prevQuickBar)
     } catch {} finally {
@@ -384,21 +388,25 @@ export class FallGuard {
     }
   }
 
-  /** A number-key swap click, counted until it settles. A rejected put-back (`restoring`) is warned about and kept. */
-  private swap (slot: number, hotbar: number, restoring = false): void {
+  /** A number-key swap click, counted until it settles; returns what the hotbar slot held before it. A put-back passes
+   * `restoreTo` (what it brings back): rejected, it is warned about and kept. */
+  private swap (slot: number, hotbar: number, restoreTo?: string | null): string | null {
+    const restoring = restoreTo !== undefined
+    const before = this.slotKey(36 + hotbar)
     let click: unknown
     try {
       click = this.bot.clickWindow(slot, hotbar, 2)
     } catch (err) {
-      if (restoring) this.restoreFailed(slot, hotbar, err)
+      if (restoring) this.restoreFailed(slot, hotbar, restoreTo, err)
       throw err
     }
     this.clicking++
     const settled = (): void => { this.clicking-- }
     void Promise.resolve(click).then(settled, (err: unknown) => {
       settled()
-      if (restoring) this.restoreFailed(slot, hotbar, err)
+      if (restoring) this.restoreFailed(slot, hotbar, restoreTo, err)
     })
+    return before
   }
 
   /** A slot's item by name and count (a poured bucket in place of a stack of empty ones is a change); null unknown. */
@@ -410,10 +418,12 @@ export class FallGuard {
 
   /** No retry: a click mineflayer gave up on can still land late, and a second one would undo it. Judged by the
    * slots when the server says no: mineflayer applies earlier clicks (a staging still pending) before that. */
-  private restoreFailed (slot: number, hotbar: number, err: unknown): void {
+  private restoreFailed (slot: number, hotbar: number, restoreTo: string | null, err: unknown): void {
     const stuck = this.slotKey(36 + hotbar)
-    // Both sides alike: the swap would change nothing, so nothing is stuck.
-    if (!this.disposed && stuck !== null && stuck !== this.slotKey(slot)) this.failedRestores.set(hotbar, stuck)
+    // Nothing is stuck if the slot already holds what the put-back brings (staging rejected too, or a resync), or,
+    // that unknown, if both sides are alike.
+    const fine = restoreTo !== null ? stuck === restoreTo : stuck === this.slotKey(slot)
+    if (!this.disposed && stuck !== null && !fine) this.failedRestores.set(hotbar, stuck)
     let why = 'an error'
     try { why = err instanceof Error ? err.message : String(err) } catch {}
     try {
@@ -912,8 +922,8 @@ export class FallGuard {
     // One number-key click moves it into the held hotbar slot.
     const hotbar = b.quickBarSlot ?? 0
     try {
-      this.swap(ref.slot, hotbar)
-      ep.swap = { slot: ref.slot, hotbar }
+      const held = this.swap(ref.slot, hotbar)
+      ep.swap = { slot: ref.slot, hotbar, held }
       ref.slot = 36 + hotbar
     } catch (err) {
       this.host.warn(`fall recovery could not stage ${ref.item.name}: ${String(err)}`)
@@ -981,8 +991,8 @@ export class FallGuard {
       if (!ok(s)) continue
       const hotbar = b.quickBarSlot ?? 0
       try {
-        this.swap(s, hotbar)
-        ep.swap = { slot: s, hotbar }
+        const held = this.swap(s, hotbar)
+        ep.swap = { slot: s, hotbar, held }
       } catch {}
       return
     }
@@ -1093,7 +1103,7 @@ export class FallGuard {
     ep.swap = null
     try {
       // Player-inventory slot numbers mean other slots in an open container: leave the swap then.
-      if (swap !== null && (b.currentWindow === null || b.currentWindow === undefined)) this.swap(swap.slot, swap.hotbar, true)
+      if (swap !== null && (b.currentWindow === null || b.currentWindow === undefined)) this.swap(swap.slot, swap.hotbar, swap.held)
       if (b.quickBarSlot !== ep.prevQuickBar) b.setQuickBarSlot(ep.prevQuickBar)
     } catch {}
   }
@@ -1126,8 +1136,8 @@ export class FallGuard {
     this.stagedAt = this.ticks
     try {
       const hotbar = b.quickBarSlot ?? 0
-      this.swap(ref.slot, hotbar)
-      this.prep.swap ??= { slot: ref.slot, hotbar }
+      const held = this.swap(ref.slot, hotbar)
+      this.prep.swap ??= { slot: ref.slot, hotbar, held }
     } catch {
       return 'missing'
     }

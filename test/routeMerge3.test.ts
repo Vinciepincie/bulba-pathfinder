@@ -171,6 +171,38 @@ describe('route hosting: merge review round 3', function () {
       bot.tick()
       expect(await ask(pf)).to.equal('admitted')
     })
+
+    it('staging and put-back both refused: the hotbar holds what it held before, nothing is stuck', async () => {
+      const { bot, pf, clicks, warnings } = airborne(null)
+      for (let i = 0; i < 200 && clicks.length < 1; i++) bot.tick()
+      pf.fallRecovery.mode = 'off'
+      bot.tick()
+      expect(clicks.length, 'put-back sent').to.equal(2)
+      clicks[0].settle(false)
+      clicks[1].settle(false)
+      await flush()
+      bot.entity.onGround = true
+      bot.tick()
+      expect({ code: await ask(pf), warned: warnings.length }).to.deep.equal({ code: 'admitted', warned: 1 })
+    })
+
+    it('a resync that put the slots back before the refusal is read: nothing is stuck', async () => {
+      const { bot, pf, slots, clicks } = airborne(item('stone', 36, 5))
+      for (let i = 0; i < 200 && clicks.length < 1; i++) bot.tick()
+      clicks[0].settle(true)
+      await flush()
+      pf.fallRecovery.mode = 'off'
+      bot.tick()
+      expect(clicks.length, 'put-back sent').to.equal(2)
+      // window_items in the same turn as the rejection, before its continuation runs.
+      const staged = slots[36]
+      slots[36] = slots[14]; slots[14] = staged
+      clicks[1].settle(false)
+      await flush()
+      bot.entity.onGround = true
+      bot.tick()
+      expect(await ask(pf)).to.equal('admitted')
+    })
   })
 
   describe('2 (R2): openBlock\'s click is counted whenever the open started', () => {
