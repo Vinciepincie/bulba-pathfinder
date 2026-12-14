@@ -69,7 +69,9 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   The pathfinder does not click again, since a late confirmation could still land, so the item stays in the hotbar
   unless that confirmation comes or you move it.
   A route is refused with `fall_staged` until that hotbar slot holds something other than it did when the server said
-  no (another item or count), unless the slot already holds what the put-back brings. Before, the failure was silent.
+  no (another item or count), unless the slot already holds what the put-back brings. The slot is checked on each
+  physics tick with no window open, so a route asked for before the next such tick is still refused. Before, the
+  failure was silent.
 - `allowStopSnap` no longer centres the bot into a ladder's plate or a fence post beside it.
 - A bucket staged for a planned clutch drop is put back once `fallRecovery.mode` is set to `'off'`, on the first
   tick the bot stands with free hands and no window open (the rules under Changed). Before, it stayed in hand for

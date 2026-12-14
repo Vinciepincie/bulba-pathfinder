@@ -271,4 +271,61 @@ describe('route hosting: merge review round 3, final check', function () {
       expect(await (code as unknown as Promise<string>)).to.equal('admitted')
     })
   })
+
+  describe('A5 (docs): a rejected put-back is reconciled on a later tick with no window open', () => {
+    it('the slot changed by hand: a route asked for at once is still refused, one after the next tick is not', async () => {
+      const warnings: string[] = []
+      const { bot, pf } = setup(flat(), { ...ROUTE_OPTIONS, logger: { warn: (s: string) => { warnings.push(s) } } }, new Vec3(0.5, 20, 0.5))
+      const slots: Slot[] = new Array(46).fill(null)
+      slots[14] = item('water_bucket', 14)
+      slots[36] = item('bucket', 36, 16)
+      const clicks: Array<{ slot: number, settle: (ok: boolean) => void }> = []
+      Object.assign(bot, {
+        quickBarSlot: 0,
+        currentWindow: null,
+        inventory: { slots, items: () => slots.filter(Boolean) },
+        clickWindow: async (slot: number, hb: number) => {
+          await new Promise<void>((resolve, reject) => {
+            clicks.push({
+              slot,
+              settle: (ok) => {
+                if (!ok) { reject(new Error('server refused')); return }
+                const a = slots[slot]; const b = slots[36 + hb]
+                slots[slot] = b; slots[36 + hb] = a
+                if (a !== null) a.slot = 36 + hb
+                if (b !== null) b.slot = slot
+                resolve()
+              }
+            })
+          })
+        },
+        activateItem: () => {},
+        setQuickBarSlot: () => {}
+      })
+      pf.fallRecovery.mode = 'recover'
+      bot.entity.onGround = false
+      for (let i = 0; i < 200 && clicks.length < 1; i++) bot.tick()
+      clicks[0].settle(true)
+      await flush()
+      slots[36] = item('bucket', 36)
+      pf.fallRecovery.mode = 'off'
+      bot.tick()
+      expect(clicks.length, 'put-back sent').to.equal(2)
+      clicks[1].settle(false)
+      await flush()
+      bot.entity.onGround = true
+      bot.tick()
+      expect(await ask(pf)).to.equal('fall_staged')
+      // Moved by hand: no tick yet.
+      slots[36] = item('bucket', 36, 17)
+      const atOnce = await ask(pf)
+      // A window open on the next tick: still not reconciled.
+      Object.assign(bot, { currentWindow: { id: 1 } })
+      bot.tick()
+      const windowOpen = await ask(pf)
+      Object.assign(bot, { currentWindow: null })
+      bot.tick()
+      expect({ atOnce, windowOpen, next: await ask(pf) }).to.deep.equal({ atOnce: 'fall_staged', windowOpen: 'fall_staged', next: 'admitted' })
+    })
+  })
 })
