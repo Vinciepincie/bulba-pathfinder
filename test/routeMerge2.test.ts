@@ -216,6 +216,30 @@ describe('route hosting: merge review round 2', function () {
       // jumpOnce's own press, the tick, then its own release: nothing of the brake's in between.
       expect(writes).to.deep.equal(['true', 'tick', 'false'])
     })
+
+    it('a claim the owner let go of before admission is not pf\'s after the route: the owner\'s jump stays', async () => {
+      const rb = await brakingInWater()
+      const bot = rb.bot as unknown as { waitForTicks?: (n: number) => Promise<void> }
+      const real = bot.waitForTicks
+      // The brake ends in the helper's tick; the helper then fails with jump still down (it was down before it).
+      bot.waitForTicks = async () => {
+        rb.bot.entity.velocity.set(0, rb.bot.entity.velocity.y, 0)
+        rb.tick()
+        throw new Error('the bot went away')
+      }
+      await rb.pf.jumpOnce().catch(() => {})
+      bot.waitForTicks = real
+      expect(rb.bot.controlState.jump, 'jump still down after the helper').to.equal(true)
+      // The owner lets go of jump and opens a route in the same tick; it presses jump in the route.
+      rb.bot.setControlState('jump', false)
+      await rb.pf.followRoute({ run: async () => { rb.bot.setControlState('jump', true); return { ok: true } }, step: () => null })
+      const writes: string[] = []
+      const set = rb.bot.setControlState
+      rb.bot.setControlState = (k, v) => { if (k === 'jump') writes.push(String(v)); set(k, v) }
+      rb.tick(3)
+      rb.bot.setControlState = set
+      expect({ writes, jump: rb.bot.controlState.jump }).to.deep.equal({ writes: [], jump: true })
+    })
   })
 
   describe('R6: a route asked for while fall recovery starts an episode', () => {

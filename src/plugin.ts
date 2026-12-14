@@ -2880,6 +2880,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       route = session
       // Admitted, so a climb hold left is one whose sneak was let go of: it holds nothing, and the sneak is the owner's.
       climbHold = false
+      // Likewise a float claim: leftover() saw its jump up, so a press in the route is the owner's.
+      floatJump = false
       routeStats.ticks = 0
       // The route's end marks it stale anyway: let it go now, so no block update in the route patches it.
       cachedSnapshot = null
