@@ -97,4 +97,37 @@ describe('route hosting: merge review round 3, final check', function () {
     })
   })
 
+  describe('A2: the auto-eat adapter\'s swimming jump, eatNow() failing at once', () => {
+    /** A bot afloat, the adapter loaded, an eatNow() whose eat() rejects at once, settled. */
+    async function failedEat (options: PathfinderOptions): Promise<RouteBot> {
+      const world = flat()
+      world.fill(-8, 0, -8, 24, 8, 24, WATER)
+      const rb = makeRouteBot(world, new Vec3(0.5, 2, 0.5), options)
+      Object.assign(rb.bot, { autoEat: { eat: async () => { throw new Error('no food') } } })
+      rb.bot.loadPlugin(autoEatIntegration({ checkEveryTicks: 1000 }) as unknown as (b: unknown) => void)
+      rb.tick(40)
+      await flush()
+      expect(rb.bot.controlState.jump, 'idle, nothing pressed').to.equal(false)
+      let failed = false
+      rb.bot.on('pathfinder:autoeat_failed', () => { failed = true })
+      const eating = (rb.bot as unknown as { pathfinderAutoEat: { eatNow: () => Promise<boolean> } }).pathfinderAutoEat.eatNow()
+      for (let i = 0; i < 20 && !failed; i++) {
+        rb.tick()
+        await flush()
+      }
+      expect(await eating).to.equal(false)
+      return rb
+    }
+
+    it('leaves no queued jump for a route asked for right after', async () => {
+      const rb = await failedEat(ROUTE_OPTIONS)
+      const now = await routeNow(rb)
+      expect({ code: now.code, atRun: now.atRun }).to.deep.equal({ code: 'admitted', atRun: { jump: false, queued: false } })
+    })
+
+    it('pin: on a default instance the press stays queued for the next tick, as on main', async () => {
+      const rb = await failedEat({ hitboxPrecisionFix: false, useWorkerThreads: false })
+      expect({ jump: rb.bot.controlState.jump, queued: queued(rb) }).to.deep.equal({ jump: false, queued: true })
+    })
+  })
 })

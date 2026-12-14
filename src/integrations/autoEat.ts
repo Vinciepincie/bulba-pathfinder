@@ -34,6 +34,7 @@ interface AutoEatLike {
 
 interface PathfinderLike {
   interrupt: (reason: string, options?: InterruptOptions) => Promise<{ release: () => void }>
+  routeHosting?: boolean
 }
 
 interface BotLike {
@@ -42,7 +43,8 @@ interface BotLike {
   food?: number
   health?: number
   currentWindow?: unknown
-  entity?: { isInWater?: boolean }
+  entity?: { isInWater?: boolean, position?: unknown }
+  jumpQueued?: boolean
   setControlState?: (control: string, state: boolean) => void
   on: (event: string, listener: (...args: unknown[]) => void) => unknown
   removeListener: (event: string, listener: (...args: unknown[]) => void) => unknown
@@ -155,13 +157,20 @@ export function autoEatIntegration (options: AutoEatIntegrationOptions = {}) {
       const pf = bot.pathfinder
       eating = true
       let handle: { release: () => void } | null = null
+      // The body and the queue at the press: on a hosting instance, a jump it queued that no simulation took is let go of.
+      let pressBody: unknown = null
+      let queuedBefore = false
       try {
         if (pf && typeof pf.interrupt === 'function') {
           handle = await pf.interrupt(opts.reason, { timeout: opts.waitForSafe })
         }
         // The pause leaves every control to this holder, so keep afloat while eating in water.
         swimming = handle !== null && bot.entity?.isInWater === true
-        if (swimming) bot.setControlState?.('jump', true)
+        if (swimming) {
+          pressBody = bot.entity?.position ?? null
+          queuedBefore = bot.jumpQueued === true
+          bot.setControlState?.('jump', true)
+        }
         bot.emit('pathfinder:autoeat_start')
         await ae.eat(opts.eatOptions)
         bot.emit('pathfinder:autoeat_finish')
@@ -170,7 +179,11 @@ export function autoEatIntegration (options: AutoEatIntegrationOptions = {}) {
         bot.emit('pathfinder:autoeat_failed', err)
         return false
       } finally {
-        if (swimming) bot.setControlState?.('jump', false)
+        if (swimming) {
+          bot.setControlState?.('jump', false)
+          // A route admitted once the handle is let go of would take it on its first tick (as jumpOnce on a failed wait).
+          if (pf?.routeHosting === true && !queuedBefore && pressBody !== null && bot.entity?.position === pressBody && 'jumpQueued' in bot) bot.jumpQueued = false
+        }
         swimming = false
         handle?.release()
         eating = false
