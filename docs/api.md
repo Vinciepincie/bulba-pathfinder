@@ -227,7 +227,7 @@ instance created with `routeHosting: true`. `host` (a `RouteHost`) is `{ run(sig
 called once, at once, with an `AbortSignal` and the route's number, and its promise is the route. Each admitted route
 gets the next number, 1 for the instance's first, then 2, 3 and so on, never reused; a refused call takes none.
 `followRoute` resolves with exactly what `run` resolved, and rejects with `run`'s own error. `options.signal`: aborting
-it aborts the signal `run` was given, even if an earlier listener stops the event's propagation. `null` is the same
+it aborts the signal `run` was given, even if an earlier listener stops the event's propagation. One aborted while the route opens reaches `run` already aborted. `null` is the same
 as no signal; any other value that is no `AbortSignal` is a `TypeError`, before anything opens. It is checked by its
 prototype and by `AbortSignal`'s own `aborted` getter, so a signal from another realm or a polyfill is one too; an
 object forged to pass both is not caught. A `route_end` for a thrown value leaves out `detail`
