@@ -1332,8 +1332,12 @@ describe('route hosting and clutch restoration, round two', function () {
     })
   }
 
-  it('R2 waits for the click started by a default openBlock while staged', async () => {
-    const { bot, pf, held, stage } = drop(38)
+  // Only a route-hosting instance counts openBlock's click; a default one runs openBlock as main does (round 4, F2).
+  for (const [label, options, expected] of [
+    ['R2 waits for the click started by openBlock while staged, on a hosting instance', ROUTE_OPTIONS, [[2], [2, 0]]],
+    ['R2 does not wait for the click started by a default openBlock while staged, as before', defaults, [[2, 0], [2, 0]]]
+  ] as const) it(label, async () => {
+    const { bot, pf, held, stage } = drop(38, options)
     await stage()
     let finish: (() => void) | undefined
     Object.assign(bot, {
@@ -1356,7 +1360,7 @@ describe('route hosting and clutch restoration, round two', function () {
     finish!()
     await flush()
     bot.tick()
-    expect([pending, held]).to.deep.equal([[2], [2, 0]])
+    expect([pending, held]).to.deep.equal(expected)
   })
 
   it('R3 counts calls on a replacement default instance as on a fresh default', async () => {

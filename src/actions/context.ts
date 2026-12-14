@@ -38,8 +38,7 @@ export interface ActionContext {
   approach: (pos: Vec3, reach: number, signal?: AbortSignal) => Promise<boolean>
   /** Equip through the action table, so an override of `actions.equip` covers every action. */
   equip: (item: unknown, destination?: string) => Promise<void>
-  /** A route, a staged clutch or one fall recovery may stage ('recover') may need to wait for the click inside openBlock. */
-  trackOpen?: () => boolean
-  /** A route-hosting instance: a key a failed wait left down is let go of before a route can open. */
+  /** A route-hosting instance: a key a failed wait left down is let go of, and openBlock's click is counted, before a
+   * route can open. */
   hosting?: boolean
 }

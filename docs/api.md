@@ -285,7 +285,7 @@ before `run` is called, writes nothing and clears nothing, with an error named `
 | `route_active` | A route is open |
 | `ended` | `dispose()` was called or the connection ended |
 | `aborted` | `options.signal` was already aborted |
-| `pf_busy` | A goal, a path or a solve of the pathfinder's own, a `settle`, `unstick`, `centreInCell` or `jumpOnce` still running, or a `dig`, `place`, `open` or `activate` (or a dig or door of its own walk) not yet settled, also the mineflayer call of one that was aborted. Also a call from a listener of one of its own events, such as `path_stop`, `goal_reached` or a fall event, of an inventory or held-item change that putting a staged bucket back or a recovery's end makes, or from a read fall recovery makes of the bot in its tick (a `blockAt`, the held slot), or from a callback of a search or its setup (an exclusion area, a goal, the logger, `fallRecovery.inventory`) while it runs, or from a getter `followRoute`'s own checks read: call after an `await`. An `open` is counted through mineflayer's `openBlock` only when `bot.activateBlock` is a plain writable function and the `openBlock` in use calls it before its first `await`. Counting it handles a rejection of that click, which mineflayer's `openBlock` leaves unhandled (on a default instance this happens only in `'recover'` mode or with a clutch staged; an `open` started in another mode is not counted after a switch to `'recover'`) |
+| `pf_busy` | A goal, a path or a solve of the pathfinder's own, a `settle`, `unstick`, `centreInCell` or `jumpOnce` still running, or a `dig`, `place`, `open` or `activate` (or a dig or door of its own walk) not yet settled, also the mineflayer call of one that was aborted. Also a call from a listener of one of its own events, such as `path_stop`, `goal_reached` or a fall event, of an inventory or held-item change that putting a staged bucket back or a recovery's end makes, or from a read fall recovery makes of the bot in its tick (a `blockAt`, the held slot), or from a callback of a search or its setup (an exclusion area, a goal, the logger, `fallRecovery.inventory`) while it runs, or from a getter `followRoute`'s own checks read: call after an `await`. The click mineflayer's `openBlock` starts for an `open` is counted only on a route-hosting instance, and only when `bot.activateBlock` is a plain writable function and the `openBlock` in use calls it before its first `await`. Counting it swaps in a wrapper for `bot.activateBlock` while `openBlock` runs, and handles a rejection of that click, which mineflayer's `openBlock` leaves unhandled. A default instance calls `openBlock` as before |
 | `interrupt_held` | An interrupt is held |
 | `interrupt_wanted` | An interrupt request is waiting |
 | `fall_active` | A fall is being observed or recovered |
@@ -685,8 +685,9 @@ drop saves real distance. The executor puts the bucket in hand before stepping o
 before walking on. A bucket put in hand for a drop that does not follow goes back about 5 s later, or at once in `'off'`
 mode, once the bot stands, no window is open and no exclusive interrupt is held (auto-eat's and the pathfinder's own
 actions' included). An action of the pathfinder's in flight holds it back too, but at most 5 s more, so actions run back
-to back cannot keep the bucket in hand for good. The slot held before is selected again only if staging selected
-another and that one is still selected. A partial path never ends past such a drop. The planner cannot tell a full block that
+to back cannot keep the bucket in hand for good. Without route hosting, the click mineflayer's `openBlock` starts for an
+`open` is not counted, so the put-back does not wait for one an aborted `open` left running, as before. The slot held
+before is selected again only if staging selected another and that one is still selected. A partial path never ends past such a drop. The planner cannot tell a full block that
 holds water (leaves, a top slab) from stone, so a drop onto one is planned, then refused before stepping off
 (`path_reset`, reason `'clutch_unfit'`), and the path is planned again without that landing.
 

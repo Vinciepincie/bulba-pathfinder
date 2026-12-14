@@ -205,46 +205,58 @@ describe('route hosting: merge review round 3', function () {
     })
   })
 
-  describe('2 (R2): in recover mode openBlock\'s click is counted whenever the open started', () => {
-    it('an open aborted before any staging still holds a later staging\'s put-back on a default instance in recover mode', async () => {
-      const { bot, pf, held, stage } = ledge(DEFAULT)
-      let finish: (() => void) | undefined
-      Object.assign(bot, {
-        waitForTicks: async () => {},
-        activateBlock: async () => await new Promise<void>(resolve => { finish = resolve }),
-        openBlock: async (block: unknown) => {
-          void bot.activateBlock(block)
-          return await new Promise(resolve => bot.once('windowOpen', resolve))
-        }
+  describe('2 (R2): openBlock\'s click is counted only on a route-hosting instance', () => {
+    // Default instances run openBlock as main does: a click an aborted open left running does not hold the put-back.
+    const cases = [
+      ['a hosting instance: an aborted open\'s click holds a later staging\'s put-back', ROUTE_OPTIONS, [[2], [2, 0]]],
+      ['a default instance in recover mode: the put-back does not wait for it, as before', DEFAULT, [[2, 0], [2, 0]]]
+    ] as const
+    for (const [label, options, expected] of cases) {
+      it(label, async () => {
+        const { bot, pf, held, stage } = ledge(options)
+        let finish: (() => void) | undefined
+        Object.assign(bot, {
+          waitForTicks: async () => {},
+          activateBlock: async () => await new Promise<void>(resolve => { finish = resolve }),
+          openBlock: async (block: unknown) => {
+            void bot.activateBlock(block)
+            return await new Promise(resolve => bot.once('windowOpen', resolve))
+          }
+        })
+        const ac = new AbortController()
+        const action = pf.open(new Vec3(0, 13, 0), { approach: false, signal: ac.signal }).catch((e: Error) => e.name)
+        for (let i = 0; i < 20 && finish === undefined; i++) { bot.tick(); await flush() }
+        expect(finish).to.be.a('function')
+        ac.abort()
+        expect(await action).to.equal('ActionAborted')
+        await stage()
+        expect(held).to.deep.equal([2])
+        pf.fallRecovery.mode = 'off'
+        bot.tick()
+        const pending = [...held]
+        finish!()
+        await flush()
+        bot.tick()
+        expect([pending, held]).to.deep.equal(expected)
       })
-      const ac = new AbortController()
-      const action = pf.open(new Vec3(0, 13, 0), { approach: false, signal: ac.signal }).catch((e: Error) => e.name)
-      for (let i = 0; i < 20 && finish === undefined; i++) { bot.tick(); await flush() }
-      expect(finish).to.be.a('function')
-      ac.abort()
-      expect(await action).to.equal('ActionAborted')
-      await stage()
-      expect(held).to.deep.equal([2])
-      pf.fallRecovery.mode = 'off'
-      bot.tick()
-      const pending = [...held]
-      finish!()
-      await flush()
-      bot.tick()
-      expect([pending, held]).to.deep.equal([[2], [2, 0]])
-    })
+    }
   })
 
+  /** Every fall mode on a default instance, a clutch staged or not: openBlock runs as on main 1a47089. */
+  const DEFAULT_MODES = [
+    ['observe', false], ['off', false], ['recover', false],
+    ['observe', true], ['off', true], ['recover', true]
+  ] as const
+  const modeLabel = (mode: string, staged: boolean): string => `a default instance in ${mode} mode${staged ? ', a clutch staged first' : ''}`
+
   describe('8 (R2): a rejected activation inside openBlock', () => {
-    // Policy: where the click is counted (a route-hosting instance, a clutch staged, or 'recover' mode) pf handles its
-    // rejection; elsewhere openBlock runs as mineflayer has it and a rejection it leaves is unhandled, as before.
+    // Policy: only a route-hosting instance counts the click, and so handles its rejection. A default instance leaves
+    // openBlock as mineflayer has it, and a rejection it leaves stays unhandled, as on main.
     const cases = [
-      ['a default instance in observe mode: unhandled, as before', DEFAULT, 'observe', false, false, true],
-      ['a default instance in recover mode, a clutch staged: handled', DEFAULT, 'recover', true, false, false],
-      ['a default instance in recover mode, nothing staged: handled', DEFAULT, 'recover', false, false, false],
-      ['a hosting instance: handled', ROUTE_OPTIONS, 'observe', false, false, false],
-      ['an activateBlock that handles its own click, in recover mode: no report', DEFAULT, 'recover', false, true, false]
-    ] as const
+      ...DEFAULT_MODES.map(([mode, staged]) => [`${modeLabel(mode, staged)}: unhandled, as before`, DEFAULT, mode, staged, false, true] as const),
+      ['a hosting instance: handled', ROUTE_OPTIONS, 'observe', false, false, false] as const,
+      ['an activateBlock that handles its own click, in recover mode: no report', DEFAULT, 'recover', false, true, false] as const
+    ]
     for (const [label, options, mode, staged, selfHandled, reported] of cases) {
       it(label, async () => {
         const { bot, pf, stage } = ledge(options)
@@ -285,6 +297,41 @@ describe('route hosting: merge review round 3', function () {
         expect(calls).to.be.greaterThan(0)
         expect(seen.length).to.equal(reported ? calls : 0)
         for (const r of seen) expect(r).to.equal(refused)
+      })
+    }
+  })
+
+  describe('8 (R2): a one-shot activateBlock wrapper on a default instance', () => {
+    // A plugin's wrapper that takes itself off after its first call, if it is still the bot's: it sees itself, as on main.
+    for (const [mode, staged] of DEFAULT_MODES) {
+      it(`${modeLabel(mode, staged)}: openBlock calls the bot's own function, and the wrapper takes itself off`, async () => {
+        const { bot, pf, stage } = ledge(DEFAULT)
+        if (staged) await stage()
+        pf.fallRecovery.mode = mode
+        const loose = bot as unknown as { activateBlock: (...a: unknown[]) => unknown }
+        const base = async (): Promise<void> => {}
+        let shots = 0
+        const seenInOpen: boolean[] = []
+        const oneShot = function (...a: unknown[]): unknown {
+          shots++
+          if (loose.activateBlock === oneShot) loose.activateBlock = base
+          return base(...(a as []))
+        }
+        Object.assign(bot, {
+          waitForTicks: async () => {},
+          activateBlock: oneShot,
+          openBlock: async (block: unknown) => {
+            seenInOpen.push(loose.activateBlock === oneShot)
+            void loose.activateBlock(block)
+            return await new Promise(resolve => bot.once('windowOpen', resolve))
+          }
+        })
+        const ac = new AbortController()
+        const action = pf.open(new Vec3(0, 13, 0), { approach: false, signal: ac.signal }).catch((e: Error) => e.name)
+        for (let i = 0; i < 3; i++) { bot.tick(); await flush() }
+        ac.abort()
+        await action
+        expect({ first: seenInOpen[0], shots, after: loose.activateBlock === base }).to.deep.equal({ first: true, shots: 1, after: true })
       })
     }
   })
