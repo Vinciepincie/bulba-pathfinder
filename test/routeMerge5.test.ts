@@ -232,4 +232,43 @@ describe('route hosting: merge review round 3, final check', function () {
       expect({ before, after: await ask(rb.pf), restored: bot.activateBlock === own }).to.deep.equal({ before: 'pf_busy', after: 'admitted', restored: true })
     })
   })
+
+  describe('A4 (docs): listeners of the interrupt events are not refused pf_busy', () => {
+    it('an idle instance admits a route from pathfinder:interrupt_requested; the request then waits for it', async () => {
+      const rb = makeRouteBot(flat(), new Vec3(0.5, 0, 0.5))
+      rb.tick(5)
+      await flush()
+      let finish = (): void => {}
+      let code: Promise<string> | null = null
+      rb.bot.once('pathfinder:interrupt_requested', () => {
+        code = rb.pf.followRoute({ run: async () => await new Promise<{ ok: boolean }>(resolve => { finish = () => resolve({ ok: true }) }), step: () => null })
+          .then(() => 'admitted', (err: { code?: string }) => err.code ?? String(err))
+      })
+      let granted = false
+      const asked = rb.pf.interrupt('watcher').then((h) => { granted = true; return h })
+      await flush()
+      rb.tick(3)
+      await flush()
+      const during = { route: rb.pf.openRoute !== null, granted }
+      finish()
+      expect(await (code as unknown as Promise<string>)).to.equal('admitted')
+      rb.tick(2)
+      const handle = await asked
+      handle.release()
+      expect(during).to.deep.equal({ route: true, granted: false })
+    })
+
+    it('a pathfinder:resumed listener can start a route once the last holder lets go', async () => {
+      const rb = makeRouteBot(flat(), new Vec3(0.5, 0, 0.5))
+      rb.tick(5)
+      await flush()
+      const asked = rb.pf.interrupt('watcher')
+      rb.tick(2)
+      const handle = await asked
+      let code: Promise<string> | null = null
+      rb.bot.once('pathfinder:resumed', () => { code = ask(rb.pf) })
+      handle.release()
+      expect(await (code as unknown as Promise<string>)).to.equal('admitted')
+    })
+  })
 })
