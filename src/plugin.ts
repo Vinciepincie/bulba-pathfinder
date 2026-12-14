@@ -6470,7 +6470,9 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const v = packet.velocity as { x: number, y: number, z: number } | undefined
       // In a route the velocity is the owner's: no write, mineflayer's own conversion stands.
       if (motionExact && v !== undefined && route === null) self.velocity.set(v.x, v.y, v.z)
-      guard?.onVelocity(self.velocity.x, self.velocity.y, self.velocity.z)
+      // The guard judges the server's value either way: a knock told in a route still counts after it.
+      if (motionExact && v !== undefined) guard?.onVelocity(v.x, v.y, v.z)
+      else guard?.onVelocity(self.velocity.x, self.velocity.y, self.velocity.z)
       hurtSeen = true
       // Damage on an exempt landing indicates the server uses the older fall rule.
       if (spared > 0) {

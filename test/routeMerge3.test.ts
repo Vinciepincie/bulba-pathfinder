@@ -356,6 +356,23 @@ describe('route hosting: merge review round 3', function () {
       await going
       expect({ outside, inside }).to.deep.equal({ outside: [0.25, 0.375, 0], inside: [0, 0, 0] })
     })
+
+    it('a knock told inside a route is still heard as one by fall recovery after it', async () => {
+      const { bot, pf, client } = lpBot()
+      const causes: string[] = []
+      bot.on('pathfinder:fall_start', (info: { cause: string }) => { causes.push(info.cause) })
+      const h = host()
+      const going = pf.followRoute(h)
+      await flush()
+      client.emit('entity_velocity', { entityId: 7, velocity: { x: 0.25, y: 0.375, z: 0 } })
+      h.finish()
+      await going
+      bot.entity.position.set(0.5, 20, 0.5)
+      bot.entity.velocity.set(0.25, -0.2, 0)
+      bot.entity.onGround = false
+      for (let i = 0; i < 3 && causes.length === 0; i++) bot.tick()
+      expect(causes).to.deep.equal(['knockback'])
+    })
   })
 
   describe('5 (R7): the eager goal check in setGoal is a search callback', () => {
