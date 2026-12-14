@@ -231,9 +231,9 @@ export class FallGuard {
   private telling = 0
   /** Swap clicks not settled yet. */
   private clicking = 0
-  /** Per hotbar slot, a put-back click the server rejected: what the slot held then and what the click would have
-   * brought. Routes wait until the slot holds something else. */
-  private readonly failedRestores = new Map<number, { stuck: string | null, previous: string | null }>()
+  /** Per hotbar slot, a put-back click the server rejected: what the slot held when it said no (name and count).
+   * Routes wait until the slot holds something else. */
+  private readonly failedRestores = new Map<number, string>()
 
   constructor (private readonly host: GuardHost) {
     this.bot = host.bot as unknown as BotLike
@@ -386,38 +386,47 @@ export class FallGuard {
 
   /** A number-key swap click, counted until it settles. A rejected put-back (`restoring`) is warned about and kept. */
   private swap (slot: number, hotbar: number, restoring = false): void {
-    const slots = this.bot.inventory?.slots
-    const at = restoring ? { stuck: slots?.[36 + hotbar]?.name ?? null, previous: slots?.[slot]?.name ?? null } : null
     let click: unknown
     try {
       click = this.bot.clickWindow(slot, hotbar, 2)
     } catch (err) {
-      if (at !== null) this.restoreFailed(hotbar, at, err)
+      if (restoring) this.restoreFailed(slot, hotbar, err)
       throw err
     }
     this.clicking++
     const settled = (): void => { this.clicking-- }
     void Promise.resolve(click).then(settled, (err: unknown) => {
       settled()
-      if (at !== null) this.restoreFailed(hotbar, at, err)
+      if (restoring) this.restoreFailed(slot, hotbar, err)
     })
   }
 
-  /** No retry: a click mineflayer gave up on can still land late, and a second one would undo it. */
-  private restoreFailed (hotbar: number, at: { stuck: string | null, previous: string | null }, err: unknown): void {
-    if (!this.disposed && at.stuck !== at.previous) this.failedRestores.set(hotbar, at)
+  /** A slot's item by name and count (a poured bucket in place of a stack of empty ones is a change); null unknown. */
+  private slotKey (slot: number): string | null {
+    const it = this.bot.inventory?.slots?.[slot]
+    if (it === undefined) return null
+    return it === null ? '' : `${it.name}x${String(it.count)}`
+  }
+
+  /** No retry: a click mineflayer gave up on can still land late, and a second one would undo it. Judged by the
+   * slots when the server says no: mineflayer applies earlier clicks (a staging still pending) before that. */
+  private restoreFailed (slot: number, hotbar: number, err: unknown): void {
+    const stuck = this.slotKey(36 + hotbar)
+    // Both sides alike: the swap would change nothing, so nothing is stuck.
+    if (!this.disposed && stuck !== null && stuck !== this.slotKey(slot)) this.failedRestores.set(hotbar, stuck)
     let why = 'an error'
     try { why = err instanceof Error ? err.message : String(err) } catch {}
     try {
-      this.host.warn(`fall recovery could not put ${at.stuck ?? 'an item'} back from hotbar slot ${hotbar}: ${why}; routes wait until that slot changes`)
+      const name = this.bot.inventory?.slots?.[36 + hotbar]?.name ?? 'an item'
+      this.host.warn(`fall recovery could not put ${name} back from hotbar slot ${hotbar}: ${why}; routes wait until that slot changes`)
     } catch {}
   }
 
   /** A late confirmation, or anyone moving the item, changes the slot: the hotbar is known again. */
   private reconcileRestores (): void {
-    for (const [hotbar, at] of this.failedRestores) {
-      const item = this.bot.inventory?.slots?.[36 + hotbar]
-      if (item !== undefined && (item?.name ?? null) !== at.stuck) this.failedRestores.delete(hotbar)
+    for (const [hotbar, stuck] of this.failedRestores) {
+      const now = this.slotKey(36 + hotbar)
+      if (now !== null && now !== stuck) this.failedRestores.delete(hotbar)
     }
   }
 
