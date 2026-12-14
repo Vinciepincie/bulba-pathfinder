@@ -204,6 +204,35 @@ describe('route hosting: merge review round 4', function () {
       expect({ sameTurn, later }).to.deep.equal({ sameTurn: { code: 'pf_busy' }, later: { code: 'admitted', jumpAfter: true } })
     })
 
+    it('an open run inline in a withInterrupt: its resync cleanup comes before the new instance\'s route', async () => {
+      const { bot, pf } = setup(flat())
+      let pressed = false
+      const set = bot.setControlState.bind(bot)
+      bot.setControlState = (k: never, v: boolean) => {
+        if (k === 'jump' && v) pressed = true
+        set(k, v)
+      }
+      Object.assign(bot, {
+        waitForTicks: async (n: number) => { if (n === 1 && pressed) await new Promise(() => {}) },
+        activateBlock: async () => {},
+        openBlock: async () => await new Promise(() => {})
+      })
+      let opening: Promise<string | null> = Promise.resolve(null)
+      const held = pf.withInterrupt('caller', async () => {
+        opening = pf.open(new Vec3(1, -1, 0), { approach: false, windowTimeout: 5 }).then(() => null, (e: Error) => e.name)
+        await opening
+      }).catch(() => {})
+      for (let i = 0; i < 400 && !pressed; i++) { bot.tick(); await new Promise(resolve => setTimeout(resolve, 1)) }
+      expect(pressed, 'the resync pressed jump').to.equal(true)
+      const pf2 = reinstall(bot, pf)
+      const sameTurn = await askHolding(bot, pf2)
+      await opening
+      await held
+      await flush()
+      const later = await askHolding(bot, pf2)
+      expect({ sameTurn, later }).to.deep.equal({ sameTurn: { code: 'pf_busy' }, later: { code: 'admitted', jumpAfter: true } })
+    })
+
     it('a swap click of fall recovery\'s not yet answered (1.16.5 and older): routes wait for it', async () => {
       const { bot, pf } = setup(flat(), ROUTE_OPTIONS, new Vec3(0.5, 20, 0.5))
       const slots: Slot[] = new Array(46).fill(null)
