@@ -1254,8 +1254,14 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       // Queueing behind the caller's own hold would wait forever. No one holds one in a route: that mark is stale.
       if (holding.getStore() === true && route === null) {
         if (signal.aborted) throw abortedWaiting()
-        // Counted like a queued one, so a dispose leaves it to the bot too.
-        return await counted(fn())
+        // Counted like a queued one, before fn starts: its synchronous start can reach a listener that disposes.
+        let settle = (): void => {}
+        counted(new Promise<void>(resolve => { settle = resolve }))
+        try {
+          return await fn()
+        } finally {
+          settle()
+        }
       }
       let started = false
       const start = async (): Promise<T> => {

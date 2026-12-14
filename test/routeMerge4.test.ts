@@ -151,14 +151,14 @@ describe('route hosting: merge review round 4', function () {
   })
 
   describe('F3: work a disposed instance left running holds a replacement instance\'s routes', () => {
-    /** A route asked for on `pf` whose run presses jump and records it; settled at once. */
-    async function askHolding (bot: DriveableBot, pf: Pathfinder): Promise<{ code: string, jumpAfter?: boolean }> {
+    /** A route asked for on `pf` whose run presses `key` (jump by default) and records it; settled at once. */
+    async function askHolding (bot: DriveableBot, pf: Pathfinder, key: 'jump' | 'sneak' = 'jump'): Promise<{ code: string, jumpAfter?: boolean }> {
       let finish = (): void => {}
       let ran = false
       const going = pf.followRoute({
         run: async () => {
           ran = true
-          bot.setControlState('jump', true)
+          bot.setControlState(key, true)
           await new Promise<void>(resolve => { finish = resolve })
           return { ok: true }
         },
@@ -167,9 +167,9 @@ describe('route hosting: merge review round 4', function () {
       if (!ran) return { code: await going }
       // The old instance's late work, if any, runs now: inside the route.
       for (let i = 0; i < 5; i++) await flush()
-      const jumpAfter = (bot.controlState as unknown as Record<string, boolean>).jump
+      const jumpAfter = (bot.controlState as unknown as Record<string, boolean>)[key]
       finish()
-      bot.setControlState('jump', false)
+      bot.setControlState(key, false)
       return { code: await going, jumpAfter }
     }
 
@@ -231,6 +231,34 @@ describe('route hosting: merge review round 4', function () {
       await flush()
       const later = await askHolding(bot, pf2)
       expect({ sameTurn, later }).to.deep.equal({ sameTurn: { code: 'pf_busy' }, later: { code: 'admitted', jumpAfter: true } })
+    })
+
+    it('an open run inline in a withInterrupt is counted before its synchronous start (closeWindow reinstalls)', async () => {
+      const { bot, pf } = setup(flat())
+      let pf2: Pathfinder | null = null
+      let sameTurn: Promise<{ code: string, jumpAfter?: boolean }> | null = null
+      Object.assign(bot, {
+        currentWindow: { id: 1 },
+        // mineflayer's closeWindow emits windowClose synchronously; a listener there disposes and reinstalls.
+        closeWindow: () => {
+          Object.assign(bot, { currentWindow: null })
+          pf2 = reinstall(bot, pf)
+          sameTurn = askHolding(bot, pf2, 'sneak')
+        },
+        waitForTicks: async () => {},
+        activateBlock: async () => {},
+        openBlock: async () => await new Promise(() => {})
+      })
+      const held = pf.withInterrupt('caller', async () => {
+        await pf.open(new Vec3(1, -1, 0), { approach: false, windowTimeout: 5, retries: 1 }).catch(() => {})
+      }).catch(() => {})
+      for (let i = 0; i < 400 && sameTurn === null; i++) { bot.tick(); await new Promise(resolve => setTimeout(resolve, 1)) }
+      expect(sameTurn, 'closeWindow ran').to.not.equal(null)
+      const first = await (sameTurn as unknown as Promise<{ code: string, jumpAfter?: boolean }>)
+      await held
+      await flush()
+      const later = await askHolding(bot, pf2 as unknown as Pathfinder, 'sneak')
+      expect({ first, later }).to.deep.equal({ first: { code: 'pf_busy' }, later: { code: 'admitted', jumpAfter: true } })
     })
 
     it('a jumpOnce whose tick wait a dispose ends: its cleanup comes before the new instance\'s route', async () => {
