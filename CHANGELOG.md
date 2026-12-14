@@ -23,7 +23,7 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
     number, told on a microtask after the ticks they come from. A listener that throws is warned about.
   - `bot.pathfinder.routeHosting` tells whether an instance allows it.
   - After a `dispose()`, a new route-hosting instance on the same bot refuses routes (`pf_busy`) until the old
-    instance's actions and fall recovery swap clicks have settled.
+    instance's actions, helpers and fall recovery swap clicks have settled.
   - On a route-hosting instance a pause writes nothing unless the pathfinder has something of its own to stop, and a
     brake in water ends once the drift is gone (in a current, once a movement key is pressed).
   - Types `RouteHost`, `RouteStepInfo`, `RouteRunResult`, `FollowRouteOptions`, `RouteRefusedError`,

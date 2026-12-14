@@ -302,11 +302,12 @@ Stop any goal, end pending actions and interrupts, remove every listener and tak
 route still open, the [auto-eat adapter](#auto-eat) takes no bite until that route has closed: no automatic one, also
 from an adapter loaded after the dispose, and `eatNow()` resolves `false` without eating.
 
-A new route-hosting instance on the same bot refuses routes with `pf_busy` until the disposed one's actions and fall
-recovery swap clicks have settled. Two things it cannot see: the click inside `openBlock` of an `open` on an instance
-without route hosting, and a jump the old instance pressed on its last tick, which mineflayer keeps queued until the
-next physics tick. After a dispose, wait for the old instance's actions to settle and for one physics tick before a new
-instance hosts a route.
+A new route-hosting instance on the same bot refuses routes with `pf_busy` until the disposed one's actions (also
+those run inside a `withInterrupt`), helpers (`settle`, `unstick`, `centreInCell`, `jumpOnce`) and fall recovery
+swap clicks have settled. What it cannot see: the click inside `openBlock` of an `open` on an instance without route
+hosting, a key that such an instance's failed wait left down, and a jump the old instance pressed on its last tick,
+which mineflayer keeps queued until the next physics tick. After a dispose, wait for the old instance's actions to
+settle, let go of any key you do not mean to hold, and wait one physics tick before a new instance hosts a route.
 
 #### bot.pathfinder.isMoving(), isMining(), isBuilding()
 

@@ -894,6 +894,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     pf.findNearestOpenStandable = (radius?: number) => geometry.findNearestOpenStandable(bot, radius)
     /** Public helpers still running. Each writes keys until it settles, so no route opens over one. */
     let helping = 0
+    /** Each running helper's end, after its cleanup: a dispose leaves them to the bot (leaveBehind). */
+    const helpers = new Set<Promise<void>>()
     /** `failed` lets go of what a failed helper may have left down. Only a hosting instance counts or wraps: a default
      * one returns the helper's own promise, as before route hosting. */
     function helper<T> (what: string, run: () => Promise<T>, failed?: () => void): Promise<T> {
@@ -901,8 +903,13 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (route !== null) return Promise.reject(routeRefusedError('route_active', what))
       // A float jump pf pressed stays its claim: only a helper that let go of jump ends it (settled).
       helping++
+      let ended = (): void => {}
+      const end = new Promise<void>(resolve => { ended = resolve })
+      helpers.add(end)
       const settled = (): void => {
         helping--
+        helpers.delete(end)
+        ended()
         if (floatJump && (bot.controlState as unknown as Record<string, boolean>).jump !== true) floatJump = false
       }
       // Counted on a promise of its own: one the caller drops still rejects unhandled, as before.
@@ -6551,6 +6558,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       disposed = true
       // Their cleanup can still write: a replacement instance on this bot opens no route until they settle.
       for (const p of inFlight) leaveBehind(bot, p)
+      for (const h of helpers) leaveBehind(bot, h)
       for (const c of guard?.pendingClicks() ?? []) leaveBehind(bot, c)
       guard?.dispose()
       if (ended === null) ended = 'disposed'

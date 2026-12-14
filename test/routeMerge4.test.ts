@@ -233,6 +233,20 @@ describe('route hosting: merge review round 4', function () {
       expect({ sameTurn, later }).to.deep.equal({ sameTurn: { code: 'pf_busy' }, later: { code: 'admitted', jumpAfter: true } })
     })
 
+    it('a jumpOnce whose tick wait a dispose ends: its cleanup comes before the new instance\'s route', async () => {
+      const { bot, pf } = setup(flat())
+      Object.assign(bot, { waitForTicks: async () => await new Promise(() => {}) })
+      const jumping = pf.jumpOnce().then(() => null, (e: Error) => e.name)
+      await flush()
+      expect(bot.controlState.jump, 'jumpOnce pressed jump').to.equal(true)
+      const pf2 = reinstall(bot, pf)
+      const sameTurn = await askHolding(bot, pf2)
+      expect(await jumping, 'the dispose ended the wait').to.not.equal(null)
+      await flush()
+      const later = await askHolding(bot, pf2)
+      expect({ sameTurn, later }).to.deep.equal({ sameTurn: { code: 'pf_busy' }, later: { code: 'admitted', jumpAfter: true } })
+    })
+
     it('a swap click of fall recovery\'s not yet answered (1.16.5 and older): routes wait for it', async () => {
       const { bot, pf } = setup(flat(), ROUTE_OPTIONS, new Vec3(0.5, 20, 0.5))
       const slots: Slot[] = new Array(46).fill(null)
