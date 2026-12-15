@@ -428,19 +428,25 @@ describe('route hosting: merge review round 2', function () {
       return { bot, pf, dig }
     }
 
+    /** Mineflayer's dig on a column that is gone: FINISH sent and target cleared in 10 ms, its block update listener
+     * left waiting, the promise never settling. */
+    function lostDig (bot: DriveableBot): (block: { position: Vec3 }) => Promise<void> {
+      const b = bot as unknown as { targetDigBlock: unknown, lastDigTime: unknown }
+      b.targetDigBlock = null
+      b.lastDigTime = null
+      return (block) => {
+        bot.on(`blockUpdate:${block.position.toString()}` as never, (() => {}) as never)
+        b.targetDigBlock = block
+        setTimeout(() => { b.targetDigBlock = null; b.lastDigTime = performance.now() }, 10)
+        return new Promise(() => {})
+      }
+    }
+
     it('lets the count go once mineflayer has finished the dig and holds no target, so routes are admitted', async () => {
       const { bot, pf, dig } = await digThenAsk((bot) => {
-        const b = bot as unknown as { targetDigBlock: unknown, lastDigTime: unknown }
-        b.targetDigBlock = null
-        b.lastDigTime = null
         Object.assign(bot, {
-          // FINISH sent and target cleared, but the block update never comes: the raw promise never settles.
-          dig: (block: unknown) => {
-            b.targetDigBlock = block
-            setTimeout(() => { b.targetDigBlock = null; b.lastDigTime = performance.now() }, 10)
-            return new Promise(() => {})
-          },
-          stopDigging: () => { if (!b.targetDigBlock) /* nothing left to cancel */ return },
+          dig: lostDig(bot),
+          stopDigging: () => {},
           digTime: () => 10
         })
       })
@@ -448,25 +454,67 @@ describe('route hosting: merge review round 2', function () {
         .to.deep.equal({ dig: 'DigFailed: timed out', running: false, how: 'admitted' })
     })
 
-    it('a foreign dig its start cancelled settles nothing: the count still goes once mineflayer is done', async () => {
+    it('a foreign dig its start cancelled settles nothing, of another block or of the same: the count still goes', async () => {
+      const out: unknown[] = []
+      for (const at of [new Vec3(5, 0, 5), new Vec3(1, 0, 0)]) {
+        const { bot, pf, dig } = await digThenAsk((bot) => {
+          const raw = lostDig(bot)
+          Object.assign(bot, {
+            dig: (block: { position: Vec3 }) => {
+              // Another consumer's dig, cancelled by this start.
+              bot.emit('diggingAborted', { position: at })
+              return raw(block)
+            },
+            stopDigging: () => {},
+            digTime: () => 10
+          })
+        })
+        out.push({ dig, running: reach.opsRunning(bot), how: await ask(pf) })
+      }
+      expect(out).to.deep.equal([
+        { dig: 'DigFailed: timed out', running: false, how: 'admitted' },
+        { dig: 'DigFailed: timed out', running: false, how: 'admitted' }
+      ])
+    })
+
+    it('keeps counting a bot.dig wrapper that has not started this dig yet while a foreign dig ends', async () => {
+      let go: () => void = () => {}
       const { bot, pf, dig } = await digThenAsk((bot) => {
+        const raw = lostDig(bot)
         const b = bot as unknown as { targetDigBlock: unknown, lastDigTime: unknown }
-        b.targetDigBlock = null
-        b.lastDigTime = null
         Object.assign(bot, {
-          dig: (block: unknown) => {
-            // Another consumer's dig elsewhere, cancelled by this start.
-            bot.emit('diggingAborted', { position: new Vec3(5, 0, 5) })
-            b.targetDigBlock = block
-            setTimeout(() => { b.targetDigBlock = null; b.lastDigTime = performance.now() }, 10)
-            return new Promise(() => {})
+          // Queued behind another plugin's dig, which ends elsewhere meanwhile.
+          dig: async (block: { position: Vec3 }) => {
+            b.targetDigBlock = { position: new Vec3(5, 0, 5) }
+            setTimeout(() => {
+              b.targetDigBlock = null
+              b.lastDigTime = performance.now()
+              bot.emit('diggingCompleted', { position: new Vec3(5, 0, 5) })
+            }, 10)
+            await new Promise<void>(resolve => { go = resolve })
+            return await raw(block)
           },
           stopDigging: () => {},
           digTime: () => 10
         })
       })
       expect({ dig, running: reach.opsRunning(bot), how: await ask(pf) })
-        .to.deep.equal({ dig: 'DigFailed: timed out', running: false, how: 'admitted' })
+        .to.deep.equal({ dig: 'DigFailed: timed out', running: true, how: 'pf_busy' })
+      go()
+    })
+
+    it('keeps counting a bot.dig wrapper whose mineflayer dig is of another block', async () => {
+      const { bot, pf, dig } = await digThenAsk((bot) => {
+        const raw = lostDig(bot)
+        Object.assign(bot, {
+          // Re-aimed: digs the block under its cursor instead.
+          dig: async () => await raw({ position: new Vec3(2, 0, 0) }),
+          stopDigging: () => {},
+          digTime: () => 10
+        })
+      })
+      expect({ dig, running: reach.opsRunning(bot), how: await ask(pf) })
+        .to.deep.equal({ dig: 'DigFailed: timed out', running: true, how: 'pf_busy' })
     })
 
     it('with mineflayer\'s own digging plugin: no packet after the release, and routes are admitted', async () => {

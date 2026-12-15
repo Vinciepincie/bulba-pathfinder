@@ -212,26 +212,20 @@ async function swingWatched (
   const bot = ctx.bot
   const from = bot.entity.position.clone()
   let aborted: string | null = null
-  const digState = bot as unknown as { targetDigBlock?: unknown, lastDigTime?: unknown }
+  const digState = bot as unknown as { targetDigBlock?: unknown, listeners?: (e: string) => unknown[] }
   // A hosting instance only: a default one reads none of this, as on main.
-  let watching = ctx.hosting === true
-  let lastDigBefore: unknown = null
-  try { if (watching) lastDigBefore = digState.lastDigTime } catch { watching = false }
+  const watching = ctx.hosting === true
   let release: () => void = () => {}
-  // Mineflayer's own dig settled: a wrapper around it can still write, so only the call's settling counts then.
-  let settled = false
-  // Only this dig's block: starting it cancels another consumer's dig, whose diggingAborted settles nothing here.
-  const onSettled = (b: unknown): void => {
-    try {
-      const at = (b as { position?: Vec3 } | null)?.position
-      if (at != null && pos.equals(at)) settled = true
-    } catch { /* not ours */ }
-  }
-  // Mineflayer sent FINISH or CANCEL, holds no target and its dig never settled: nothing can write for it any more.
+  // Mineflayer's dig of this block listens here until the block turns to air; a cancel removes the listener.
+  const updateEvent = `blockUpdate:${pos.toString()}`
+  let before: unknown[] | null = null
+  // A dig of this block started since this call holds no target and still waits for its update: mineflayer sent
+  // FINISH and its dig never settles, so a wrapper awaiting it writes nothing more.
   const releaseIfSpent = (): void => {
-    if (!watching || settled) return
+    const was = before
+    if (was === null) return
     try {
-      if (digState.targetDigBlock == null && digState.lastDigTime !== lastDigBefore) release()
+      if (digState.targetDigBlock == null && (digState.listeners?.(updateEvent) ?? []).some(l => !was.includes(l))) release()
     } catch { /* a throwing accessor: stays counted */ }
   }
 
@@ -278,8 +272,7 @@ async function swingWatched (
   try {
     ctx.pacer.noteAction(bot.heldItem?.name ?? null)
     if (watching) {
-      bot.on('diggingCompleted', onSettled)
-      bot.on('diggingAborted', onSettled)
+      try { before = [...(digState.listeners?.(updateEvent) ?? [])] } catch { /* stays counted */ }
     }
     const swing = ctx.rawDig(block, true, face)
     // Counted (opsRunning) until it settles or mineflayer is done with it: an unloaded chunk never settles it.
@@ -294,10 +287,6 @@ async function swingWatched (
   } finally {
     clearInterval(watch)
     bot.removeListener('forcedMove', onForcedMove)
-    if (watching) {
-      bot.removeListener('diggingCompleted', onSettled)
-      bot.removeListener('diggingAborted', onSettled)
-    }
     options.signal?.removeEventListener('abort', onAbortSignal)
     if (original) (block as { digTime: (...a: unknown[]) => number }).digTime = original
   }
