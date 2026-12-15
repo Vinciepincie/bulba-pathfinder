@@ -1129,7 +1129,9 @@ export class FallGuard {
       else if (swap !== null) {
         // Slot numbers mean other slots under a window: kept as a staging, put back once it closes (undoPrep),
         // ahead of a staging still pending.
-        const keep = this.slotKey(36 + swap.hotbar)
+        const now = this.slotKey(36 + swap.hotbar)
+        // A swap not landed yet keeps what the main slot would bring: one lost for good is then never reversed.
+        const keep = now !== null && now === swap.held ? this.slotKey(swap.slot) : now
         const item = b.inventory?.slots?.[36 + swap.hotbar]?.name ?? ''
         this.prep = { prevQuickBar: ep.prevQuickBar, selected: null, swap, at: this.ticks - PREP_TICKS - 1, item, actionWait: 0, keep, next: this.prep }
       }

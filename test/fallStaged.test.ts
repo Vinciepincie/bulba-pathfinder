@@ -365,6 +365,31 @@ describe('a clutch staged for a planned drop, then fall recovery off', () => {
     expect({ staged: moved.guard.staged(), writes: moved.writes }).to.deep.equal({ staged: false, writes: [] })
   })
 
+  it('never reverses a recovery\'s swap under a window that did not land, and puts back one that lands late', () => {
+    /** A recovery's swap of water from slot 14 into empty held slot 0, its click not applied, ended under a window. */
+    const unlanded = (): Rig => {
+      const r = rig([[14, 'water_bucket']])
+      r.tick(2)
+      r.bot.currentWindow = {}
+      const g = r.guard as unknown as { restoreInventory: (ep: unknown) => void }
+      g.restoreInventory({ swap: { slot: 14, hotbar: 0, held: '' }, prevQuickBar: 0 })
+      r.bot.currentWindow = null
+      return r
+    }
+    const lost = unlanded()
+    lost.tick(3)
+    expect({ staged: lost.guard.staged(), writes: lost.writes, at14: lost.slot(14), at36: lost.slot(36) })
+      .to.deep.equal({ staged: false, writes: [], at14: 'water_bucket', at36: null })
+    // Applied after the window closed (1.16.5 and older): the swap is put back.
+    const late = unlanded()
+    const slots = late.bot.inventory.slots
+    slots[36] = slots[14]
+    slots[14] = null
+    late.tick()
+    expect({ staged: late.guard.staged(), writes: late.writes, at14: late.slot(14), at36: late.slot(36) })
+      .to.deep.equal({ staged: false, writes: ['click 14 0 2'], at14: 'water_bucket', at36: null })
+  })
+
   it('keeps a recovery\'s swap under a window ahead of a staging still pending, and puts both back in turn', () => {
     // A bucket staged into held slot 0, then a knockback whose recovery swapped hay from slot 15 over it.
     const r = staged([[14, 'water_bucket'], [15, 'hay_block']])
