@@ -381,6 +381,33 @@ describe('a clutch staged for a planned drop, then fall recovery off', () => {
       .to.deep.equal({ staged: false, writes: ['click 15 0 2', 'click 14 0 2'], at14: 'water_bucket', at15: 'hay_block', at36: null })
   })
 
+  it('a clutch staging puts a recovery\'s kept swap back first, never adopts it, and is put back itself', async () => {
+    // A recovery swapped water from slot 14 over the pickaxe, poured it, and ended under a window.
+    const r = rig([[14, 'water_bucket'], [15, 'water_bucket'], [36, 'diamond_pickaxe']])
+    r.tick(2)
+    await r.bot.clickWindow(14, 0, 2)
+    r.bot.inventory.slots[36] = new Item(id('bucket'), 1)
+    r.bot.currentWindow = {}
+    const g = r.guard as unknown as { restoreInventory: (ep: unknown) => void }
+    g.restoreInventory({ swap: { slot: 14, hotbar: 0, held: 'diamond_pickaxex1' }, prevQuickBar: 0 })
+    r.bot.currentWindow = null
+    // An action of pf's in flight holds the put-back on the tick; the executor reaches a clutch edge.
+    r.state.acting = true
+    r.tick()
+    r.writes.length = 0
+    const first = r.guard.prepareClutch()
+    await Promise.all(r.guard.pendingClicks())
+    const second = r.guard.prepareClutch()
+    expect({ first, second, writes: r.writes, at36: r.slot(36) })
+      .to.deep.equal({ first: 'staging', second: 'staging', writes: ['click 14 0 2', 'click 15 0 2'], at36: 'water_bucket' })
+    // No drop follows: the staging goes back too.
+    r.state.acting = false
+    r.writes.length = 0
+    r.tick(101)
+    expect({ staged: r.guard.staged(), writes: r.writes, at14: r.slot(14), at15: r.slot(15), at36: r.slot(36) })
+      .to.deep.equal({ staged: false, writes: ['click 15 0 2'], at14: 'bucket', at15: 'water_bucket', at36: 'diamond_pickaxe' })
+  })
+
   describe('pins', () => {
     it('pin: nothing is put back while the body is not supported', () => {
       const r = staged([[14, 'water_bucket']])

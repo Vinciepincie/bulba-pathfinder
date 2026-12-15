@@ -636,7 +636,7 @@ Hotbar and offhand items are used directly. An item in the main inventory is swa
 click while falling, and swapped back after; with a container window open, only the hotbar and offhand are used. If a
 window is open when the recovery ends, the swap back waits until it closes and the hands are free, and happens only if
 the hotbar slot still holds what it held then; until then routes are refused with `fall_staged`. A clutch staging still
-pending is put back after it. A totem in the hotbar is held when no plan survives (`equipTotem`).
+pending is put back after it, and a new one puts it back first. A totem in the hotbar is held when no plan survives (`equipTotem`).
 
 ### Options
 

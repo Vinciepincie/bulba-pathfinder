@@ -395,7 +395,10 @@ export class FallGuard {
     this.telling++
     try {
       // Only if the staged item is still where staging put it.
-      if (p.swap !== null && this.swapInPlace(p)) this.swap(p.swap.slot, p.swap.hotbar, p.swap.held)
+      if (p.swap !== null && this.swapInPlace(p)) {
+        this.swap(p.swap.slot, p.swap.hotbar, p.swap.held)
+        if (p.keep !== undefined) this.keptAt = this.ticks
+      }
       // Only a selection staging made, and nobody changed since.
       if (p.selected !== null && b.quickBarSlot === p.selected && p.selected !== p.prevQuickBar) b.setQuickBarSlot(p.prevQuickBar)
     } catch {} finally {
@@ -580,6 +583,8 @@ export class FallGuard {
   private begin (cause: FallCause, clutchTarget: { x: number, y: number, z: number } | null): void {
     const placeholder: FallChoice = { kind: 'none', item: null, breaker: null, landing: { x: 0, y: 0, z: 0, medium: 'unknown' }, loss: NaN, healthAfter: NaN, windowTicks: 0, failLoss: NaN }
     const recover = this.host.options.mode === 'recover'
+    // A planned drop takes its own staging, never a recovery's kept swap (keep-prep): that one waits its turn.
+    const own = cause === 'planned' && this.prep !== null && this.prep.keep === undefined ? this.prep : null
     // The controls are taken only once a prediction shows the landing hurts (act): a harmless knock
     // must not cancel eating or digging, nor reset the path.
     const owning = false
@@ -602,8 +607,8 @@ export class FallGuard {
       clutchedWater: null,
       waterSlot: -1,
       // A planned drop staged its bucket before the fall: that staging is undone with the episode.
-      swap: cause === 'planned' ? this.prep?.swap ?? null : null,
-      prevQuickBar: cause === 'planned' && this.prep !== null ? this.prep.prevQuickBar : this.bot.quickBarSlot ?? 0,
+      swap: own?.swap ?? null,
+      prevQuickBar: own !== null ? own.prevQuickBar : this.bot.quickBarSlot ?? 0,
       emittedStart: false,
       emittedLethal: false,
       lastSearch: -100,
@@ -617,7 +622,7 @@ export class FallGuard {
       userPick: undefined
     }
     this.episode = ep
-    if (cause === 'planned') this.prep = null
+    if (own !== null) this.prep = null
     trace(`begin #${ep.id} ${cause} at ${this.bot.entity.position.toString()} v ${this.bot.entity.velocity.toString()} fd ${this.fallDistance.toFixed(2)}`)
     this.step(ep)
   }
@@ -1145,6 +1150,13 @@ export class FallGuard {
     if (!this.clutchAvailable()) return 'missing'
     const b = this.bot
     const ref = this.refs(null).filter(r => r.kind === 'water').sort((x, y) => x.cost - y.cost)[0]
+    // A recovery's swap still kept (keep-prep) goes back first, and the staging waits for that click to land.
+    let putBack = false
+    while (this.prep?.keep !== undefined && !this.windowOpen()) {
+      this.undoPrep()
+      putBack = true
+    }
+    if (putBack || this.prep?.keep !== undefined || (this.clicking > 0 && this.ticks - this.keptAt <= PREP_TICKS)) return 'staging'
     const h = handFor(ref.slot)
     this.prep ??= { prevQuickBar: b.quickBarSlot ?? 0, selected: null, swap: null, at: this.ticks, item: ref.item.name, actionWait: 0 }
     this.prep.at = this.ticks
@@ -1169,6 +1181,8 @@ export class FallGuard {
   }
 
   private stagedAt = -100
+  /** The tick a keep-prep's put-back was clicked: a staging waits for that click to settle. */
+  private keptAt = -1000
   /** What staging a planned drop's bucket changed, undone if no drop follows (PREP_TICKS) or after it. */
   private prep: Prep | null = null
   /** The guard tick the predictor's world memo was last reset on. */

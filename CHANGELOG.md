@@ -68,7 +68,7 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   - A fall recovery that ends with a window open keeps its swap the same way: once the window closes and the hands
     are free it swaps back, if the hotbar slot still holds what it held when the recovery ended. Before, the swap was
     dropped and the item stayed in the hotbar. A clutch staging still pending then is put back after it, last in
-    first out.
+    first out. A clutch staging made while it waits puts it back first and never takes it over.
 
 ### Fixed
 
