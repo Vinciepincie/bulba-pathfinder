@@ -645,7 +645,12 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         bot.setControlState('left', false)
         bot.setControlState('right', false)
         bot.setControlState('sprint', false)
-        if (k.sneak !== undefined) bot.setControlState('sneak', k.sneak)
+        if (k.sneak !== undefined) {
+          const was = cs.sneak === true
+          bot.setControlState('sneak', k.sneak)
+          // A hosting instance claims the sneak only if it pressed it down (or claimed it already).
+          if (opts.routeHosting === true) holdSneak = k.sneak && (holdSneak || !was)
+        }
         holdKeyed = k.forward === true || k.back === true
         return true
       }
@@ -1063,6 +1068,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let settling = false
     /** A hosting instance's brake pressed jump in water: it lets go of it when the brake ends. */
     let floatJump = false
+    /** A hosting instance's brake pressed sneak (holdSupport): it lets go of it when the brake ends. */
+    let holdSneak = false
     /** physTicks and the body's position object when pf last pressed jump, or let go of keys with a jump queued:
      * mineflayer queues a pressed jump (jumpQueued) for the next simulation, and letting go does not clear it. */
     let jumpTick = -1
@@ -1104,9 +1111,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const climbing = climbHold && (bot.controlState as unknown as Record<string, boolean>).sneak === true
       // A float key the brake still claims, its brake over.
       const floating = floatJump && (bot.controlState as unknown as Record<string, boolean>).jump === true
+      // A brake's sneak not yet let go of.
+      const sneaking = holdSneak && (bot.controlState as unknown as Record<string, boolean>).sneak === true
       // A press of pf's since the last simulation queued a jump that letting go does not clear: the next one takes it.
       const queued = sameSimulation() && (bot as unknown as { jumpQueued?: boolean }).jumpQueued === true
-      return coastHold || climbing || settling || holdKeyed || gaitStrafed || floating || queued
+      return coastHold || climbing || settling || holdKeyed || gaitStrafed || floating || sneaking || queued
     }
     /** A route-hosting instance with nothing of its own to stop: its body is the route owner's between routes too,
      * so a pause writes nothing. */
@@ -2348,6 +2357,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       // This stop's drift is ours to brake while idle, until the body is still or someone else drives.
       settling = true
       floatJump = false
+      if (holdSneak) {
+        // An earlier brake's sneak: a coast below keeps keys, so let go of it here.
+        holdSneak = false
+        if ((bot.controlState as unknown as Record<string, boolean>).sneak === true) bot.setControlState('sneak', false)
+      }
       markQueuedJump()
       if (handingOver && flyingFree()) {
         // A handover in flight releases every key but keeps the flight's momentum.
@@ -2768,6 +2782,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           bot.clearControlStates()
           // The float jump it let go of is no longer pf's: a press after this is someone else's.
           floatJump = false
+          holdSneak = false
         }
       }
       // Even when retaining controls, release climb holds that could carry the body past the path.
@@ -2940,6 +2955,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       climbHold = false
       // Likewise a float claim: leftover() saw its jump up, so a press in the route is the owner's.
       floatJump = false
+      holdSneak = false
       routeStats.ticks = 0
       // The route's end marks it stale anyway: let it go now, so no block update in the route patches it.
       cachedSnapshot = null
@@ -3379,6 +3395,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         markQueuedJump()
         bot.clearControlStates()
         floatJump = false
+        holdSneak = false
       }
     })
 
@@ -3837,6 +3854,12 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             floatJump = false
             if (cs.jump === true) bot.setControlState('jump', false)
           }
+          // The brake's sneak likewise: someone else's once let go of, and up when the brake ends.
+          if (holdSneak && cs.sneak !== true) holdSneak = false
+          if (!settling && holdSneak && helping === 0 && !climbHold) {
+            holdSneak = false
+            if (cs.sneak === true) bot.setControlState('sneak', false)
+          }
           if (!settling) {
             execBranch = 'idle'
             return
@@ -3857,6 +3880,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         if ((bot.controlState as unknown as Record<string, boolean>).forward !== true && (bot.controlState as unknown as Record<string, boolean>).sprint !== true && holdSupport()) execBranch = 'hold'
         return
       }
+      // The drive writes sneak itself each tick.
+      holdSneak = false
 
       let nextPoint: Move = path[0]
       const p = bot.entity.position
@@ -6600,6 +6625,10 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (floatJump) {
         floatJump = false
         if (!handedOver() && (bot.controlState as unknown as Record<string, boolean>).jump === true) bot.setControlState('jump', false)
+      }
+      if (holdSneak) {
+        holdSneak = false
+        if (!handedOver() && !climbHold && (bot.controlState as unknown as Record<string, boolean>).sneak === true) bot.setControlState('sneak', false)
       }
       for (const off of disposers) off()
       disposers.length = 0

@@ -920,6 +920,66 @@ describe('route hosting', function () {
       expect(spy.count()).to.equal(0)
     })
 
+    /** A stop without snap on a drifting body whose support only a sneaking back key holds; `between` runs after it. */
+    function sneakBrake (options: PathfinderOptions, between: (bot: DriveableBot) => void = () => {}): { bot: DriveableBot, pf: Pathfinder, pressed: boolean } {
+      const world = flat()
+      const bot = makeBot(world)
+      const physics = Object.assign(makeFakePhysics(world, bot), { holdsOn: (k: { back?: boolean, sneak?: boolean } | null) => k?.back === true && k?.sneak === true })
+      bot.loadPlugin(createPathfinder({ ...options, physicsFactory: () => physics }) as unknown as (b: unknown) => void)
+      const pf = (bot as unknown as { pathfinder: Pathfinder }).pathfinder
+      pf.setMovements(applyProfile(new Movements(bot as never) as never) as unknown as Movements)
+      pf.movements.allowStopSnap = false
+      bot.frozen = true
+      bot.entity.velocity.x = 0.1
+      pf.setGoal(new GoalBlock(12, 0, 0))
+      bot.tick()
+      bot.tick()
+      pf.stop()
+      // The stop lands on the next tick; that tick clears every key and brakes nothing yet.
+      bot.tick()
+      if (bot.controlState.sneak) throw new Error('the brake pressed sneak on the stop tick')
+      between(bot)
+      for (let i = 0; i < 20 && !bot.controlState.sneak; i++) bot.tick()
+      const pressed = bot.controlState.sneak
+      bot.tick()
+      bot.entity.velocity.x = 0
+      bot.tick()
+      return { bot, pf, pressed }
+    }
+
+    it('a brake lets go of the sneak it pressed once the body is still, so a route does not start crouching', async () => {
+      const { bot, pf, pressed } = sneakBrake(ROUTE_OPTIONS)
+      const after = bot.controlState.sneak
+      let sneakAtRun: boolean | null = null
+      const code = await pf.followRoute({ run: async () => { sneakAtRun = bot.controlState.sneak; return { ok: true } }, step: () => null })
+        .then(() => 'admitted', (e: RouteRefusedError) => e.code)
+      expect({ pressed, after, code, sneakAtRun }).to.deep.equal({ pressed: true, after: false, code: 'admitted', sneakAtRun: false })
+    })
+
+    it('a brake keeps a sneak the caller pressed, or pressed again after letting go of the brake\'s', async () => {
+      const { bot } = sneakBrake(ROUTE_OPTIONS, (b) => { b.setControlState('sneak', true) })
+      expect(bot.controlState.sneak).to.equal(true)
+      // The brake's own sneak, let go of by the caller as the body comes to rest, then pressed again: the caller's.
+      const again = sneakBrake(ROUTE_OPTIONS)
+      again.bot.entity.velocity.x = 0.1
+      again.pf.setGoal(new GoalBlock(12, 0, 0))
+      again.bot.tick()
+      again.pf.stop()
+      for (let i = 0; i < 20 && !again.bot.controlState.sneak; i++) again.bot.tick()
+      again.bot.setControlState('sneak', false)
+      again.bot.entity.velocity.x = 0
+      again.bot.tick()
+      again.bot.setControlState('sneak', true)
+      again.bot.tick()
+      const how = await again.pf.followRoute({ run: async () => ({ ok: true }), step: () => null }).then(() => 'admitted', (e: RouteRefusedError) => e.code)
+      expect({ sneak: again.bot.controlState.sneak, how }).to.deep.equal({ sneak: true, how: 'admitted' })
+    })
+
+    it('pin: a default instance\'s brake keeps its sneak down as on main', () => {
+      const { bot, pressed } = sneakBrake({ hitboxPrecisionFix: false, useWorkerThreads: false })
+      expect({ pressed, after: bot.controlState.sneak }).to.deep.equal({ pressed: true, after: true })
+    })
+
     // Pins: green before the branch too.
 
     it('pin: pf writes nothing and does no work on a route\'s ticks or the 5 idle ticks after it', async () => {

@@ -29,7 +29,8 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
     see helpers of an instance without route hosting, or a `stop()` still running when a `path_stop` listener
     replaces the instance.
   - On a route-hosting instance a pause writes nothing unless the pathfinder has something of its own to stop, and a
-    brake in water ends once the drift is gone (in a current, once a movement key is pressed).
+    brake in water ends once the drift is gone (in a current, once a movement key is pressed). A brake lets go of the
+    sneak it pressed when it ends, so a route no longer starts crouching (a default instance keeps it down as before).
   - Types `RouteHost`, `RouteStepInfo`, `RouteRunResult`, `FollowRouteOptions`, `RouteRefusedError`,
     `RouteRefusedCode`, `RouteAbortedError`, `RouteAbortReason`, `RouteStartEvent`, `RouteStepEvent` and
     `RouteEndEvent`.
