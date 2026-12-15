@@ -95,7 +95,8 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   tick the bot stands with free hands and no window open (the rules under Changed). Before, it stayed in hand for
   good. On 1.16.5 and older it first waits, at most 5 s, for the server to confirm the staging click, also when the held
   slot already held empty buckets; a staging click that never lands is not clicked back. Set back to
-  `'recover'`, the executor stages the bucket again: one more click pair and up to 1 s at the edge.
+  `'recover'`, the executor stages the bucket again: one more click pair and up to 1 s at the edge, or
+  until fall recovery's last click is answered if that takes longer (1.16.5 and older: at most mineflayer's 5 s).
 
 ## 0.2.0 (2026-11-13)
 
