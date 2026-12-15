@@ -213,14 +213,20 @@ async function swingWatched (
   const from = bot.entity.position.clone()
   let aborted: string | null = null
   const digState = bot as unknown as { targetDigBlock?: unknown, lastDigTime?: unknown }
-  const lastDigBefore = digState.lastDigTime
+  // A hosting instance only: a default one reads none of this, as on main.
+  let watching = ctx.hosting === true
+  let lastDigBefore: unknown = null
+  try { if (watching) lastDigBefore = digState.lastDigTime } catch { watching = false }
   let release: () => void = () => {}
   // Mineflayer's own dig settled: a wrapper around it can still write, so only the call's settling counts then.
   let settled = false
   const onSettled = (): void => { settled = true }
   // Mineflayer sent FINISH or CANCEL, holds no target and its dig never settled: nothing can write for it any more.
   const releaseIfSpent = (): void => {
-    if (!settled && digState.targetDigBlock == null && digState.lastDigTime !== lastDigBefore) release()
+    if (!watching || settled) return
+    try {
+      if (digState.targetDigBlock == null && digState.lastDigTime !== lastDigBefore) release()
+    } catch { /* a throwing accessor: stays counted */ }
   }
 
   const abort = (why: string): void => {
@@ -265,12 +271,14 @@ async function swingWatched (
   let digError: unknown = null
   try {
     ctx.pacer.noteAction(bot.heldItem?.name ?? null)
-    bot.on('diggingCompleted', onSettled)
-    bot.on('diggingAborted', onSettled)
+    if (watching) {
+      bot.on('diggingCompleted', onSettled)
+      bot.on('diggingAborted', onSettled)
+    }
     const swing = ctx.rawDig(block, true, face)
     // Counted (opsRunning) until it settles or mineflayer is done with it: an unloaded chunk never settles it.
     const released = new Promise<void>(resolve => { release = resolve })
-    trackOp(bot, Promise.race([swing, released]))
+    trackOp(bot, watching ? Promise.race([swing, released]) : swing)
     await withTimeout(swing, budget, () => {
       abort('dig timed out')
       releaseIfSpent()
@@ -280,8 +288,10 @@ async function swingWatched (
   } finally {
     clearInterval(watch)
     bot.removeListener('forcedMove', onForcedMove)
-    bot.removeListener('diggingCompleted', onSettled)
-    bot.removeListener('diggingAborted', onSettled)
+    if (watching) {
+      bot.removeListener('diggingCompleted', onSettled)
+      bot.removeListener('diggingAborted', onSettled)
+    }
     options.signal?.removeEventListener('abort', onAbortSignal)
     if (original) (block as { digTime: (...a: unknown[]) => number }).digTime = original
   }

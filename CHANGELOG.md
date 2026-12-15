@@ -54,9 +54,9 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   without route hosting:
   - It waits while any exclusive interrupt holds the controls (auto-eat's and the pathfinder's own actions' included),
     so it no longer changes the held item under them. While an action of the pathfinder's is in flight, or its
-    mineflayer call still runs (a dig's until mineflayer has sent its finish or cancel, even if the chunk unloaded and
-    the call never settles), it waits too, but at most 5 s more: after 5 s of such ticks it goes back in a gap
-    between two actions, so actions run back to back (one `dig` after another) cannot keep it in hand for good.
+    mineflayer call still runs (a dig that never settles, its chunk unloaded, included), it waits too, but at most 5 s
+    more: after 5 s of such ticks it goes back in a gap between two actions, so actions run back to back (one `dig`
+    after another) cannot keep it in hand for good.
     Before, it waited only for an exclusive interrupt that was not auto-eat's, and not for an action queued or a
     mineflayer call still running.
   - Without route hosting, `open` calls mineflayer's `openBlock` as before, so the put-back does not wait for the

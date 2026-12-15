@@ -408,13 +408,13 @@ describe('route hosting: merge review round 2', function () {
 
   describe('R8b: a timed-out dig whose chunk unloaded under mineflayer\'s finish', () => {
     /** Digs stone at (1,0,0) with pf.dig on a route bot whose bot.dig `install` sets up; returns the dig's outcome. */
-    async function digThenAsk (install: (bot: DriveableBot) => void): Promise<{ bot: DriveableBot, pf: Pathfinder, dig: string }> {
+    async function digThenAsk (install: (bot: DriveableBot) => void, options: PathfinderOptions = ROUTE_OPTIONS): Promise<{ bot: DriveableBot, pf: Pathfinder, dig: string }> {
       const world = flat()
       world.fill(1, 0, 0, 1, 0, 0, STONE)
       const bot = makeDriveableBot(world, new Vec3(0.5, 0, 0.5))
       Object.assign(bot.physics, { playerHalfWidth: 0.3, playerHeight: 1.8 })
       install(bot)
-      bot.loadPlugin(createPathfinder({ physicsFactory: () => makeFakePhysics(world, bot), ...ROUTE_OPTIONS }) as unknown as (b: unknown) => void)
+      bot.loadPlugin(createPathfinder({ physicsFactory: () => makeFakePhysics(world, bot), ...options }) as unknown as (b: unknown) => void)
       const pf = (bot as unknown as { pathfinder: Pathfinder }).pathfinder
       pf.setMovements(applyProfile(new Movements(bot as never) as never) as unknown as Movements)
       const pump = setInterval(() => { bot.tick() }, 5)
@@ -508,6 +508,22 @@ describe('route hosting: merge review round 2', function () {
           how: 'admitted',
           writes: ['equip']
         })
+    })
+
+    it('reads no dig bookkeeping on a default instance, and a throwing getter only keeps a hosting one counted', async () => {
+      /** Mineflayer's dig state as getters that throw, and a raw dig that never settles. */
+      const throwing = (reads: string[]) => (bot: DriveableBot): void => {
+        for (const k of ['targetDigBlock', 'lastDigTime']) {
+          Object.defineProperty(bot, k, { configurable: true, get: () => { reads.push(k); throw new Error(`${k} getter`) } })
+        }
+        Object.assign(bot, { dig: () => new Promise(() => {}), stopDigging: () => {}, digTime: () => 10 })
+      }
+      const plain: string[] = []
+      const def = await digThenAsk(throwing(plain), DEFAULT)
+      const hosted: string[] = []
+      const host = await digThenAsk(throwing(hosted))
+      expect({ def: def.dig, plain, host: host.dig, read: hosted.length > 0, running: reach.opsRunning(host.bot), how: await ask(host.pf) })
+        .to.deep.equal({ def: 'DigFailed: timed out', plain: [], host: 'DigFailed: timed out', read: true, running: true, how: 'pf_busy' })
     })
   })
 
