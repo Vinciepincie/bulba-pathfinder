@@ -260,7 +260,9 @@ counting the fall but opens no episode and builds no table. A fall still going o
 guard's again, usually with cause `airborne` (`knockback` or `explosion` right after one), and the route's descent
 does not count as a fall of the next goal's. An
 interrupt asked for during a route, `force` and an expired `timeout` included, waits for the route to end and is
-granted on a tick after it, or by its timer once the route has ended if its `timeout` ran out in the route. On a
+granted on a tick after it, or by its timer once the route has ended if its `timeout` ran out in the route. A
+request whose `timeout` ran out behind one that waits longer is granted by a timer once that one is cancelled through
+its `signal`, without a physics tick (a default instance grants it on the next tick). On a
 route-hosting instance a pause writes nothing, not even jump in water, unless the pathfinder has something of its own
 to stop: a goal, a path, a solve or one of the leftovers below. On versions that send velocity as `lpVec3` (1.21.11
 among them) the pathfinder replaces mineflayer's scaling of a self velocity packet with the server's value. In a route it

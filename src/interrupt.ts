@@ -63,6 +63,8 @@ interface Hooks {
   onResume: (pausedMs: number) => void
   /** Grant nothing, not even forced or expired requests (a fall recovery owns the body). */
   blocked?: () => boolean
+  /** A dropped waiter gives an expired one behind it a fresh gate timer (route hosting only; otherwise the next physics tick grants it). */
+  rearmOnDrop?: boolean
 }
 
 interface EmitterLike {
@@ -223,6 +225,8 @@ export class InterruptController {
   private drop (waiter: Waiter): void {
     this.waiters = this.waiters.filter(w => w !== waiter)
     if (waiter.timer) clearTimeout(waiter.timer)
+    // An expired waiter it blocked used its one timer up: deferred, as an abort can fire inside pf's own tick.
+    if (this.hooks.rearmOnDrop === true) this.rearm()
   }
 
   /** The bot is gone: reject every waiter and all later requests, since no tick will ever grant them. */

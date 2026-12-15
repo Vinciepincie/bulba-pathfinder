@@ -1035,6 +1035,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     const interrupts = new InterruptController(bot as unknown as { emit: (e: string, ...a: unknown[]) => boolean }, {
       isSafe: () => !digging && !placing && !guardOwns() && bodySupported(),
       blocked: () => guardOwns() || route !== null,
+      rearmOnDrop: opts.routeHosting === true,
       onPause: () => {
         if (ownersBody()) return
         // The last writes before the holder owns the controls: release every executor key, with no
