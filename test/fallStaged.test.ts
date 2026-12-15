@@ -368,6 +368,32 @@ describe('a clutch staged for a planned drop, then fall recovery off', () => {
       .to.deep.equal({ staged: false, writes: [], at14: 'water_bucket', at36: 'bucket' })
   })
 
+  it('after a repeated staging click, waits for every click still unanswered before judging the put-back', async () => {
+    // 1.16.5 and older: each click lands, and settles, on the server's answer.
+    const r = rig([[14, 'water_bucket']])
+    const click = r.bot.clickWindow
+    const answers: Array<() => Promise<void>> = []
+    r.bot.clickWindow = async (...a: [number, number, number]) => {
+      r.writes.push(`click ${a.join(' ')}`)
+      await new Promise<void>(resolve => { answers.push(async () => { await click(...a); r.writes.pop(); resolve() }) })
+    }
+    r.tick(2)
+    expect(r.guard.prepareClutch()).to.equal('staging')
+    r.tick(20)
+    expect(r.guard.prepareClutch()).to.equal('staging')
+    r.options.mode = 'off'
+    const flush = async (): Promise<void> => { for (let i = 0; i < 5; i++) await Promise.resolve() }
+    await answers.shift()?.()
+    await flush()
+    r.tick()
+    await answers.shift()?.()
+    await flush()
+    // Both landed: nothing staged any more, dropped once PREP_TICKS have passed since the last click.
+    r.tick(100)
+    expect({ staged: r.guard.staged(), writes: r.writes, at14: r.slot(14), at36: r.slot(36), unanswered: answers.length })
+      .to.deep.equal({ staged: false, writes: ['click 14 0 2', 'click 14 0 2'], at14: 'water_bucket', at36: null, unanswered: 0 })
+  })
+
   it('leaves a recovery\'s swap that ends under an open window, as on main: no click later, no staging kept', () => {
     // A planned drop's staging swap, and a knockback recovery's swap of hay over a pending staging.
     const planned = staged([[14, 'water_bucket']])

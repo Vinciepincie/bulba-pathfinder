@@ -70,6 +70,9 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
     the slot it came from still holds the item it displaced (by name). Otherwise the bucket stays where it is.
     Before, the click came whatever that slot held, so an item moved there since went into the hotbar, and with
     empty buckets in the hotbar slot, a staging the server never applied (1.16.5 and older) was carried out late.
+  - After a second staging click (the server had not answered the first within 1 s, 1.16.5 and older), it waits until
+    fall recovery's clicks are answered (mineflayer gives up after 5 s), since the two can cancel out. Before, a
+    put-back between their answers left the bucket staged with nothing left to put it back.
 
 ### Fixed
 

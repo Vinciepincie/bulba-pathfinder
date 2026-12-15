@@ -708,7 +708,8 @@ to back cannot keep the bucket in hand for good. Without route hosting, the clic
 `open` is not counted, so the put-back does not wait for one an aborted `open` left running, as before. The slot held
 before is selected again only if staging selected another and that one is still selected. The bucket goes back only
 while it, or the bucket it emptied into, is still in that hotbar slot and the slot it came from still holds the item it
-displaced (by name); otherwise it stays where it is. A partial path never ends past such a drop. The planner cannot tell a full block that
+displaced (by name); otherwise it stays where it is. If staging clicked twice (1.16.5 and older, the first unanswered
+after 1 s), the put-back also waits until those clicks are answered (mineflayer gives up after 5 s). A partial path never ends past such a drop. The planner cannot tell a full block that
 holds water (leaves, a top slab) from stone, so a drop onto one is planned, then refused before stepping off
 (`path_reset`, reason `'clutch_unfit'`), and the path is planned again without that landing.
 
