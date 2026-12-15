@@ -160,15 +160,20 @@ export function autoEatIntegration (options: AutoEatIntegrationOptions = {}) {
       // The body and the queue at the press: on a hosting instance, a jump it queued that no simulation took is let go of.
       let pressBody: unknown = null
       let queuedBefore = false
+      let hosting = false
       try {
         if (pf && typeof pf.interrupt === 'function') {
           handle = await pf.interrupt(opts.reason, { timeout: opts.waitForSafe })
         }
         // The pause leaves every control to this holder, so keep afloat while eating in water.
         swimming = handle !== null && bot.entity?.isInWater === true
+        hosting = pf?.routeHosting === true
         if (swimming) {
-          pressBody = bot.entity?.position ?? null
-          queuedBefore = bot.jumpQueued === true
+          // Only a hosting instance reads them: a default one behaves as before.
+          if (hosting) {
+            pressBody = bot.entity?.position ?? null
+            queuedBefore = bot.jumpQueued === true
+          }
           bot.setControlState?.('jump', true)
         }
         bot.emit('pathfinder:autoeat_start')
@@ -182,7 +187,7 @@ export function autoEatIntegration (options: AutoEatIntegrationOptions = {}) {
         if (swimming) {
           bot.setControlState?.('jump', false)
           // A route admitted once the handle is let go of would take it on its first tick (as jumpOnce on a failed wait).
-          if (pf?.routeHosting === true && !queuedBefore && pressBody !== null && bot.entity?.position === pressBody && 'jumpQueued' in bot) bot.jumpQueued = false
+          if (hosting && !queuedBefore && pressBody !== null && bot.entity?.position === pressBody && 'jumpQueued' in bot) bot.jumpQueued = false
         }
         swimming = false
         handle?.release()

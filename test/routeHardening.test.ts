@@ -919,6 +919,28 @@ describe('route hosting: merge review cases', function () {
       expect(sync).to.equal(null)
     })
 
+    it('pin: a default instance\'s swimming meal reads no jumpQueued', async () => {
+      const { bot } = setup(flat(), { hitboxPrecisionFix: false, useWorkerThreads: false })
+      Object.defineProperty(bot, 'jumpQueued', { get () { throw new Error('jumpQueued getter') }, configurable: true })
+      let ate = 0
+      let jumpDuring = false
+      Object.assign(bot, { autoEat: { isEating: false, disableAuto () {}, enableAuto () {}, eat: async () => { ate++; jumpDuring = bot.controlState.jump } } })
+      bot.loadPlugin(autoEatIntegration({ checkEveryTicks: 1000 }) as unknown as (b: unknown) => void)
+      const failed: unknown[] = []
+      bot.on('pathfinder:autoeat_failed' as never, ((e: unknown) => { failed.push(e) }) as never)
+      const eat = bot.pathfinderAutoEat as unknown as { eatNow: () => Promise<boolean> }
+      // In water whatever the fake physics says: the meal presses jump to stay afloat.
+      Object.defineProperty(bot.entity, 'isInWater', { get: () => true, set () {}, configurable: true })
+      const pump = setInterval(() => { bot.tick() }, 2)
+      let result: boolean
+      try {
+        result = await eat.eatNow()
+      } finally {
+        clearInterval(pump)
+      }
+      expect({ result, ate, jumpDuring, jump: bot.controlState.jump, failed: failed.length }).to.deep.equal({ result: true, ate: 1, jumpDuring: true, jump: false, failed: 0 })
+    })
+
     it('a failed jumpOnce on a hosting instance keeps a jump someone else already held', async () => {
       const rb = makeRouteBot(flat(), new Vec3(0.5, 0, 0.5))
       ;(rb.bot as unknown as { waitForTicks: () => Promise<void> }).waitForTicks = async () => { throw new Error('the bot went away') }
