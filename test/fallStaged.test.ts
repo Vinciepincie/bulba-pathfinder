@@ -339,98 +339,29 @@ describe('a clutch staged for a planned drop, then fall recovery off', () => {
     expect({ staged: lost.guard.staged(), writes: lost.writes, at36: lost.slot(36) }).to.deep.equal({ staged: false, writes: [], at36: 'bucket' })
   })
 
-  it('keeps a recovery\'s swap that ends under an open window as a staging, and puts it back once the window closes', () => {
-    /** A planned drop's episode holding the staging swap, ended with a window open. */
-    const endUnderWindow = (): Rig => {
-      const r = staged([[14, 'water_bucket']])
-      const g = r.guard as unknown as { prep: { swap: unknown } | null, episode: unknown }
-      g.episode = { id: 1, cause: 'planned', planned: true, owning: false, executed: false, swap: g.prep?.swap ?? null, prevQuickBar: 0, emittedStart: false, startHealth: 20, plan: null, clutched: false, pickup: 'none' }
-      g.prep = null
-      r.bot.currentWindow = {}
-      r.guard.abort('landed')
-      return r
-    }
-    const r = endUnderWindow()
-    r.tick(150)
-    expect({ staged: r.guard.staged(), writes: r.writes }).to.deep.equal({ staged: true, writes: [] })
-    r.bot.currentWindow = null
-    r.tick()
-    expect({ staged: r.guard.staged(), writes: r.writes, at14: r.slot(14), at36: r.slot(36) })
-      .to.deep.equal({ staged: false, writes: ['click 14 0 2'], at14: 'water_bucket', at36: null })
-    // Changed in the window (the bucket moved away): nothing is clicked, and the staging is dropped.
-    const moved = endUnderWindow()
-    moved.bot.inventory.slots[36] = null
-    moved.bot.currentWindow = null
-    moved.tick()
-    expect({ staged: moved.guard.staged(), writes: moved.writes }).to.deep.equal({ staged: false, writes: [] })
-  })
-
-  it('never reverses a recovery\'s swap under a window that did not land, and puts back one that lands late', () => {
-    /** A recovery's swap of water from slot 14 into empty held slot 0, its click not applied, ended under a window. */
-    const unlanded = (): Rig => {
-      const r = rig([[14, 'water_bucket']])
-      r.tick(2)
-      r.bot.currentWindow = {}
-      const g = r.guard as unknown as { restoreInventory: (ep: unknown) => void }
-      g.restoreInventory({ swap: { slot: 14, hotbar: 0, held: '' }, prevQuickBar: 0 })
-      r.bot.currentWindow = null
-      return r
-    }
-    const lost = unlanded()
-    lost.tick(3)
-    expect({ staged: lost.guard.staged(), writes: lost.writes, at14: lost.slot(14), at36: lost.slot(36) })
-      .to.deep.equal({ staged: false, writes: [], at14: 'water_bucket', at36: null })
-    // Applied after the window closed (1.16.5 and older): the swap is put back.
-    const late = unlanded()
-    const slots = late.bot.inventory.slots
-    slots[36] = slots[14]
-    slots[14] = null
-    late.tick()
-    expect({ staged: late.guard.staged(), writes: late.writes, at14: late.slot(14), at36: late.slot(36) })
-      .to.deep.equal({ staged: false, writes: ['click 14 0 2'], at14: 'water_bucket', at36: null })
-  })
-
-  it('keeps a recovery\'s swap under a window ahead of a staging still pending, and puts both back in turn', () => {
-    // A bucket staged into held slot 0, then a knockback whose recovery swapped hay from slot 15 over it.
-    const r = staged([[14, 'water_bucket'], [15, 'hay_block']])
-    void r.bot.clickWindow(15, 0, 2)
-    r.writes.length = 0
-    r.bot.currentWindow = {}
-    const g = r.guard as unknown as { restoreInventory: (ep: unknown) => void }
-    g.restoreInventory({ swap: { slot: 15, hotbar: 0, held: 'water_bucketx1' }, prevQuickBar: 0 })
-    r.tick(150)
-    expect({ staged: r.guard.staged(), writes: r.writes }).to.deep.equal({ staged: true, writes: [] })
-    r.bot.currentWindow = null
-    r.tick(3)
-    expect({ staged: r.guard.staged(), writes: r.writes, at14: r.slot(14), at15: r.slot(15), at36: r.slot(36) })
-      .to.deep.equal({ staged: false, writes: ['click 15 0 2', 'click 14 0 2'], at14: 'water_bucket', at15: 'hay_block', at36: null })
-  })
-
-  it('a clutch staging puts a recovery\'s kept swap back first, never adopts it, and is put back itself', async () => {
-    // A recovery swapped water from slot 14 over the pickaxe, poured it, and ended under a window.
-    const r = rig([[14, 'water_bucket'], [15, 'water_bucket'], [36, 'diamond_pickaxe']])
-    r.tick(2)
-    await r.bot.clickWindow(14, 0, 2)
-    r.bot.inventory.slots[36] = new Item(id('bucket'), 1)
-    r.bot.currentWindow = {}
-    const g = r.guard as unknown as { restoreInventory: (ep: unknown) => void }
-    g.restoreInventory({ swap: { slot: 14, hotbar: 0, held: 'diamond_pickaxex1' }, prevQuickBar: 0 })
-    r.bot.currentWindow = null
-    // An action of pf's in flight holds the put-back on the tick; the executor reaches a clutch edge.
-    r.state.acting = true
-    r.tick()
-    r.writes.length = 0
-    const first = r.guard.prepareClutch()
-    await Promise.all(r.guard.pendingClicks())
-    const second = r.guard.prepareClutch()
-    expect({ first, second, writes: r.writes, at36: r.slot(36) })
-      .to.deep.equal({ first: 'staging', second: 'staging', writes: ['click 14 0 2', 'click 15 0 2'], at36: 'water_bucket' })
-    // No drop follows: the staging goes back too.
-    r.state.acting = false
-    r.writes.length = 0
-    r.tick(101)
-    expect({ staged: r.guard.staged(), writes: r.writes, at14: r.slot(14), at15: r.slot(15), at36: r.slot(36) })
-      .to.deep.equal({ staged: false, writes: ['click 15 0 2'], at14: 'bucket', at15: 'water_bucket', at36: 'diamond_pickaxe' })
+  it('leaves a recovery\'s swap that ends under an open window, as on main: no click later, no staging kept', () => {
+    // A planned drop's staging swap, and a knockback recovery's swap of hay over a pending staging.
+    const planned = staged([[14, 'water_bucket']])
+    const g = planned.guard as unknown as { prep: { swap: unknown } | null, episode: unknown }
+    g.episode = { id: 1, cause: 'planned', planned: true, owning: false, executed: false, swap: g.prep?.swap ?? null, prevQuickBar: 0, emittedStart: false, startHealth: 20, plan: null, clutched: false, pickup: 'none' }
+    g.prep = null
+    planned.bot.currentWindow = {}
+    planned.guard.abort('landed')
+    planned.bot.currentWindow = null
+    planned.tick(150)
+    expect({ staged: planned.guard.staged(), writes: planned.writes, at36: planned.slot(36) })
+      .to.deep.equal({ staged: false, writes: [], at36: 'water_bucket' })
+    const knocked = staged([[14, 'water_bucket'], [15, 'hay_block']])
+    void knocked.bot.clickWindow(15, 0, 2)
+    knocked.writes.length = 0
+    knocked.bot.currentWindow = {}
+    const k = knocked.guard as unknown as { restoreInventory: (ep: unknown) => void }
+    k.restoreInventory({ swap: { slot: 15, hotbar: 0, held: 'water_bucketx1' }, prevQuickBar: 0 })
+    knocked.bot.currentWindow = null
+    knocked.tick(150)
+    // The pending staging finds hay where its bucket was: dropped with no click, as on main.
+    expect({ staged: knocked.guard.staged(), writes: knocked.writes, at36: knocked.slot(36) })
+      .to.deep.equal({ staged: false, writes: [], at36: 'hay_block' })
   })
 
   describe('pins', () => {

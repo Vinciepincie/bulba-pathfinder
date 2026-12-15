@@ -139,10 +139,6 @@ interface Prep {
   item: string
   /** Ticks since the put-back was due with an action of pf's in flight, held or not. */
   actionWait: number
-  /** A recovery's swap left under an open window: the hotbar slot's key then. Put back only while it still holds that. */
-  keep?: string | null
-  /** The staging pending when this keep-prep was made: put back after it (last in, first out). */
-  next?: Prep | null
 }
 
 /** Ticks a knockback keeps an airborne body suspect. */
@@ -372,7 +368,6 @@ export class FallGuard {
   private swapInPlace (p: Prep): boolean {
     if (p.swap === null) return false
     const slot = 36 + p.swap.hotbar
-    if (p.keep !== undefined) return p.keep !== null && this.slotKey(slot) === p.keep
     const there = this.bot.inventory?.slots?.[slot]?.name
     if (there === p.item) return true
     // An emptied bucket counts only if the slot changed: empty buckets held before staging prove nothing.
@@ -389,16 +384,13 @@ export class FallGuard {
     const p = this.prep
     // A window open keeps the staging for later, never drops it.
     if (p === null || this.windowOpen()) return
-    this.prep = p.next ?? null
+    this.prep = null
     const b = this.bot
     // The writes emit inventory events synchronously: a listener there sees the guard still at work.
     this.telling++
     try {
       // Only if the staged item is still where staging put it.
-      if (p.swap !== null && this.swapInPlace(p)) {
-        this.swap(p.swap.slot, p.swap.hotbar, p.swap.held)
-        if (p.keep !== undefined) this.keptAt = this.ticks
-      }
+      if (p.swap !== null && this.swapInPlace(p)) this.swap(p.swap.slot, p.swap.hotbar, p.swap.held)
       // Only a selection staging made, and nobody changed since.
       if (p.selected !== null && b.quickBarSlot === p.selected && p.selected !== p.prevQuickBar) b.setQuickBarSlot(p.prevQuickBar)
     } catch {} finally {
@@ -583,8 +575,7 @@ export class FallGuard {
   private begin (cause: FallCause, clutchTarget: { x: number, y: number, z: number } | null): void {
     const placeholder: FallChoice = { kind: 'none', item: null, breaker: null, landing: { x: 0, y: 0, z: 0, medium: 'unknown' }, loss: NaN, healthAfter: NaN, windowTicks: 0, failLoss: NaN }
     const recover = this.host.options.mode === 'recover'
-    // A planned drop takes its own staging, never a recovery's kept swap (keep-prep): that one waits its turn.
-    const own = cause === 'planned' && this.prep !== null && this.prep.keep === undefined ? this.prep : null
+    const own = cause === 'planned' ? this.prep : null
     // The controls are taken only once a prediction shows the landing hurts (act): a harmless knock
     // must not cancel eating or digging, nor reset the path.
     const owning = false
@@ -1125,16 +1116,8 @@ export class FallGuard {
     const swap = ep.swap
     ep.swap = null
     try {
+      // Player-inventory slot numbers mean other slots in an open container: leave the swap then, as on main.
       if (swap !== null && !this.windowOpen()) this.swap(swap.slot, swap.hotbar, swap.held)
-      else if (swap !== null) {
-        // Slot numbers mean other slots under a window: kept as a staging, put back once it closes (undoPrep),
-        // ahead of a staging still pending.
-        const now = this.slotKey(36 + swap.hotbar)
-        // A swap not landed yet keeps what the main slot would bring: one lost for good is then never reversed.
-        const keep = now !== null && now === swap.held ? this.slotKey(swap.slot) : now
-        const item = b.inventory?.slots?.[36 + swap.hotbar]?.name ?? ''
-        this.prep = { prevQuickBar: ep.prevQuickBar, selected: null, swap, at: this.ticks - PREP_TICKS - 1, item, actionWait: 0, keep, next: this.prep }
-      }
       if (b.quickBarSlot !== ep.prevQuickBar) b.setQuickBarSlot(ep.prevQuickBar)
     } catch {}
   }
@@ -1152,13 +1135,6 @@ export class FallGuard {
     if (!this.clutchAvailable()) return 'missing'
     const b = this.bot
     const ref = this.refs(null).filter(r => r.kind === 'water').sort((x, y) => x.cost - y.cost)[0]
-    // A recovery's swap still kept (keep-prep) goes back first, and the staging waits for that click to land.
-    let putBack = false
-    while (this.prep?.keep !== undefined && !this.windowOpen()) {
-      this.undoPrep()
-      putBack = true
-    }
-    if (putBack || this.prep?.keep !== undefined || (this.clicking > 0 && this.ticks - this.keptAt <= PREP_TICKS)) return 'staging'
     const h = handFor(ref.slot)
     this.prep ??= { prevQuickBar: b.quickBarSlot ?? 0, selected: null, swap: null, at: this.ticks, item: ref.item.name, actionWait: 0 }
     this.prep.at = this.ticks
@@ -1183,8 +1159,6 @@ export class FallGuard {
   }
 
   private stagedAt = -100
-  /** The tick a keep-prep's put-back was clicked: a staging waits for that click to settle. */
-  private keptAt = -1000
   /** What staging a planned drop's bucket changed, undone if no drop follows (PREP_TICKS) or after it. */
   private prep: Prep | null = null
   /** The guard tick the predictor's world memo was last reset on. */
