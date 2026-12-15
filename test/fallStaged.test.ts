@@ -309,6 +309,36 @@ describe('a clutch staged for a planned drop, then fall recovery off', () => {
     expect({ staged: lost.guard.staged(), writes: lost.writes }).to.deep.equal({ staged: false, writes: [] })
   })
 
+  it('waits for an unconfirmed staging when the held slot had empty buckets, and never reverses one that did not land', () => {
+    const late = rig([[14, 'water_bucket'], [36, 'bucket']])
+    const click = late.bot.clickWindow
+    const queued: Array<() => void> = []
+    late.bot.clickWindow = async (...a: [number, number, number]) => { queued.push(() => { void click(...a) }) }
+    late.tick(2)
+    expect(late.guard.prepareClutch()).to.equal('staging')
+    late.bot.clickWindow = click
+    late.options.mode = 'off'
+    late.writes.length = 0
+    late.tick(5)
+    expect({ staged: late.guard.staged(), writes: late.writes, at36: late.slot(36), at14: late.slot(14) })
+      .to.deep.equal({ staged: true, writes: [], at36: 'bucket', at14: 'water_bucket' })
+    queued.shift()?.()
+    late.writes.length = 0
+    late.tick()
+    expect({ staged: late.guard.staged(), writes: late.writes, at14: late.slot(14), at36: late.slot(36) })
+      .to.deep.equal({ staged: false, writes: ['click 14 0 2'], at14: 'water_bucket', at36: 'bucket' })
+    const lost = rig([[14, 'water_bucket'], [36, 'bucket']])
+    lost.bot.clickWindow = async () => {}
+    lost.tick(2)
+    lost.guard.prepareClutch()
+    lost.options.mode = 'off'
+    lost.writes.length = 0
+    lost.tick(100)
+    expect(lost.guard.staged()).to.equal(true)
+    lost.tick()
+    expect({ staged: lost.guard.staged(), writes: lost.writes, at36: lost.slot(36) }).to.deep.equal({ staged: false, writes: [], at36: 'bucket' })
+  })
+
   describe('pins', () => {
     it('pin: nothing is put back while the body is not supported', () => {
       const r = staged([[14, 'water_bucket']])

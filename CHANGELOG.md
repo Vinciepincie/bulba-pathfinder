@@ -75,7 +75,8 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 - `allowStopSnap` no longer centres the bot into a ladder's plate or a fence post beside it.
 - A bucket staged for a planned clutch drop is put back once `fallRecovery.mode` is set to `'off'`, on the first
   tick the bot stands with free hands and no window open (the rules under Changed). Before, it stayed in hand for
-  good. On 1.16.5 and older it first waits, at most 5 s, for the server to confirm the staging click. Set back to
+  good. On 1.16.5 and older it first waits, at most 5 s, for the server to confirm the staging click, also when the held
+  slot already held empty buckets; a staging click that never lands is not clicked back. Set back to
   `'recover'`, the executor stages the bucket again: one more click pair and up to 1 s at the edge.
 
 ## 0.2.0 (2026-11-13)

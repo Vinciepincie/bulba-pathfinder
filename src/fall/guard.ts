@@ -366,8 +366,12 @@ export class FallGuard {
 
   /** The staged item, or its emptied bucket, is where the staging click put it. */
   private swapInPlace (p: Prep): boolean {
-    const there = this.bot.inventory?.slots?.[36 + (p.swap?.hotbar ?? 0)]?.name
-    return there === p.item || there === 'bucket'
+    if (p.swap === null) return false
+    const slot = 36 + p.swap.hotbar
+    const there = this.bot.inventory?.slots?.[slot]?.name
+    if (there === p.item) return true
+    // An emptied bucket counts only if the slot changed: empty buckets held before staging prove nothing.
+    return there === 'bucket' && (p.swap.held === null || this.slotKey(slot) !== p.swap.held)
   }
 
   /** The staging click is not confirmed yet (1.16.5 and older queue it): give it up to PREP_TICKS to land. */
