@@ -141,6 +141,8 @@ interface Prep {
   actionWait: number
   /** A recovery's swap left under an open window: the hotbar slot's key then. Put back only while it still holds that. */
   keep?: string | null
+  /** The staging pending when this keep-prep was made: put back after it (last in, first out). */
+  next?: Prep | null
 }
 
 /** Ticks a knockback keeps an airborne body suspect. */
@@ -387,7 +389,7 @@ export class FallGuard {
     const p = this.prep
     // A window open keeps the staging for later, never drops it.
     if (p === null || this.windowOpen()) return
-    this.prep = null
+    this.prep = p.next ?? null
     const b = this.bot
     // The writes emit inventory events synchronously: a listener there sees the guard still at work.
     this.telling++
@@ -1119,11 +1121,12 @@ export class FallGuard {
     ep.swap = null
     try {
       if (swap !== null && !this.windowOpen()) this.swap(swap.slot, swap.hotbar, swap.held)
-      else if (swap !== null && this.prep === null) {
-        // Slot numbers mean other slots under a window: kept as a staging, put back once it closes (undoPrep).
+      else if (swap !== null) {
+        // Slot numbers mean other slots under a window: kept as a staging, put back once it closes (undoPrep),
+        // ahead of a staging still pending.
         const keep = this.slotKey(36 + swap.hotbar)
         const item = b.inventory?.slots?.[36 + swap.hotbar]?.name ?? ''
-        this.prep = { prevQuickBar: ep.prevQuickBar, selected: null, swap, at: this.ticks - PREP_TICKS - 1, item, actionWait: 0, keep }
+        this.prep = { prevQuickBar: ep.prevQuickBar, selected: null, swap, at: this.ticks - PREP_TICKS - 1, item, actionWait: 0, keep, next: this.prep }
       }
       if (b.quickBarSlot !== ep.prevQuickBar) b.setQuickBarSlot(ep.prevQuickBar)
     } catch {}
