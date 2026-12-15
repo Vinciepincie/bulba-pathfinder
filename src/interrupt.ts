@@ -225,8 +225,13 @@ export class InterruptController {
   private drop (waiter: Waiter): void {
     this.waiters = this.waiters.filter(w => w !== waiter)
     if (waiter.timer) clearTimeout(waiter.timer)
-    // An expired waiter it blocked used its one timer up: deferred, as an abort can fire inside pf's own tick.
-    if (this.hooks.rearmOnDrop === true) this.rearm()
+    // An expired waiter it blocked used its one timer up: one deferred gate grants them all (an abort can fire inside
+    // pf's own tick).
+    if (this.hooks.rearmOnDrop !== true) return
+    const now = performance.now()
+    if (!this.waiters.some(w => now >= w.deadline)) return
+    const t = setTimeout(() => { this.gate() }, 0)
+    ;(t as unknown as { unref?: () => void }).unref?.()
   }
 
   /** The bot is gone: reject every waiter and all later requests, since no tick will ever grant them. */
