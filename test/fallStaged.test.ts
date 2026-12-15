@@ -381,8 +381,8 @@ describe('a clutch staged for a planned drop, then fall recovery off', () => {
       .to.deep.equal({ staged: false, writes: ['click 14 0 2'], at14: 'water_bucket', at36: null, at37: 'iron_pickaxe' })
   })
 
-  it('after a repeated staging click, waits for every click still unanswered before judging the put-back', async () => {
-    // 1.16.5 and older: each click lands, and settles, on the server's answer.
+  it('sends no second staging click while the first is unanswered: two could cancel out', async () => {
+    // 1.16.5 and older: a click lands, and settles, on the server's answer.
     const r = rig([[14, 'water_bucket']])
     const click = r.bot.clickWindow
     const answers: Array<() => Promise<void>> = []
@@ -390,21 +390,46 @@ describe('a clutch staged for a planned drop, then fall recovery off', () => {
       r.writes.push(`click ${a.join(' ')}`)
       await new Promise<void>(resolve => { answers.push(async () => { await click(...a); r.writes.pop(); resolve() }) })
     }
+    const flush = async (): Promise<void> => { for (let i = 0; i < 5; i++) await Promise.resolve() }
     r.tick(2)
     expect(r.guard.prepareClutch()).to.equal('staging')
     r.tick(20)
     expect(r.guard.prepareClutch()).to.equal('staging')
-    r.options.mode = 'off'
-    const flush = async (): Promise<void> => { for (let i = 0; i < 5; i++) await Promise.resolve() }
+    const sent = answers.length
     await answers.shift()?.()
     await flush()
+    // Landed: in hand now, and once fall recovery is off it goes back.
+    expect(r.guard.prepareClutch()).to.equal('ready')
+    r.options.mode = 'off'
     r.tick()
     await answers.shift()?.()
     await flush()
-    // Both landed: nothing staged any more, dropped once PREP_TICKS have passed since the last click.
-    r.tick(100)
-    expect({ staged: r.guard.staged(), writes: r.writes, at14: r.slot(14), at36: r.slot(36), unanswered: answers.length })
-      .to.deep.equal({ staged: false, writes: ['click 14 0 2', 'click 14 0 2'], at14: 'water_bucket', at36: null, unanswered: 0 })
+    expect({ sent, staged: r.guard.staged(), at14: r.slot(14), at36: r.slot(36), unanswered: answers.length })
+      .to.deep.equal({ sent: 1, staged: false, at14: 'water_bucket', at36: null, unanswered: 0 })
+  })
+
+  it('a staging retried after a refusal into another hotbar slot is put back from that slot', async () => {
+    // The first click (into hotbar 0) is refused; an interrupt then selects hotbar 1, where the retry lands.
+    const r = rig([[14, 'water_bucket'], [37, 'bread']])
+    const click = r.bot.clickWindow
+    let refuse = true
+    r.bot.clickWindow = async (...a: [number, number, number]) => {
+      if (refuse) { refuse = false; r.writes.push(`refused ${a.join(' ')}`); throw new Error('Server rejected transaction') }
+      await click(...a)
+    }
+    const flush = async (): Promise<void> => { for (let i = 0; i < 5; i++) await Promise.resolve() }
+    r.tick(2)
+    expect(r.guard.prepareClutch()).to.equal('staging')
+    await flush()
+    r.bot.quickBarSlot = 1
+    r.tick(20)
+    expect(r.guard.prepareClutch()).to.equal('staging')
+    await flush()
+    r.options.mode = 'off'
+    r.tick()
+    await flush()
+    expect({ staged: r.guard.staged(), writes: r.writes, at14: r.slot(14), at37: r.slot(37) })
+      .to.deep.equal({ staged: false, writes: ['refused 14 0 2', 'click 14 1 2', 'click 14 1 2'], at14: 'water_bucket', at37: 'bread' })
   })
 
   it('leaves a recovery\'s swap that ends under an open window, as on main: no click later, no staging kept', () => {

@@ -139,8 +139,6 @@ interface Prep {
   item: string
   /** Ticks since the put-back was due with an action of pf's in flight, held or not. */
   actionWait: number
-  /** A second staging click went out (the first unanswered after 20 ticks): together they can swap back. */
-  repeated: boolean
 }
 
 /** Ticks a knockback keeps an airborne body suspect. */
@@ -388,9 +386,8 @@ export class FallGuard {
 
   private undoPrep (): void {
     const p = this.prep
-    // A window open keeps the staging for later, never drops it. So does a click of ours not answered yet after a
-    // repeated staging (1.16.5 and older; mineflayer gives up after 5 s): it can still swap back, so judge after it.
-    if (p === null || this.windowOpen() || (p.repeated && this.clicking > 0)) return
+    // A window open keeps the staging for later, never drops it.
+    if (p === null || this.windowOpen()) return
     this.prep = null
     const b = this.bot
     // The writes emit inventory events synchronously: a listener there sees the guard still at work.
@@ -1143,7 +1140,7 @@ export class FallGuard {
     const b = this.bot
     const ref = this.refs(null).filter(r => r.kind === 'water').sort((x, y) => x.cost - y.cost)[0]
     const h = handFor(ref.slot)
-    this.prep ??= { prevQuickBar: b.quickBarSlot ?? 0, selected: null, swap: null, at: this.ticks, item: ref.item.name, actionWait: 0, repeated: false }
+    this.prep ??= { prevQuickBar: b.quickBarSlot ?? 0, selected: null, swap: null, at: this.ticks, item: ref.item.name, actionWait: 0 }
     this.prep.at = this.ticks
     if (h.hand === 1) return 'ready'
     if (h.hotbar !== null) {
@@ -1153,13 +1150,14 @@ export class FallGuard {
       }
       return 'ready'
     }
-    if (this.ticks - this.stagedAt < 20) return 'staging'
+    // One click at a time (1.16.5 and older answer late): two can cancel out. One answered and not landed was refused
+    // (or given up on), so the next records its own slots.
+    if (this.ticks - this.stagedAt < 20 || this.clicking > 0) return 'staging'
     this.stagedAt = this.ticks
     try {
       const hotbar = b.quickBarSlot ?? 0
       const held = this.swap(ref.slot, hotbar)
-      if (this.prep.swap !== null) this.prep.repeated = true
-      this.prep.swap ??= { slot: ref.slot, hotbar, held }
+      this.prep.swap = { slot: ref.slot, hotbar, held }
     } catch {
       return 'missing'
     }

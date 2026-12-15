@@ -71,9 +71,11 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
     it is.
     Before, the click came whatever that slot held, so an item moved there since went into the hotbar, and with
     empty buckets in the hotbar slot, a staging the server never applied (1.16.5 and older) was carried out late.
-  - After a second staging click (the server had not answered the first within 1 s, 1.16.5 and older), it waits until
-    fall recovery's clicks are answered (mineflayer gives up after 5 s), since the two can cancel out. Before, a
-    put-back between their answers left the bucket staged with nothing left to put it back.
+  - Staging sends no second click while one of fall recovery's is unanswered (1.16.5 and older), and a click sent again
+    after the server refused one, or after mineflayer gave up on it (5 s), is put back from its own slots. A click
+    given up on can still land later. Before, a second click 1 s after an unanswered one could cancel it out and leave
+    the bucket staged with nothing left to put it back, also after takeoff, and a retry into another hotbar slot was
+    judged by the first click's slots, so the bucket stayed there.
 
 ### Fixed
 
