@@ -95,8 +95,9 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   until fall recovery's last click is answered if that takes longer (1.16.5 and older: at most mineflayer's 5 s).
 - A stop's brake that pressed sneak to keep the bot on an edge (with `allowStopSnap: false`, for one) lets go of it
   when the brake ends. Before, the sneak stayed down after the bot came to rest, so a route or your own code started
-  crouching. A sneak you pressed stays down, also one you let go of and pressed again on a later physics tick; a
-  release and re-press between two ticks is not seen, so that sneak goes up with the brake.
+  crouching. A sneak you pressed through `bot.setControlState` stays down when the brake ends, also one pressed while
+  the brake held it down. While it brakes, the brake can still let go of your sneak if only an unsneaking key keeps the
+  bot on its support, as before. To see such presses the plugin wraps `bot.setControlState` until `dispose()`.
 - An interrupt request whose `timeout` ran out behind one that waits longer is granted by a timer once that one is
   cancelled through its `signal`. Before, it waited for the next physics tick.
 

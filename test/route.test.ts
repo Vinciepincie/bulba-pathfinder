@@ -975,7 +975,7 @@ describe('route hosting', function () {
       expect({ sneak: again.bot.controlState.sneak, how }).to.deep.equal({ sneak: true, how: 'admitted' })
     })
 
-    it('pin: a release and re-press of the brake\'s sneak between two ticks leaves no trace: it goes up with the brake (documented limit)', () => {
+    it('a release and re-press of the brake\'s sneak between two ticks makes it the caller\'s: it stays down', () => {
       const r = sneakBrake(ROUTE_OPTIONS)
       r.bot.entity.velocity.x = 0.1
       r.pf.setGoal(new GoalBlock(12, 0, 0))
@@ -986,7 +986,52 @@ describe('route hosting', function () {
       r.bot.setControlState('sneak', true)
       r.bot.entity.velocity.x = 0
       r.bot.tick()
-      expect(r.bot.controlState.sneak).to.equal(false)
+      expect(r.bot.controlState.sneak).to.equal(true)
+    })
+
+    /** A brake holding sneak; `press` runs while it is down, then the brake ends by rest or a movement key. */
+    function pressDuringBrake (options: PathfinderOptions, press: (bot: DriveableBot) => void, byKey: boolean): { held: boolean, after: boolean } {
+      const r = sneakBrake(options)
+      r.bot.entity.velocity.x = 0.1
+      r.pf.setGoal(new GoalBlock(12, 0, 0))
+      r.bot.tick()
+      r.pf.stop()
+      for (let i = 0; i < 20 && !r.bot.controlState.sneak; i++) r.bot.tick()
+      const held = r.bot.controlState.sneak
+      press(r.bot)
+      if (byKey) r.bot.setControlState('back', true)
+      else r.bot.entity.velocity.x = 0
+      r.bot.tick()
+      r.bot.tick()
+      return { held, after: r.bot.controlState.sneak }
+    }
+
+    it('a sneak the caller presses while the brake already holds it down stays down when the brake ends', () => {
+      const press = (b: DriveableBot): void => { b.setControlState('sneak', true) }
+      const own = (): void => {}
+      const D = { useWorkerThreads: false }
+      expect({
+        restDefault: pressDuringBrake(D, press, false),
+        keyDefault: pressDuringBrake(D, press, true),
+        restHosting: pressDuringBrake(ROUTE_OPTIONS, press, false),
+        ownDefault: pressDuringBrake(D, own, false)
+      }).to.deep.equal({
+        restDefault: { held: true, after: true },
+        keyDefault: { held: true, after: true },
+        restHosting: { held: true, after: true },
+        ownDefault: { held: true, after: false }
+      })
+    })
+
+    it('dispose() puts back the setControlState it wrapped', () => {
+      const world = flat()
+      const bot = makeBot(world)
+      const set = bot.setControlState
+      bot.loadPlugin(createPathfinder({ useWorkerThreads: false }) as unknown as (b: unknown) => void)
+      const pf = (bot as unknown as { pathfinder: Pathfinder }).pathfinder
+      const wrapped = bot.setControlState !== set
+      pf.dispose()
+      expect({ wrapped, restored: bot.setControlState === set }).to.deep.equal({ wrapped: true, restored: true })
     })
 
     it('a default instance\'s brake lets go of the sneak it pressed once the body is still (0.2.0 kept it down)', () => {

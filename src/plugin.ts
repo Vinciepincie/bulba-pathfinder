@@ -648,7 +648,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         if (k.sneak !== undefined) {
           // Claim the sneak only if pf pressed it down (or claimed it already): a caller's own sneak stays theirs.
           const was = cs.sneak === true
-          bot.setControlState('sneak', k.sneak)
+          brakeSneakWrite = true
+          try { bot.setControlState('sneak', k.sneak) } finally { brakeSneakWrite = false }
           holdSneak = k.sneak && (holdSneak || !was)
         }
         holdKeyed = k.forward === true || k.back === true
@@ -1070,6 +1071,18 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let floatJump = false
     /** A brake pressed sneak (holdSupport): it lets go of it when the brake ends. */
     let holdSneak = false
+    /** Inside holdSupport's own sneak write. */
+    let brakeSneakWrite = false
+    // Any other press of sneak, even of a key already down, makes it the presser's: the brake leaves it down.
+    if (typeof bot.setControlState === 'function') {
+      const setControl = bot.setControlState
+      const claimed: typeof setControl = function (this: unknown, control, state) {
+        if (control === 'sneak' && state && !brakeSneakWrite) holdSneak = false
+        setControl.call(this, control, state)
+      }
+      bot.setControlState = claimed
+      disposers.push(() => { if (bot.setControlState === claimed) bot.setControlState = setControl })
+    }
     /** physTicks and the body's position object when pf last pressed jump, or let go of keys with a jump queued:
      * mineflayer queues a pressed jump (jumpQueued) for the next simulation, and letting go does not clear it. */
     let jumpTick = -1
