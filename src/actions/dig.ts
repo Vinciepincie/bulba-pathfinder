@@ -212,22 +212,33 @@ async function swingWatched (
   const bot = ctx.bot
   const from = bot.entity.position.clone()
   let aborted: string | null = null
-  const digState = bot as unknown as { targetDigBlock?: unknown, listeners?: (e: string) => unknown[] }
+  const digState = bot as unknown as { targetDigBlock?: unknown, lastDigTime?: unknown, listeners?: (e: string) => unknown[] }
   // A hosting instance only: a default one reads none of this, as on main.
   const watching = ctx.hosting === true
   let release: () => void = () => {}
-  // Mineflayer's dig of this block listens here until the block turns to air; a cancel removes the listener.
+  // Mineflayer's dig of this block waits here (its onBlockUpdate) until the block turns to air; a cancel removes it.
   const updateEvent = `blockUpdate:${pos.toString()}`
   let before: unknown[] | null = null
-  // A dig of this block started since this call holds no target and still waits for its update: mineflayer sent
-  // FINISH and its dig never settles, so a wrapper awaiting it writes nothing more.
-  const releaseIfSpent = (): void => {
+  let stuck: unknown = null
+  let stuckAt: unknown = null
+  // That wait, added since this call, with no target held: mineflayer sent FINISH and its dig never settles, so a
+  // wrapper awaiting it writes nothing more. Once seen it stays spent if a world switch drops the wait (lastDigTime
+  // unchanged); a late settle or another dig changes lastDigTime.
+  const spent = (): boolean => {
     const was = before
-    if (was === null) return
+    if (was === null) return false
     try {
-      if (digState.targetDigBlock == null && (digState.listeners?.(updateEvent) ?? []).some(l => !was.includes(l))) release()
-    } catch { /* a throwing accessor: stays counted */ }
+      const now = digState.listeners?.(updateEvent) ?? []
+      if (stuck !== null) return now.includes(stuck) || digState.lastDigTime === stuckAt
+      if (digState.targetDigBlock != null) return false
+      const wait = now.find(f => !was.includes(f) && (f as { name?: unknown } | null)?.name === 'onBlockUpdate')
+      if (wait === undefined) return false
+      stuck = wait
+      stuckAt = digState.lastDigTime
+      return true
+    } catch { return false /* a throwing accessor: stays counted */ }
   }
+  const releaseIfSpent = (): void => { if (spent()) release() }
 
   const abort = (why: string): void => {
     if (aborted) return
@@ -241,6 +252,8 @@ async function swingWatched (
 
   let airSamples = 0
   const watch = setInterval(() => {
+    // Seen before the timeout too: a world switch can drop the wait first.
+    if (stuck === null) spent()
     const e = bot.entity
     if (!e || aborted) return
     airSamples = e.onGround === false ? airSamples + 1 : 0

@@ -435,7 +435,8 @@ describe('route hosting: merge review round 2', function () {
       b.targetDigBlock = null
       b.lastDigTime = null
       return (block) => {
-        bot.on(`blockUpdate:${block.position.toString()}` as never, (() => {}) as never)
+        // Named as mineflayer's own.
+        bot.on(`blockUpdate:${block.position.toString()}` as never, function onBlockUpdate () {} as never)
         b.targetDigBlock = block
         setTimeout(() => { b.targetDigBlock = null; b.lastDigTime = performance.now() }, 10)
         return new Promise(() => {})
@@ -535,6 +536,73 @@ describe('route hosting: merge review round 2', function () {
       await new Promise(resolve => setTimeout(resolve, 50))
       expect({ dig, running: reach.opsRunning(bot), how: await ask(pf), packets, late: packets.length - sent })
         .to.deep.equal({ dig: 'DigFailed: timed out', running: false, how: 'admitted', packets: [0, 2], late: 0 })
+    })
+
+    it('with mineflayer\'s own digging plugin: a world switch after the finish drops its wait, and routes are still admitted', async () => {
+      const packets: number[] = []
+      const { bot, pf, dig } = await digThenAsk((bot) => {
+        const require = createRequire(import.meta.url)
+        const inject = require('mineflayer/lib/plugins/digging.js') as (b: unknown) => void
+        // Mineflayer's switchWorld: every sole blockUpdate listener gets (null, null) and is removed.
+        const switchWorld = (): void => {
+          for (const name of bot.eventNames()) {
+            const ls = bot.listeners(name)
+            if (typeof name === 'string' && name.startsWith('blockUpdate:') && ls.length === 1) {
+              bot.emit(name as never, null as never, null as never)
+              bot.off(name as never, ls[0] as never)
+            }
+          }
+        }
+        Object.assign(bot, {
+          _client: Object.assign(new EventEmitter(), {
+            write: (name: string, data: { status: number }) => {
+              if (name !== 'block_dig') return
+              packets.push(data.status)
+              if (data.status === 2) setTimeout(switchWorld, 200)
+            }
+          }),
+          swingArm: () => {},
+          _updateBlockState: () => {}
+        })
+        inject(bot)
+        Object.assign(bot, { digTime: () => 10 })
+      })
+      expect({ dig, running: reach.opsRunning(bot), how: await ask(pf), packets })
+        .to.deep.equal({ dig: 'DigFailed: timed out', running: false, how: 'admitted', packets: [0, 2] })
+    })
+
+    it('keeps counting a wrapper whose own block-update listener outlasts mineflayer\'s settled dig', async () => {
+      const out: unknown[] = []
+      // A rollback watcher of the wrapper's, named or not: neither is mineflayer's wait.
+      for (const watcher of [function onRollback () {}, () => {}]) {
+        let wrapped: Promise<void> | null = null
+        const { bot, pf, dig } = await digThenAsk((bot) => {
+          const b = bot as unknown as { targetDigBlock: unknown, lastDigTime: unknown }
+          b.targetDigBlock = null
+          b.lastDigTime = null
+          const raw = (block: unknown): Promise<void> => {
+            b.targetDigBlock = block
+            return new Promise(resolve => setTimeout(() => { b.targetDigBlock = null; b.lastDigTime = performance.now(); resolve() }, 10))
+          }
+          Object.assign(bot, {
+            dig: (block: { position: Vec3 }) => {
+              wrapped = raw(block).then(async () => {
+                bot.on(`blockUpdate:${block.position.toString()}` as never, watcher as never)
+                await new Promise(resolve => setTimeout(resolve, 2500))
+              })
+              return wrapped
+            },
+            stopDigging: () => {},
+            digTime: () => 10
+          })
+        })
+        out.push({ dig, running: reach.opsRunning(bot), how: await ask(pf) })
+        await wrapped
+      }
+      expect(out).to.deep.equal([
+        { dig: 'DigFailed: timed out', running: true, how: 'pf_busy' },
+        { dig: 'DigFailed: timed out', running: true, how: 'pf_busy' }
+      ])
     })
 
     it('keeps counting a bot.dig wrapper still at work after mineflayer\'s own dig settled, until it settles', async () => {
