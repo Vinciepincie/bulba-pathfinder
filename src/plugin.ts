@@ -6409,6 +6409,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         // An exclusive hold of the user's keeps its controls; autoEat's gives way to a recovery.
         userHolds: () => interrupts.exclusive && interrupts.holders.some(r => r !== autoEatReason()),
         handsBusy: () => interrupts.exclusive,
+        hosting: opts.routeHosting === true,
         acting: () => acting > 0 || opsRunning(bot),
         takeOver: () => {
           recoverStartedAt = performance.now()

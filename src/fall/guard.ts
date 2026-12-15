@@ -120,6 +120,8 @@ export interface GuardHost {
   /** The guard owned the controls and has let go; `planned` for a planned clutch drop. */
   released: (planned: boolean, landed: boolean) => void
   warn: (msg: string) => void
+  /** Routes can be hosted: only then does a rejected put-back warning mention them. */
+  hosting?: boolean
   /** Someone else's route drives the body: the guard only counts the fall, whatever the mode. */
   suspended?: () => boolean
 }
@@ -435,7 +437,7 @@ export class FallGuard {
     try { why = err instanceof Error ? err.message : String(err) } catch {}
     try {
       const name = this.bot.inventory?.slots?.[36 + hotbar]?.name ?? 'an item'
-      this.host.warn(`fall recovery could not put ${name} back from hotbar slot ${hotbar}: ${why}${held ? '; routes wait until that slot changes' : ''}`)
+      this.host.warn(`fall recovery could not put ${name} back from hotbar slot ${hotbar}: ${why}${held && this.host.hosting === true ? '; routes wait until that slot changes' : ''}`)
     } catch {}
   }
 

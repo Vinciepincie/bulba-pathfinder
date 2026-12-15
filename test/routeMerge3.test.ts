@@ -101,9 +101,9 @@ describe('route hosting: merge review round 3', function () {
 
   describe('1 (R11): a rejected put-back is judged by what the slot holds when the server says no', () => {
     /** An unplanned recovery in the air with a bucket in main slot 14; each click waits for `settle`. */
-    function airborne (hotbar: Slot): { bot: DriveableBot, pf: Pathfinder, slots: Slot[], warnings: string[], clicks: Array<{ slot: number, settle: (ok: boolean) => void }> } {
+    function airborne (hotbar: Slot, routeHosting = true): { bot: DriveableBot, pf: Pathfinder, slots: Slot[], warnings: string[], clicks: Array<{ slot: number, settle: (ok: boolean) => void }> } {
       const warnings: string[] = []
-      const { bot, pf } = setup(flat(), { ...ROUTE_OPTIONS, logger: { warn: (s: string) => { warnings.push(s) } } }, new Vec3(0.5, 20, 0.5))
+      const { bot, pf } = setup(flat(), { ...ROUTE_OPTIONS, routeHosting, logger: { warn: (s: string) => { warnings.push(s) } } }, new Vec3(0.5, 20, 0.5))
       const slots: Slot[] = new Array(46).fill(null)
       slots[14] = item('water_bucket', 14)
       slots[36] = hotbar
@@ -171,6 +171,24 @@ describe('route hosting: merge review round 3', function () {
       slots[36] = item('bucket', 36, 17)
       bot.tick()
       expect(await ask(pf)).to.equal('admitted')
+    })
+
+    it('a bot that hosts no routes: the refused put-back warning does not mention routes', async () => {
+      const { bot, pf, slots, clicks, warnings } = airborne(item('bucket', 36, 16), false)
+      for (let i = 0; i < 200 && clicks.length < 1; i++) bot.tick()
+      expect(clicks.length, 'staged').to.equal(1)
+      clicks[0].settle(true)
+      await flush()
+      slots[36] = item('bucket', 36)
+      pf.fallRecovery.mode = 'off'
+      bot.tick()
+      expect(clicks.length, 'put-back sent').to.equal(2)
+      clicks[1].settle(false)
+      await flush()
+      bot.entity.onGround = true
+      bot.tick()
+      expect(warnings.length).to.equal(1)
+      expect(warnings[0]).to.not.include('routes')
     })
 
     it('staging and put-back both refused: the hotbar holds what it held before, nothing is stuck', async () => {

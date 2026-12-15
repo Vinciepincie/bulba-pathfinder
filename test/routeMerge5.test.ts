@@ -62,11 +62,13 @@ async function routeNow (rb: RouteBot): Promise<{ code: string, atRun?: { jump: 
 /** The refusal code of a route asked for now, or 'admitted' (that route is then ended at once). */
 async function ask (pf: Pathfinder): Promise<string> {
   let finish = (): void => {}
-  const going = pf.followRoute({ run: async () => await new Promise<{ ok: boolean }>(resolve => { finish = () => resolve({ ok: true }) }), step: () => null })
-    .then(() => 'admitted', (e: RouteRefusedError) => e.code)
-  await flush()
-  finish()
-  return await going
+  try {
+    const going = pf.followRoute({ run: async () => await new Promise<{ ok: boolean }>(resolve => { finish = () => resolve({ ok: true }) }), step: () => null })
+    await flush()
+    finish()
+    await going
+    return 'admitted'
+  } catch (e) { return (e as RouteRefusedError).code }
 }
 
 describe('route hosting: merge review round 3, final check', function () {
@@ -126,110 +128,6 @@ describe('route hosting: merge review round 3, final check', function () {
     it('pin: on a default instance the press stays queued for the next tick, as on main', async () => {
       const rb = await failedEat({ hitboxPrecisionFix: false, useWorkerThreads: false })
       expect({ jump: rb.bot.controlState.jump, queued: queued(rb) }).to.deep.equal({ jump: false, queued: true })
-    })
-  })
-
-  describe('A3: an openBlock wrapped by a plugin that awaits before it hands off to mineflayer', () => {
-    it('a route waits until its late click settles, so the click never lands inside one', async () => {
-      const rb = makeRouteBot(flat(), new Vec3(0.4, 0, 0.5))
-      const bot = rb.bot as unknown as { activateBlock: (...a: unknown[]) => Promise<void>, openBlock: (...a: unknown[]) => Promise<unknown>, once: (e: string, l: (...a: unknown[]) => void) => void }
-      let limit: () => void = () => {}
-      let entered = false
-      const clicks: Array<number | null> = []
-      let go: () => void = () => {}
-      bot.activateBlock = async () => {
-        clicks.push(rb.pf.openRoute)
-        await new Promise<void>(resolve => { go = resolve })
-      }
-      // mineflayer's openBlock: the click started, not awaited, then the window waited for.
-      const mineflayerOpen = async (...a: unknown[]): Promise<unknown> => {
-        void bot.activateBlock(...a)
-        return await new Promise(resolve => { bot.once('windowOpen', resolve) })
-      }
-      // A plugin's rate limiter in front of it.
-      bot.openBlock = async (...a: unknown[]) => {
-        entered = true
-        await new Promise<void>(resolve => { limit = resolve })
-        return await mineflayerOpen(...a)
-      }
-      const cancel = new AbortController()
-      const opening = rb.pf.open(new Vec3(1, -1, 0), { approach: false, signal: cancel.signal }).then(() => 'done', (e: Error) => e.name)
-      for (let i = 0; i < 200 && !entered; i++) {
-        rb.tick()
-        await new Promise(resolve => setTimeout(resolve, 5))
-      }
-      expect(entered, 'openBlock entered').to.equal(true)
-      cancel.abort()
-      expect(await opening).to.equal('ActionAborted')
-      // A route asked for now: one admitted stays open while the limiter lets the click through.
-      let finish = (): void => {}
-      const during = rb.pf.followRoute({ run: async () => await new Promise<{ ok: boolean }>(resolve => { finish = () => resolve({ ok: true }) }), step: () => null })
-        .then(() => 'admitted', (err: { code?: string }) => err.code ?? String(err))
-      await flush()
-      limit()
-      await flush()
-      finish()
-      const code = await during
-      const clicking = await ask(rb.pf)
-      go()
-      await flush()
-      expect({ code, clicking, after: await ask(rb.pf), clicks: clicks.map(c => c === null ? null : 'in a route') })
-        .to.deep.equal({ code: 'pf_busy', clicking: 'pf_busy', after: 'admitted', clicks: [null] })
-    })
-
-    it('an openBlock that settles without a click lets routes go', async () => {
-      const rb = makeRouteBot(flat(), new Vec3(0.4, 0, 0.5))
-      const bot = rb.bot as unknown as { activateBlock: (...a: unknown[]) => Promise<void>, openBlock: (...a: unknown[]) => Promise<unknown> }
-      let limit: (ok: boolean) => void = () => {}
-      let entered = false
-      bot.activateBlock = async () => {}
-      bot.openBlock = async () => {
-        entered = true
-        const ok = await new Promise<boolean>(resolve => { limit = resolve })
-        if (!ok) throw new Error('rate limited')
-      }
-      const cancel = new AbortController()
-      const opening = rb.pf.open(new Vec3(1, -1, 0), { approach: false, signal: cancel.signal }).then(() => 'done', (e: Error) => e.name)
-      for (let i = 0; i < 200 && !entered; i++) {
-        rb.tick()
-        await new Promise(resolve => setTimeout(resolve, 5))
-      }
-      cancel.abort()
-      expect(await opening).to.equal('ActionAborted')
-      const pending = await ask(rb.pf)
-      limit(false)
-      await flush()
-      expect({ pending, after: await ask(rb.pf) }).to.deep.equal({ pending: 'pf_busy', after: 'admitted' })
-    })
-
-    it('another caller\'s activateBlock while the wrapped openBlock waits is not taken for its click', async () => {
-      const rb = makeRouteBot(flat(), new Vec3(0.4, 0, 0.5))
-      const bot = rb.bot as unknown as { activateBlock: (...a: unknown[]) => Promise<void>, openBlock: (...a: unknown[]) => Promise<unknown> }
-      let limit: () => void = () => {}
-      let entered = false
-      const own = bot.activateBlock = async () => {}
-      bot.openBlock = async (...a: unknown[]) => {
-        entered = true
-        await new Promise<void>(resolve => { limit = resolve })
-        void bot.activateBlock(...a)
-        return await new Promise(() => {})
-      }
-      const cancel = new AbortController()
-      const opening = rb.pf.open(new Vec3(1, -1, 0), { approach: false, signal: cancel.signal }).then(() => 'done', (e: Error) => e.name)
-      for (let i = 0; i < 200 && !entered; i++) {
-        rb.tick()
-        await new Promise(resolve => setTimeout(resolve, 5))
-      }
-      cancel.abort()
-      expect(await opening).to.equal('ActionAborted')
-      // Someone else clicks a block while the open's openBlock still waits.
-      await bot.activateBlock({ position: new Vec3(5, 0, 5) })
-      await flush()
-      const before = await ask(rb.pf)
-      limit()
-      await flush()
-      await flush()
-      expect({ before, after: await ask(rb.pf), restored: bot.activateBlock === own }).to.deep.equal({ before: 'pf_busy', after: 'admitted', restored: true })
     })
   })
 

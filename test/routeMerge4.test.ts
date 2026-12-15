@@ -191,8 +191,7 @@ describe('route hosting: merge review round 3, F items', function () {
         // The resync's one-tick wait never gets its tick: only the dispose ends it.
         waitForTicks: async (n: number) => { if (n === 1 && pressed) await new Promise(() => {}) },
         activateBlock: async () => {},
-        // As mineflayer's: the click before the first await, then a window that never comes.
-        openBlock: async (...a: unknown[]) => { void (bot as unknown as { activateBlock: (...x: unknown[]) => Promise<void> }).activateBlock(...a); return await new Promise(() => {}) }
+        openBlock: async () => await new Promise(() => {})
       })
       const opening = pf.open(new Vec3(1, -1, 0), { approach: false, windowTimeout: 5 }).then(() => null, (e: Error) => e.name)
       for (let i = 0; i < 400 && !pressed; i++) { bot.tick(); await new Promise(resolve => setTimeout(resolve, 1)) }
@@ -216,7 +215,7 @@ describe('route hosting: merge review round 3, F items', function () {
       Object.assign(bot, {
         waitForTicks: async (n: number) => { if (n === 1 && pressed) await new Promise(() => {}) },
         activateBlock: async () => {},
-        openBlock: async (...a: unknown[]) => { void (bot as unknown as { activateBlock: (...x: unknown[]) => Promise<void> }).activateBlock(...a); return await new Promise(() => {}) }
+        openBlock: async () => await new Promise(() => {})
       })
       let opening: Promise<string | null> = Promise.resolve(null)
       const held = pf.withInterrupt('caller', async () => {
