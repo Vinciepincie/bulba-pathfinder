@@ -260,9 +260,7 @@ counting the fall but opens no episode and builds no table. A fall still going o
 guard's again, usually with cause `airborne` (`knockback` or `explosion` right after one), and the route's descent
 does not count as a fall of the next goal's. An
 interrupt asked for during a route, `force` and an expired `timeout` included, waits for the route to end and is
-granted on a tick after it, or by its timer once the route has ended if its `timeout` ran out in the route. A
-request whose `timeout` ran out behind one that waits longer is granted by a timer once that one is cancelled through
-its `signal`, without a physics tick (a default instance grants it on the next tick). On a
+granted on a tick after it, or by its timer once the route has ended if its `timeout` ran out in the route. On a
 route-hosting instance a pause writes nothing, not even jump in water, unless the pathfinder has something of its own
 to stop: a goal, a path, a solve or one of the leftovers below. On versions that send velocity as `lpVec3` (1.21.11
 among them) the pathfinder replaces mineflayer's scaling of a self velocity packet with the server's value. In a route it
@@ -579,7 +577,8 @@ no `goto` rejects, and the walk resumes from the same node on release. Requests 
   even mid-jump. `0` waits as long as it takes.
 - `force`: take the bot on the next tick, without waiting.
 - `exclusive` (default `true`): `false` is for an observer that only needs the bot to stand still, and can share.
-- `signal`: cancels a request still waiting.
+- `signal`: cancels a request still waiting. A request whose `timeout` ran out behind it is then granted by a timer,
+  without waiting for a physics tick.
 
 No option overrides another exclusive holder, so the wait can be longer than `timeout`. Nor does any override an open
 [route](#botpathfinderfollowroutehost-options): every request, `force` and an expired `timeout` included, waits for
@@ -588,7 +587,8 @@ started is abandoned when a request is granted in its middle.
 
 While an exclusive request is held, every control is yours: the executor releases its keys and writes none until the
 release, not even jump in water. With no goal at all, the executor also leaves the controls alone, apart from braking
-its own last stop until the bot is still or something else presses a movement key.
+its own last stop until the bot is still or something else presses a movement key. A sneak that brake pressed goes up
+when it ends; one you pressed stays down.
 
 ## Fall recovery
 

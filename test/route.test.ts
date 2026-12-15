@@ -989,24 +989,15 @@ describe('route hosting', function () {
       expect(r.bot.controlState.sneak).to.equal(false)
     })
 
-    it('pin: a default instance\'s brake keeps its sneak down as on main', () => {
-      const { bot, pressed } = sneakBrake({ hitboxPrecisionFix: false, useWorkerThreads: false })
-      expect({ pressed, after: bot.controlState.sneak }).to.deep.equal({ pressed: true, after: true })
+    it('a default instance\'s brake lets go of the sneak it pressed once the body is still (0.2.0 kept it down)', () => {
+      const { bot, pressed } = sneakBrake({ useWorkerThreads: false })
+      expect({ pressed, after: bot.controlState.sneak }).to.deep.equal({ pressed: true, after: false })
     })
 
-    it('a default instance\'s brake never reads the sneak key, as on main', () => {
-      let reads = 0
-      const { pressed } = sneakBrake({ hitboxPrecisionFix: false, useWorkerThreads: false }, (b) => {
-        const cs = b.controlState as unknown as Record<string, boolean>
-        let sneak = cs.sneak
-        Object.defineProperty(cs, 'sneak', {
-          configurable: true,
-          enumerable: true,
-          get: () => { if (/src[\\/]plugin\.ts/.test(new Error().stack ?? '')) reads++; return sneak },
-          set: (v: boolean) => { sneak = v }
-        })
-      })
-      expect({ pressed, reads }).to.deep.equal({ pressed: true, reads: 0 })
+    it('a default instance\'s brake keeps a sneak the caller pressed, and lets go of its own', () => {
+      const caller = sneakBrake({ useWorkerThreads: false }, (b) => { b.setControlState('sneak', true) })
+      const own = sneakBrake({ useWorkerThreads: false })
+      expect({ caller: caller.bot.controlState.sneak, own: own.pressed && !own.bot.controlState.sneak }).to.deep.equal({ caller: true, own: true })
     })
 
     // Pins: green before the branch too.

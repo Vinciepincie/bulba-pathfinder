@@ -32,17 +32,13 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
     see helpers of an instance without route hosting, or a `stop()` still running when a `path_stop` listener
     replaces the instance.
   - On a route-hosting instance a pause writes nothing unless the pathfinder has something of its own to stop, and a
-    brake in water ends once the drift is gone (in a current, once a movement key is pressed). A brake lets go of the
-    sneak it pressed when it ends, so a route no longer starts crouching (a default instance keeps it down as before). A
-    release and re-press of that sneak between two physics ticks is not seen, so it goes up too.
-    An interrupt request whose `timeout` ran out behind one cancelled through its `signal` is granted without waiting
-    for a physics tick.
+    brake in water ends once the drift is gone (in a current, once a movement key is pressed).
   - Types `RouteHost`, `RouteStepInfo`, `RouteRunResult`, `FollowRouteOptions`, `RouteRefusedError`,
     `RouteRefusedCode`, `RouteAbortedError`, `RouteAbortReason`, `RouteStartEvent`, `RouteStepEvent` and
     `RouteEndEvent`.
 
-  Without the option nothing changes, apart from the clutch put-back entries under Changed and Fixed, which apply to
-  every instance.
+  Without the option nothing changes, apart from the clutch put-back, stop brake sneak and interrupt entries under
+  Changed and Fixed, which apply to every instance.
 
 ### Changed
 
@@ -97,6 +93,12 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   slot already held empty buckets; a staging click that never lands is not clicked back. Set back to
   `'recover'`, the executor stages the bucket again: one more click pair and up to 1 s at the edge, or
   until fall recovery's last click is answered if that takes longer (1.16.5 and older: at most mineflayer's 5 s).
+- A stop's brake that pressed sneak to keep the bot on an edge (with `allowStopSnap: false`, for one) lets go of it
+  when the brake ends. Before, the sneak stayed down after the bot came to rest, so a route or your own code started
+  crouching. A sneak you pressed stays down, also one you let go of and pressed again on a later physics tick; a
+  release and re-press between two ticks is not seen, so that sneak goes up with the brake.
+- An interrupt request whose `timeout` ran out behind one that waits longer is granted by a timer once that one is
+  cancelled through its `signal`. Before, it waited for the next physics tick.
 
 ## 0.2.0 (2026-11-13)
 

@@ -646,11 +646,10 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         bot.setControlState('right', false)
         bot.setControlState('sprint', false)
         if (k.sneak !== undefined) {
-          // A hosting instance claims the sneak only if it pressed it down (or claimed it already); a default one reads nothing.
-          const hosting = opts.routeHosting === true
-          const was = hosting && cs.sneak === true
+          // Claim the sneak only if pf pressed it down (or claimed it already): a caller's own sneak stays theirs.
+          const was = cs.sneak === true
           bot.setControlState('sneak', k.sneak)
-          if (hosting) holdSneak = k.sneak && (holdSneak || !was)
+          holdSneak = k.sneak && (holdSneak || !was)
         }
         holdKeyed = k.forward === true || k.back === true
         return true
@@ -1036,7 +1035,6 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     const interrupts = new InterruptController(bot as unknown as { emit: (e: string, ...a: unknown[]) => boolean }, {
       isSafe: () => !digging && !placing && !guardOwns() && bodySupported(),
       blocked: () => guardOwns() || route !== null,
-      rearmOnDrop: opts.routeHosting === true,
       onPause: () => {
         if (ownersBody()) return
         // The last writes before the holder owns the controls: release every executor key, with no
@@ -1070,7 +1068,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let settling = false
     /** A hosting instance's brake pressed jump in water: it lets go of it when the brake ends. */
     let floatJump = false
-    /** A hosting instance's brake pressed sneak (holdSupport): it lets go of it when the brake ends. */
+    /** A brake pressed sneak (holdSupport): it lets go of it when the brake ends. */
     let holdSneak = false
     /** physTicks and the body's position object when pf last pressed jump, or let go of keys with a jump queued:
      * mineflayer queues a pressed jump (jumpQueued) for the next simulation, and letting go does not clear it. */
