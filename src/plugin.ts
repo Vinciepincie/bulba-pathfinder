@@ -646,10 +646,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         bot.setControlState('right', false)
         bot.setControlState('sprint', false)
         if (k.sneak !== undefined) {
-          const was = cs.sneak === true
+          // A hosting instance claims the sneak only if it pressed it down (or claimed it already); a default one reads nothing.
+          const hosting = opts.routeHosting === true
+          const was = hosting && cs.sneak === true
           bot.setControlState('sneak', k.sneak)
-          // A hosting instance claims the sneak only if it pressed it down (or claimed it already).
-          if (opts.routeHosting === true) holdSneak = k.sneak && (holdSneak || !was)
+          if (hosting) holdSneak = k.sneak && (holdSneak || !was)
         }
         holdKeyed = k.forward === true || k.back === true
         return true

@@ -994,6 +994,21 @@ describe('route hosting', function () {
       expect({ pressed, after: bot.controlState.sneak }).to.deep.equal({ pressed: true, after: true })
     })
 
+    it('a default instance\'s brake never reads the sneak key, as on main', () => {
+      let reads = 0
+      const { pressed } = sneakBrake({ hitboxPrecisionFix: false, useWorkerThreads: false }, (b) => {
+        const cs = b.controlState as unknown as Record<string, boolean>
+        let sneak = cs.sneak
+        Object.defineProperty(cs, 'sneak', {
+          configurable: true,
+          enumerable: true,
+          get: () => { if (/src[\\/]plugin\.ts/.test(new Error().stack ?? '')) reads++; return sneak },
+          set: (v: boolean) => { sneak = v }
+        })
+      })
+      expect({ pressed, reads }).to.deep.equal({ pressed: true, reads: 0 })
+    })
+
     // Pins: green before the branch too.
 
     it('pin: pf writes nothing and does no work on a route\'s ticks or the 5 idle ticks after it', async () => {
