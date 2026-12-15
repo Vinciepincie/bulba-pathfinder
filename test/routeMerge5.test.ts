@@ -62,13 +62,11 @@ async function routeNow (rb: RouteBot): Promise<{ code: string, atRun?: { jump: 
 /** The refusal code of a route asked for now, or 'admitted' (that route is then ended at once). */
 async function ask (pf: Pathfinder): Promise<string> {
   let finish = (): void => {}
-  try {
-    const going = pf.followRoute({ run: async () => await new Promise<{ ok: boolean }>(resolve => { finish = () => resolve({ ok: true }) }), step: () => null })
-    await flush()
-    finish()
-    await going
-    return 'admitted'
-  } catch (e) { return (e as RouteRefusedError).code }
+  const going = pf.followRoute({ run: async () => await new Promise<{ ok: boolean }>(resolve => { finish = () => resolve({ ok: true }) }), step: () => null })
+    .then(() => 'admitted', (e: RouteRefusedError) => e.code)
+  await flush()
+  finish()
+  return await going
 }
 
 describe('route hosting: merge review round 3, final check', function () {
