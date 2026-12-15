@@ -1435,32 +1435,51 @@ describe('route hosting and clutch restoration, round two', function () {
     expect([await attempt, await ask(pf)]).to.deep.equal(['pf_busy', 'admitted'])
   })
 
-  it('R8 counts the raw dig after its abort and timeout', async () => {
-    const world = flat()
-    const bot = makeDriveableBot(world, new Vec3(0.5, 0, 0.5))
-    let finish: (() => void) | undefined
-    Object.assign(bot, {
-      waitForTicks: async () => {},
-      dig: async () => await new Promise<void>(resolve => { finish = resolve })
-    })
-    bot.loadPlugin(createPathfinder(ROUTE_OPTIONS) as unknown as (b: unknown) => void)
-    const pf = bot.pathfinder as Pathfinder
-    const ac = new AbortController()
-    const clock = fakeTime()
-    try {
-      const dig = pf.dig(new Vec3(1, -1, 0), {
-        signal: ac.signal, equipTool: false, pacing: 'none', requireCursor: false, allowGeometric: true
-      }).catch((e: Error) => e.name)
-      for (let i = 0; i < 20 && !finish; i++) { bot.tick(); await flush() }
-      expect(finish).to.be.a('function')
-      ac.abort()
-      clock.advance(60000)
-      expect(await dig).to.equal('ActionAborted')
-      const pending = await ask(pf)
-      finish!()
-      await flush()
-      expect([pending, await ask(pf)]).to.deep.equal(['pf_busy', 'admitted'])
-    } finally { clock.restore() }
+  it('R8 counts the raw dig after its abort and timeout: until it settles, or 5 s after the timeout', async () => {
+    const out: unknown[] = []
+    for (const settles of [true, false]) {
+      const world = flat()
+      const bot = makeDriveableBot(world, new Vec3(0.5, 0, 0.5))
+      let finish: (() => void) | undefined
+      Object.assign(bot, {
+        waitForTicks: async () => {},
+        dig: async () => await new Promise<void>(resolve => { finish = resolve }),
+        // A 2 s timeout: 10 ms and its slack.
+        digTime: () => 10
+      })
+      bot.loadPlugin(createPathfinder(ROUTE_OPTIONS) as unknown as (b: unknown) => void)
+      const pf = bot.pathfinder as Pathfinder
+      const ac = new AbortController()
+      const clock = fakeTime()
+      try {
+        let failed = ''
+        const dig = pf.dig(new Vec3(1, -1, 0), {
+          signal: ac.signal, equipTool: false, pacing: 'none', requireCursor: false, allowGeometric: true
+        }).catch((e: Error) => { failed = e.name })
+        for (let i = 0; i < 20 && !finish; i++) { bot.tick(); await flush() }
+        expect(finish).to.be.a('function')
+        ac.abort()
+        // The abort alone does not end the wait: its timeout does.
+        for (let i = 0; i < 50 && failed === ''; i++) { clock.advance(100); await flush() }
+        await dig
+        const asked = [await ask(pf)]
+        if (settles) {
+          finish!()
+        } else {
+          clock.advance(4800)
+          await flush()
+          asked.push(await ask(pf))
+          clock.advance(200)
+        }
+        await flush()
+        asked.push(await ask(pf))
+        out.push([failed, ...asked])
+      } finally { clock.restore() }
+    }
+    expect(out).to.deep.equal([
+      ['ActionAborted', 'pf_busy', 'admitted'],
+      ['ActionAborted', 'pf_busy', 'pf_busy', 'admitted']
+    ])
   })
 
   for (const failure of ['getter', 'suspend', 'resume']) {

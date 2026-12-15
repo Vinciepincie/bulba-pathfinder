@@ -21,6 +21,9 @@ const WATCH_INTERVAL = 50
 /** Slack added to the dig-time estimate before the wall-clock timeout fires. */
 const DIG_TIMEOUT_SLACK = 2000
 
+/** How long a route-hosting instance still counts a raw dig after its timeout gave up on it, ms. */
+const DIG_LINGER_MS = 5000
+
 /** Ticks a break waits for the server's answer when no pacing cooldown already gives it the time. */
 const REFUSAL_TICKS = 4
 
@@ -212,39 +215,11 @@ async function swingWatched (
   const bot = ctx.bot
   const from = bot.entity.position.clone()
   let aborted: string | null = null
-  const digState = bot as unknown as { targetDigBlock?: unknown, lastDigTime?: unknown, listeners?: (e: string) => unknown[] }
-  // A hosting instance only: a default one reads none of this, as on main.
-  const watching = ctx.hosting === true
-  let release: () => void = () => {}
-  // Mineflayer's dig of this block waits here (its onBlockUpdate) until the block turns to air; a cancel removes it.
-  const updateEvent = `blockUpdate:${pos.toString()}`
-  let before: unknown[] | null = null
-  let stuck: unknown = null
-  let stuckAt: unknown = null
-  // That wait, added since this call, with no target held: mineflayer sent FINISH and its dig never settles, so a
-  // wrapper awaiting it writes nothing more. Once seen it stays spent if a world switch drops the wait (lastDigTime
-  // unchanged); a late settle or another dig changes lastDigTime.
-  const spent = (): boolean => {
-    const was = before
-    if (was === null) return false
-    try {
-      const now = digState.listeners?.(updateEvent) ?? []
-      if (stuck !== null) return now.includes(stuck) || digState.lastDigTime === stuckAt
-      if (digState.targetDigBlock != null) return false
-      const wait = now.find(f => !was.includes(f) && (f as { name?: unknown } | null)?.name === 'onBlockUpdate')
-      if (wait === undefined) return false
-      stuck = wait
-      stuckAt = digState.lastDigTime
-      return true
-    } catch { return false /* a throwing accessor: stays counted */ }
-  }
-  const releaseIfSpent = (): void => { if (spent()) release() }
 
   const abort = (why: string): void => {
     if (aborted) return
     aborted = why
     try { bot.stopDigging?.() } catch { /* best effort */ }
-    releaseIfSpent()
   }
 
   const onForcedMove = (): void => abort('server lagback')
@@ -252,8 +227,6 @@ async function swingWatched (
 
   let airSamples = 0
   const watch = setInterval(() => {
-    // Seen before the timeout too: a world switch can drop the wait first.
-    if (stuck === null) spent()
     const e = bot.entity
     if (!e || aborted) return
     airSamples = e.onGround === false ? airSamples + 1 : 0
@@ -284,16 +257,14 @@ async function swingWatched (
   let digError: unknown = null
   try {
     ctx.pacer.noteAction(bot.heldItem?.name ?? null)
-    if (watching) {
-      try { before = [...(digState.listeners?.(updateEvent) ?? [])] } catch { /* stays counted */ }
-    }
     const swing = ctx.rawDig(block, true, face)
-    // Counted (opsRunning) until it settles or mineflayer is done with it: an unloaded chunk never settles it.
-    const released = new Promise<void>(resolve => { release = resolve })
-    trackOp(bot, watching ? Promise.race([swing, released]) : swing)
+    // Its own timeout gives up on it, not the dig itself: counted until it settles (opsRunning). On a hosting
+    // instance at most DIG_LINGER_MS after that timeout: a dig whose chunk unloaded never settles.
+    const linger = ctx.hosting === true ? lingerAfter(swing) : null
+    trackOp(bot, linger !== null ? Promise.race([swing, linger.released]) : swing)
     await withTimeout(swing, budget, () => {
       abort('dig timed out')
-      releaseIfSpent()
+      linger?.start()
     })
   } catch (err) {
     digError = err
@@ -311,6 +282,25 @@ async function swingWatched (
     throw new ActionError(ActionErrors.DIG_FAILED, `Dig at ${fmt(pos)} abandoned: ${aborted}.`, pos, true)
   }
   if (digError) throw digError
+}
+
+/** `released` resolves DIG_LINGER_MS after `start()`, unless `swing` settles first. */
+function lingerAfter (swing: Promise<unknown>): { released: Promise<void>, start: () => void } {
+  let settled = false
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let release: () => void = () => {}
+  const released = new Promise<void>(resolve => { release = resolve })
+  const done = (): void => {
+    settled = true
+    if (timer !== null) clearTimeout(timer)
+  }
+  swing.then(done, done)
+  const start = (): void => {
+    if (settled || timer !== null) return
+    timer = setTimeout(release, DIG_LINGER_MS)
+    ;(timer as { unref?: () => unknown }).unref?.()
+  }
+  return { released, start }
 }
 
 function deadlineFrom (timeout: number): number {

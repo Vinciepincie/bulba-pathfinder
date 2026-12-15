@@ -406,8 +406,8 @@ describe('route hosting: merge review round 2', function () {
     })
   })
 
-  describe('R8b: a timed-out dig whose chunk unloaded under mineflayer\'s finish', () => {
-    /** Digs stone at (1,0,0) with pf.dig on a route bot whose bot.dig `install` sets up; returns the dig's outcome. */
+  describe('R8b: a dig given up on is counted until it settles, on a hosting instance at most 5 s past its timeout', () => {
+    /** Digs stone at (1,0,0) with pf.dig on a bot whose bot.dig `install` sets up; returns once the dig has failed. */
     async function digThenAsk (install: (bot: DriveableBot) => void, options: PathfinderOptions = ROUTE_OPTIONS): Promise<{ bot: DriveableBot, pf: Pathfinder, dig: string }> {
       const world = flat()
       world.fill(1, 0, 0, 1, 0, 0, STONE)
@@ -428,207 +428,72 @@ describe('route hosting: merge review round 2', function () {
       return { bot, pf, dig }
     }
 
-    /** Mineflayer's dig on a column that is gone: FINISH sent and target cleared in 10 ms, its block update listener
-     * left waiting, the promise never settling. */
-    function lostDig (bot: DriveableBot): (block: { position: Vec3 }) => Promise<void> {
-      const b = bot as unknown as { targetDigBlock: unknown, lastDigTime: unknown }
-      b.targetDigBlock = null
-      b.lastDigTime = null
-      return (block) => {
-        // Named as mineflayer's own.
-        bot.on(`blockUpdate:${block.position.toString()}` as never, function onBlockUpdate () {} as never)
-        b.targetDigBlock = block
-        setTimeout(() => { b.targetDigBlock = null; b.lastDigTime = performance.now() }, 10)
-        return new Promise(() => {})
+    /** ms until `free` holds, polled every 100 ms, or null after `cap` ms. */
+    async function freedAfter (free: () => Promise<boolean>, cap = 6500): Promise<number | null> {
+      const t0 = performance.now()
+      while (performance.now() - t0 < cap) {
+        if (await free()) return performance.now() - t0
+        await new Promise(resolve => setTimeout(resolve, 100))
       }
+      return null
     }
 
-    it('lets the count go once mineflayer has finished the dig and holds no target, so routes are admitted', async () => {
-      const { bot, pf, dig } = await digThenAsk((bot) => {
-        Object.assign(bot, {
-          dig: lostDig(bot),
-          stopDigging: () => {},
-          digTime: () => 10
-        })
-      })
-      expect({ dig, running: reach.opsRunning(bot), how: await ask(pf) })
-        .to.deep.equal({ dig: 'DigFailed: timed out', running: false, how: 'admitted' })
-    })
-
-    it('a foreign dig its start cancelled settles nothing, of another block or of the same: the count still goes', async () => {
-      const out: unknown[] = []
-      for (const at of [new Vec3(5, 0, 5), new Vec3(1, 0, 0)]) {
-        const { bot, pf, dig } = await digThenAsk((bot) => {
-          const raw = lostDig(bot)
-          Object.assign(bot, {
-            dig: (block: { position: Vec3 }) => {
-              // Another consumer's dig, cancelled by this start.
-              bot.emit('diggingAborted', { position: at })
-              return raw(block)
-            },
-            stopDigging: () => {},
-            digTime: () => 10
-          })
-        })
-        out.push({ dig, running: reach.opsRunning(bot), how: await ask(pf) })
+    /** A bot.dig that never settles (its chunk unloaded), with mineflayer's dig bookkeeping as getters that log reads. */
+    const lost = (reads: string[]) => (bot: DriveableBot): void => {
+      for (const k of ['targetDigBlock', 'lastDigTime']) {
+        Object.defineProperty(bot, k, { configurable: true, get: () => { reads.push(k); return null } })
       }
-      expect(out).to.deep.equal([
-        { dig: 'DigFailed: timed out', running: false, how: 'admitted' },
-        { dig: 'DigFailed: timed out', running: false, how: 'admitted' }
-      ])
-    })
-
-    it('keeps counting a bot.dig wrapper that has not started this dig yet while a foreign dig ends', async () => {
-      let go: () => void = () => {}
-      const { bot, pf, dig } = await digThenAsk((bot) => {
-        const raw = lostDig(bot)
-        const b = bot as unknown as { targetDigBlock: unknown, lastDigTime: unknown }
-        Object.assign(bot, {
-          // Queued behind another plugin's dig, which ends elsewhere meanwhile.
-          dig: async (block: { position: Vec3 }) => {
-            b.targetDigBlock = { position: new Vec3(5, 0, 5) }
-            setTimeout(() => {
-              b.targetDigBlock = null
-              b.lastDigTime = performance.now()
-              bot.emit('diggingCompleted', { position: new Vec3(5, 0, 5) })
-            }, 10)
-            await new Promise<void>(resolve => { go = resolve })
-            return await raw(block)
-          },
-          stopDigging: () => {},
-          digTime: () => 10
-        })
+      const listeners = bot.listeners.bind(bot)
+      Object.assign(bot, {
+        listeners: (e: string) => { reads.push('listeners'); return listeners(e) },
+        dig: () => new Promise(() => {}),
+        stopDigging: () => {},
+        digTime: () => 10
       })
-      expect({ dig, running: reach.opsRunning(bot), how: await ask(pf) })
-        .to.deep.equal({ dig: 'DigFailed: timed out', running: true, how: 'pf_busy' })
-      go()
-    })
+    }
 
-    it('keeps counting a bot.dig wrapper whose mineflayer dig is of another block', async () => {
-      const { bot, pf, dig } = await digThenAsk((bot) => {
-        const raw = lostDig(bot)
-        Object.assign(bot, {
-          // Re-aimed: digs the block under its cursor instead.
-          dig: async () => await raw({ position: new Vec3(2, 0, 0) }),
-          stopDigging: () => {},
-          digTime: () => 10
-        })
-      })
-      expect({ dig, running: reach.opsRunning(bot), how: await ask(pf) })
-        .to.deep.equal({ dig: 'DigFailed: timed out', running: true, how: 'pf_busy' })
-    })
-
-    it('with mineflayer\'s own digging plugin: no packet after the release, and routes are admitted', async () => {
+    it('a dig that never settles: pf_busy right after it fails, admitted about 5 s later; a default instance keeps counting it', async () => {
+      const hostedReads: string[] = []
+      const defaultReads: string[] = []
       const packets: number[] = []
-      const { bot, pf, dig } = await digThenAsk((bot) => {
+      // Mineflayer's own digging plugin on a column that is gone: the world write emits no blockUpdate.
+      const mineflayer = (bot: DriveableBot): void => {
         const require = createRequire(import.meta.url)
         const inject = require('mineflayer/lib/plugins/digging.js') as (b: unknown) => void
         Object.assign(bot, {
           _client: Object.assign(new EventEmitter(), { write: (name: string, data: { status: number }) => { if (name === 'block_dig') packets.push(data.status) } }),
           swingArm: () => {},
-          // The column is gone: the world write emits no blockUpdate.
           _updateBlockState: () => {}
         })
         inject(bot)
         Object.assign(bot, { digTime: () => 10 })
-      })
-      const sent = packets.length
-      await new Promise(resolve => setTimeout(resolve, 50))
-      expect({ dig, running: reach.opsRunning(bot), how: await ask(pf), packets, late: packets.length - sent })
-        .to.deep.equal({ dig: 'DigFailed: timed out', running: false, how: 'admitted', packets: [0, 2], late: 0 })
-    })
-
-    it('with mineflayer\'s own digging plugin: a world switch after the finish drops its wait, and routes are still admitted', async () => {
-      const packets: number[] = []
-      const { bot, pf, dig } = await digThenAsk((bot) => {
-        const require = createRequire(import.meta.url)
-        const inject = require('mineflayer/lib/plugins/digging.js') as (b: unknown) => void
-        // Mineflayer's switchWorld: every sole blockUpdate listener gets (null, null) and is removed.
-        const switchWorld = (): void => {
-          for (const name of bot.eventNames()) {
-            const ls = bot.listeners(name)
-            if (typeof name === 'string' && name.startsWith('blockUpdate:') && ls.length === 1) {
-              bot.emit(name as never, null as never, null as never)
-              bot.off(name as never, ls[0] as never)
-            }
-          }
-        }
-        Object.assign(bot, {
-          _client: Object.assign(new EventEmitter(), {
-            write: (name: string, data: { status: number }) => {
-              if (name !== 'block_dig') return
-              packets.push(data.status)
-              if (data.status === 2) setTimeout(switchWorld, 200)
-            }
-          }),
-          swingArm: () => {},
-          _updateBlockState: () => {}
-        })
-        inject(bot)
-        Object.assign(bot, { digTime: () => 10 })
-      })
-      expect({ dig, running: reach.opsRunning(bot), how: await ask(pf), packets })
-        .to.deep.equal({ dig: 'DigFailed: timed out', running: false, how: 'admitted', packets: [0, 2] })
-    })
-
-    it('keeps counting a wrapper whose own block-update listener outlasts mineflayer\'s settled dig', async () => {
-      const out: unknown[] = []
-      // A rollback watcher of the wrapper's, named or not: neither is mineflayer's wait.
-      for (const watcher of [function onRollback () {}, () => {}]) {
-        let wrapped: Promise<void> | null = null
-        const { bot, pf, dig } = await digThenAsk((bot) => {
-          const b = bot as unknown as { targetDigBlock: unknown, lastDigTime: unknown }
-          b.targetDigBlock = null
-          b.lastDigTime = null
-          const raw = (block: unknown): Promise<void> => {
-            b.targetDigBlock = block
-            return new Promise(resolve => setTimeout(() => { b.targetDigBlock = null; b.lastDigTime = performance.now(); resolve() }, 10))
-          }
-          Object.assign(bot, {
-            dig: (block: { position: Vec3 }) => {
-              wrapped = raw(block).then(async () => {
-                bot.on(`blockUpdate:${block.position.toString()}` as never, watcher as never)
-                await new Promise(resolve => setTimeout(resolve, 2500))
-              })
-              return wrapped
-            },
-            stopDigging: () => {},
-            digTime: () => 10
-          })
-        })
-        out.push({ dig, running: reach.opsRunning(bot), how: await ask(pf) })
-        await wrapped
       }
-      expect(out).to.deep.equal([
-        { dig: 'DigFailed: timed out', running: true, how: 'pf_busy' },
-        { dig: 'DigFailed: timed out', running: true, how: 'pf_busy' }
-      ])
+      const run = async (install: (bot: DriveableBot) => void, options?: PathfinderOptions): Promise<unknown> => {
+        const { bot, pf, dig } = await digThenAsk(install, options)
+        const hosting = options === undefined
+        const busy = hosting ? await ask(pf) : reach.opsRunning(bot)
+        const freed = await freedAfter(async () => hosting ? await ask(pf) === 'admitted' : !reach.opsRunning(bot))
+        return { dig, busy, freed: freed === null ? null : freed > 4000 && freed < 5600 }
+      }
+      const [stub, real, plain] = await Promise.all([run(lost(hostedReads)), run(mineflayer), run(lost(defaultReads), DEFAULT)])
+      expect({ stub, real, plain, hostedReads, defaultReads, packets }).to.deep.equal({
+        stub: { dig: 'DigFailed: timed out', busy: 'pf_busy', freed: true },
+        real: { dig: 'DigFailed: timed out', busy: 'pf_busy', freed: true },
+        plain: { dig: 'DigFailed: timed out', busy: true, freed: null },
+        hostedReads: [],
+        defaultReads: [],
+        packets: [0, 2]
+      })
     })
 
-    it('keeps counting a bot.dig wrapper still at work after mineflayer\'s own dig settled, until it settles', async () => {
+    it('a bot.dig wrapper that writes and settles within the 5 s keeps routes refused until it settles, then admits at once', async () => {
       const writes: string[] = []
       let wrapped: Promise<void> | null = null
       const { bot, pf, dig } = await digThenAsk((bot) => {
-        const b = bot as unknown as { targetDigBlock: unknown, lastDigTime: unknown }
-        b.targetDigBlock = null
-        b.lastDigTime = null
-        // Mineflayer's dig, finished and settled in 10 ms.
-        const raw = (block: unknown): Promise<void> => {
-          b.targetDigBlock = block
-          return new Promise(resolve => setTimeout(() => {
-            b.targetDigBlock = null
-            b.lastDigTime = performance.now()
-            bot.emit('diggingCompleted', block)
-            resolve()
-          }, 10))
-        }
         Object.assign(bot, {
-          // A wrapper installed before pf: it puts the held item back past pf's own timeout.
-          dig: (block: unknown) => {
-            wrapped = raw(block).then(async () => {
-              await new Promise(resolve => setTimeout(resolve, 2500))
-              writes.push('equip')
-            })
+          // Puts the held item back 500 ms past pf's own 2 s timeout.
+          dig: () => {
+            wrapped = new Promise<void>(resolve => setTimeout(resolve, 2500)).then(() => { writes.push('equip') })
             return wrapped
           },
           stopDigging: () => {},
@@ -637,30 +502,23 @@ describe('route hosting: merge review round 2', function () {
       })
       const during = { dig, running: reach.opsRunning(bot), how: await ask(pf), writes: [...writes] }
       await wrapped
+      const t0 = performance.now()
       await flush()
-      expect({ during, running: reach.opsRunning(bot), how: await ask(pf), writes })
+      const how = await ask(pf)
+      expect({ during, running: reach.opsRunning(bot), how, writes, atOnce: performance.now() - t0 < 1000 })
         .to.deep.equal({
           during: { dig: 'DigFailed: timed out', running: true, how: 'pf_busy', writes: [] },
           running: false,
           how: 'admitted',
-          writes: ['equip']
+          writes: ['equip'],
+          atOnce: true
         })
     })
 
-    it('reads no dig bookkeeping on a default instance, and a throwing getter only keeps a hosting one counted', async () => {
-      /** Mineflayer's dig state as getters that throw, and a raw dig that never settles. */
-      const throwing = (reads: string[]) => (bot: DriveableBot): void => {
-        for (const k of ['targetDigBlock', 'lastDigTime']) {
-          Object.defineProperty(bot, k, { configurable: true, get: () => { reads.push(k); throw new Error(`${k} getter`) } })
-        }
-        Object.assign(bot, { dig: () => new Promise(() => {}), stopDigging: () => {}, digTime: () => 10 })
-      }
-      const plain: string[] = []
-      const def = await digThenAsk(throwing(plain), DEFAULT)
-      const hosted: string[] = []
-      const host = await digThenAsk(throwing(hosted))
-      expect({ def: def.dig, plain, host: host.dig, read: hosted.length > 0, running: reach.opsRunning(host.bot), how: await ask(host.pf) })
-        .to.deep.equal({ def: 'DigFailed: timed out', plain: [], host: 'DigFailed: timed out', read: true, running: true, how: 'pf_busy' })
+    it('a dig that settles normally releases at once', async () => {
+      const { bot, pf, dig } = await digThenAsk((bot) => { Object.assign(bot, { digTime: () => 10 }) })
+      expect({ dig, running: reach.opsRunning(bot), how: await ask(pf) })
+        .to.deep.equal({ dig: 'done', running: false, how: 'admitted' })
     })
   })
 

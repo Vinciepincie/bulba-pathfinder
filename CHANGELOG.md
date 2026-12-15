@@ -17,6 +17,9 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   - A route the pathfinder cannot stand aside for now is refused before anything opens, with a `RouteRefused` error
     whose `code` says why: `route_hosting_off`, `route_active`, `ended`, `aborted`, `pf_busy`,
     `interrupt_held`, `interrupt_wanted`, `fall_active`, `fall_staged` or `pf_leftover`.
+  - A `dig` given up on (aborted or timed out) keeps routes refused (`pf_busy`) while its mineflayer call still runs,
+    but at most 5 s after the dig's own timeout, since a dig whose chunk unloads never settles. A limit: a `bot.dig`
+    wrapper that writes more than 5 s after the pathfinder's dig gave up is not covered.
   - Each admitted route gets the instance's next number (1, 2, 3, never reused; a refusal takes none). `run` gets it
     as its second argument, and `bot.pathfinder.openRoute` reads the open route's number or `null`.
   - Events `pathfinder:route_start`, `pathfinder:route_step` and `pathfinder:route_end`, each with its route's
@@ -55,9 +58,8 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   without route hosting:
   - It waits while any exclusive interrupt holds the controls (auto-eat's and the pathfinder's own actions' included),
     so it no longer changes the held item under them. While an action of the pathfinder's is in flight, or its
-    mineflayer call still runs (a dig that never settles, its chunk unloaded, included), it waits too, but at most 5 s
-    more: after 5 s of such ticks it goes back in a gap between two actions, so actions run back to back (one `dig`
-    after another) cannot keep it in hand for good.
+    mineflayer call still runs, it waits too, but at most 5 s more: after 5 s of such ticks it goes back in a gap
+    between two actions, so actions run back to back (one `dig` after another) cannot keep it in hand for good.
     Before, it waited only for an exclusive interrupt that was not auto-eat's, and not for an action queued or a
     mineflayer call still running.
   - Without route hosting, `open` calls mineflayer's `openBlock` as before, so the put-back does not wait for the
