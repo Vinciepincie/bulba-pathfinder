@@ -139,6 +139,8 @@ interface Prep {
   item: string
   /** Ticks since the put-back was due with an action of pf's in flight, held or not. */
   actionWait: number
+  /** A recovery's swap left under an open window: the hotbar slot's key then. Put back only while it still holds that. */
+  keep?: string | null
 }
 
 /** Ticks a knockback keeps an airborne body suspect. */
@@ -368,6 +370,7 @@ export class FallGuard {
   private swapInPlace (p: Prep): boolean {
     if (p.swap === null) return false
     const slot = 36 + p.swap.hotbar
+    if (p.keep !== undefined) return p.keep !== null && this.slotKey(slot) === p.keep
     const there = this.bot.inventory?.slots?.[slot]?.name
     if (there === p.item) return true
     // An emptied bucket counts only if the slot changed: empty buckets held before staging prove nothing.
@@ -1115,8 +1118,13 @@ export class FallGuard {
     const swap = ep.swap
     ep.swap = null
     try {
-      // Player-inventory slot numbers mean other slots in an open container: leave the swap then.
-      if (swap !== null && (b.currentWindow === null || b.currentWindow === undefined)) this.swap(swap.slot, swap.hotbar, swap.held)
+      if (swap !== null && !this.windowOpen()) this.swap(swap.slot, swap.hotbar, swap.held)
+      else if (swap !== null && this.prep === null) {
+        // Slot numbers mean other slots under a window: kept as a staging, put back once it closes (undoPrep).
+        const keep = this.slotKey(36 + swap.hotbar)
+        const item = b.inventory?.slots?.[36 + swap.hotbar]?.name ?? ''
+        this.prep = { prevQuickBar: ep.prevQuickBar, selected: null, swap, at: this.ticks - PREP_TICKS - 1, item, actionWait: 0, keep }
+      }
       if (b.quickBarSlot !== ep.prevQuickBar) b.setQuickBarSlot(ep.prevQuickBar)
     } catch {}
   }

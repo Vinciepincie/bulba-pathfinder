@@ -339,6 +339,32 @@ describe('a clutch staged for a planned drop, then fall recovery off', () => {
     expect({ staged: lost.guard.staged(), writes: lost.writes, at36: lost.slot(36) }).to.deep.equal({ staged: false, writes: [], at36: 'bucket' })
   })
 
+  it('keeps a recovery\'s swap that ends under an open window as a staging, and puts it back once the window closes', () => {
+    /** A planned drop's episode holding the staging swap, ended with a window open. */
+    const endUnderWindow = (): Rig => {
+      const r = staged([[14, 'water_bucket']])
+      const g = r.guard as unknown as { prep: { swap: unknown } | null, episode: unknown }
+      g.episode = { id: 1, cause: 'planned', planned: true, owning: false, executed: false, swap: g.prep?.swap ?? null, prevQuickBar: 0, emittedStart: false, startHealth: 20, plan: null, clutched: false, pickup: 'none' }
+      g.prep = null
+      r.bot.currentWindow = {}
+      r.guard.abort('landed')
+      return r
+    }
+    const r = endUnderWindow()
+    r.tick(150)
+    expect({ staged: r.guard.staged(), writes: r.writes }).to.deep.equal({ staged: true, writes: [] })
+    r.bot.currentWindow = null
+    r.tick()
+    expect({ staged: r.guard.staged(), writes: r.writes, at14: r.slot(14), at36: r.slot(36) })
+      .to.deep.equal({ staged: false, writes: ['click 14 0 2'], at14: 'water_bucket', at36: null })
+    // Changed in the window (the bucket moved away): nothing is clicked, and the staging is dropped.
+    const moved = endUnderWindow()
+    moved.bot.inventory.slots[36] = null
+    moved.bot.currentWindow = null
+    moved.tick()
+    expect({ staged: moved.guard.staged(), writes: moved.writes }).to.deep.equal({ staged: false, writes: [] })
+  })
+
   describe('pins', () => {
     it('pin: nothing is put back while the body is not supported', () => {
       const r = staged([[14, 'water_bucket']])

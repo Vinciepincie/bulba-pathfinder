@@ -633,7 +633,9 @@ the bot picks the one that leaves it the most health, counting the chance that a
 two: hay on leaves (where water would soak in), then water on the hay.
 
 Hotbar and offhand items are used directly. An item in the main inventory is swapped into the held hotbar slot with one
-click while falling, and swapped back after; with a container window open, only the hotbar and offhand are used. A
+click while falling, and swapped back after; with a container window open, only the hotbar and offhand are used. If a
+window is open when the recovery ends, the swap back waits until it closes and the hands are free, and happens only if
+the hotbar slot still holds what it held then; until then routes are refused with `fall_staged`. A
 totem in the hotbar is held when no plan survives (`equipTotem`).
 
 ### Options
