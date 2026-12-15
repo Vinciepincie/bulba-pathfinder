@@ -366,8 +366,8 @@ export class FallGuard {
     return this.bot.currentWindow !== null && this.bot.currentWindow !== undefined
   }
 
-  /** The staged item, or its emptied bucket, is where the staging click put it, and the source still holds the item
-   * staging displaced (by name): a put-back never brings another item into the hotbar. */
+  /** The staged item, or its emptied bucket, is where the staging click put it, and the source is empty or still
+   * holds the item staging displaced (by name): a put-back never brings another item into the hotbar. */
   private swapInPlace (p: Prep): boolean {
     if (p.swap === null || p.swap.held === null) return false
     const slot = 36 + p.swap.hotbar
@@ -376,7 +376,8 @@ export class FallGuard {
     if (there !== p.item && (there !== 'bucket' || this.slotKey(slot) === p.swap.held)) return false
     const source = this.slotKey(p.swap.slot)
     const name = (k: string): string => k.slice(0, Math.max(0, k.lastIndexOf('x')))
-    return source !== null && name(source) === name(p.swap.held)
+    // Empty: the displaced item moved on (an equip takes the first free hotbar slot); nothing comes back.
+    return source === '' || (source !== null && name(source) === name(p.swap.held))
   }
 
   /** The staging click is not confirmed yet (1.16.5 and older queue it): give it up to PREP_TICKS to land. */
@@ -396,7 +397,7 @@ export class FallGuard {
     this.telling++
     try {
       // Only if the staged item is still where staging put it.
-      if (p.swap !== null && this.swapInPlace(p)) this.swap(p.swap.slot, p.swap.hotbar, p.swap.held)
+      if (p.swap !== null && this.swapInPlace(p)) this.swap(p.swap.slot, p.swap.hotbar, this.slotKey(p.swap.slot))
       // Only a selection staging made, and nobody changed since.
       if (p.selected !== null && b.quickBarSlot === p.selected && p.selected !== p.prevQuickBar) b.setQuickBarSlot(p.prevQuickBar)
     } catch {} finally {

@@ -67,7 +67,8 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   - With a window open at the 5 s mark it waits for the window to close and then puts the bucket back. Before, the
     staging was dropped and the bucket stayed in the hotbar for good.
   - It clicks back only a staging that landed: the bucket, or the bucket it emptied into, is in the hotbar slot, and
-    the slot it came from still holds the item it displaced (by name). Otherwise the bucket stays where it is.
+    the slot it came from is empty or still holds the item it displaced (by name). Otherwise the bucket stays where
+    it is.
     Before, the click came whatever that slot held, so an item moved there since went into the hotbar, and with
     empty buckets in the hotbar slot, a staging the server never applied (1.16.5 and older) was carried out late.
   - After a second staging click (the server had not answered the first within 1 s, 1.16.5 and older), it waits until

@@ -368,6 +368,19 @@ describe('a clutch staged for a planned drop, then fall recovery off', () => {
       .to.deep.equal({ staged: false, writes: [], at14: 'water_bucket', at36: 'bucket' })
   })
 
+  it('puts back into a source left empty: an equip moved the displaced item to a free hotbar slot', () => {
+    // Water from slot 14 over a pickaxe; an equip of the pickaxe takes the first free hotbar slot, 37.
+    const r = staged([[14, 'water_bucket'], [36, 'iron_pickaxe']])
+    const slots = r.bot.inventory.slots
+    slots[37] = slots[14]
+    slots[37].slot = 37
+    slots[14] = null
+    r.options.mode = 'off'
+    r.tick()
+    expect({ staged: r.guard.staged(), writes: r.writes, at14: r.slot(14), at36: r.slot(36), at37: r.slot(37) })
+      .to.deep.equal({ staged: false, writes: ['click 14 0 2'], at14: 'water_bucket', at36: null, at37: 'iron_pickaxe' })
+  })
+
   it('after a repeated staging click, waits for every click still unanswered before judging the put-back', async () => {
     // 1.16.5 and older: each click lands, and settles, on the server's answer.
     const r = rig([[14, 'water_bucket']])
