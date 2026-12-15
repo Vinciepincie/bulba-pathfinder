@@ -448,6 +448,27 @@ describe('route hosting: merge review round 2', function () {
         .to.deep.equal({ dig: 'DigFailed: timed out', running: false, how: 'admitted' })
     })
 
+    it('a foreign dig its start cancelled settles nothing: the count still goes once mineflayer is done', async () => {
+      const { bot, pf, dig } = await digThenAsk((bot) => {
+        const b = bot as unknown as { targetDigBlock: unknown, lastDigTime: unknown }
+        b.targetDigBlock = null
+        b.lastDigTime = null
+        Object.assign(bot, {
+          dig: (block: unknown) => {
+            // Another consumer's dig elsewhere, cancelled by this start.
+            bot.emit('diggingAborted', { position: new Vec3(5, 0, 5) })
+            b.targetDigBlock = block
+            setTimeout(() => { b.targetDigBlock = null; b.lastDigTime = performance.now() }, 10)
+            return new Promise(() => {})
+          },
+          stopDigging: () => {},
+          digTime: () => 10
+        })
+      })
+      expect({ dig, running: reach.opsRunning(bot), how: await ask(pf) })
+        .to.deep.equal({ dig: 'DigFailed: timed out', running: false, how: 'admitted' })
+    })
+
     it('with mineflayer\'s own digging plugin: no packet after the release, and routes are admitted', async () => {
       const packets: number[] = []
       const { bot, pf, dig } = await digThenAsk((bot) => {

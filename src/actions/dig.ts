@@ -220,7 +220,13 @@ async function swingWatched (
   let release: () => void = () => {}
   // Mineflayer's own dig settled: a wrapper around it can still write, so only the call's settling counts then.
   let settled = false
-  const onSettled = (): void => { settled = true }
+  // Only this dig's block: starting it cancels another consumer's dig, whose diggingAborted settles nothing here.
+  const onSettled = (b: unknown): void => {
+    try {
+      const at = (b as { position?: Vec3 } | null)?.position
+      if (at != null && pos.equals(at)) settled = true
+    } catch { /* not ours */ }
+  }
   // Mineflayer sent FINISH or CANCEL, holds no target and its dig never settled: nothing can write for it any more.
   const releaseIfSpent = (): void => {
     if (!watching || settled) return
