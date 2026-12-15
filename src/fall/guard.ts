@@ -364,14 +364,17 @@ export class FallGuard {
     return this.bot.currentWindow !== null && this.bot.currentWindow !== undefined
   }
 
-  /** The staged item, or its emptied bucket, is where the staging click put it. */
+  /** The staged item, or its emptied bucket, is where the staging click put it, and the source still holds the item
+   * staging displaced (by name): a put-back never brings another item into the hotbar. */
   private swapInPlace (p: Prep): boolean {
-    if (p.swap === null) return false
+    if (p.swap === null || p.swap.held === null) return false
     const slot = 36 + p.swap.hotbar
     const there = this.bot.inventory?.slots?.[slot]?.name
-    if (there === p.item) return true
     // An emptied bucket counts only if the slot changed: empty buckets held before staging prove nothing.
-    return there === 'bucket' && (p.swap.held === null || this.slotKey(slot) !== p.swap.held)
+    if (there !== p.item && (there !== 'bucket' || this.slotKey(slot) === p.swap.held)) return false
+    const source = this.slotKey(p.swap.slot)
+    const name = (k: string): string => k.slice(0, Math.max(0, k.lastIndexOf('x')))
+    return source !== null && name(source) === name(p.swap.held)
   }
 
   /** The staging click is not confirmed yet (1.16.5 and older queue it): give it up to PREP_TICKS to land. */

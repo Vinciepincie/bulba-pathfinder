@@ -339,6 +339,35 @@ describe('a clutch staged for a planned drop, then fall recovery off', () => {
     expect({ staged: lost.guard.staged(), writes: lost.writes, at36: lost.slot(36) }).to.deep.equal({ staged: false, writes: [], at36: 'bucket' })
   })
 
+  it('puts back only while the source still holds what staging displaced: no other item comes into the hotbar', () => {
+    // Water from slot 14 over a pickaxe; under a window the pickaxe moves to slot 20 and bread takes slot 14.
+    const r = staged([[14, 'water_bucket'], [36, 'iron_pickaxe']])
+    const slots = r.bot.inventory.slots
+    r.options.mode = 'off'
+    r.bot.currentWindow = {}
+    r.tick()
+    slots[20] = slots[14]
+    slots[20].slot = 20
+    const bread = new Item(id('bread'), 1)
+    bread.slot = 14
+    slots[14] = bread
+    r.bot.currentWindow = null
+    r.tick()
+    expect({ staged: r.guard.staged(), writes: r.writes, at14: r.slot(14), at36: r.slot(36) })
+      .to.deep.equal({ staged: false, writes: [], at14: 'bread', at36: 'water_bucket' })
+    // A staging the server never applied over an empty bucket, then a second empty bucket in hand: never clicked late.
+    const lost = rig([[14, 'water_bucket'], [36, 'bucket']])
+    lost.bot.clickWindow = async (...a: number[]) => { lost.writes.push(`click ${a.join(' ')}`) }
+    lost.tick(2)
+    lost.guard.prepareClutch()
+    lost.options.mode = 'off'
+    lost.writes.length = 0
+    lost.bot.inventory.slots[36].count = 2
+    lost.tick(101)
+    expect({ staged: lost.guard.staged(), writes: lost.writes, at14: lost.slot(14), at36: lost.slot(36) })
+      .to.deep.equal({ staged: false, writes: [], at14: 'water_bucket', at36: 'bucket' })
+  })
+
   it('leaves a recovery\'s swap that ends under an open window, as on main: no click later, no staging kept', () => {
     // A planned drop's staging swap, and a knockback recovery's swap of hay over a pending staging.
     const planned = staged([[14, 'water_bucket']])

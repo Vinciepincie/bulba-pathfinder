@@ -66,7 +66,10 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
     so a slot chosen since stays. Before, the old slot was always selected again.
   - With a window open at the 5 s mark it waits for the window to close and then puts the bucket back. Before, the
     staging was dropped and the bucket stayed in the hotbar for good.
-  - A fall recovery that ends with a window open still leaves its swap, as before: the item stays in the hotbar.
+  - It clicks back only a staging that landed: the bucket, or the bucket it emptied into, is in the hotbar slot, and
+    the slot it came from still holds the item it displaced (by name). Otherwise the bucket stays where it is.
+    Before, the click came whatever that slot held, so an item moved there since went into the hotbar, and with
+    empty buckets in the hotbar slot, a staging the server never applied (1.16.5 and older) was carried out late.
 
 ### Fixed
 

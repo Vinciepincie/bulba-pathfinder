@@ -706,7 +706,9 @@ mode, once the bot stands, no window is open and no exclusive interrupt is held 
 actions' included). An action of the pathfinder's in flight holds it back too, but at most 5 s more, so actions run back
 to back cannot keep the bucket in hand for good. Without route hosting, the click mineflayer's `openBlock` starts for an
 `open` is not counted, so the put-back does not wait for one an aborted `open` left running, as before. The slot held
-before is selected again only if staging selected another and that one is still selected. A partial path never ends past such a drop. The planner cannot tell a full block that
+before is selected again only if staging selected another and that one is still selected. The bucket goes back only
+while it, or the bucket it emptied into, is still in that hotbar slot and the slot it came from still holds the item it
+displaced (by name); otherwise it stays where it is. A partial path never ends past such a drop. The planner cannot tell a full block that
 holds water (leaves, a top slab) from stone, so a drop onto one is planned, then refused before stepping off
 (`path_reset`, reason `'clutch_unfit'`), and the path is planned again without that landing.
 
