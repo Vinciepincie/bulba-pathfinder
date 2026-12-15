@@ -975,6 +975,20 @@ describe('route hosting', function () {
       expect({ sneak: again.bot.controlState.sneak, how }).to.deep.equal({ sneak: true, how: 'admitted' })
     })
 
+    it('pin: a release and re-press of the brake\'s sneak between two ticks leaves no trace: it goes up with the brake (documented limit)', () => {
+      const r = sneakBrake(ROUTE_OPTIONS)
+      r.bot.entity.velocity.x = 0.1
+      r.pf.setGoal(new GoalBlock(12, 0, 0))
+      r.bot.tick()
+      r.pf.stop()
+      for (let i = 0; i < 20 && !r.bot.controlState.sneak; i++) r.bot.tick()
+      r.bot.setControlState('sneak', false)
+      r.bot.setControlState('sneak', true)
+      r.bot.entity.velocity.x = 0
+      r.bot.tick()
+      expect(r.bot.controlState.sneak).to.equal(false)
+    })
+
     it('pin: a default instance\'s brake keeps its sneak down as on main', () => {
       const { bot, pressed } = sneakBrake({ hitboxPrecisionFix: false, useWorkerThreads: false })
       expect({ pressed, after: bot.controlState.sneak }).to.deep.equal({ pressed: true, after: true })

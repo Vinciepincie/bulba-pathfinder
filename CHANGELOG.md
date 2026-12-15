@@ -30,7 +30,8 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
     replaces the instance.
   - On a route-hosting instance a pause writes nothing unless the pathfinder has something of its own to stop, and a
     brake in water ends once the drift is gone (in a current, once a movement key is pressed). A brake lets go of the
-    sneak it pressed when it ends, so a route no longer starts crouching (a default instance keeps it down as before).
+    sneak it pressed when it ends, so a route no longer starts crouching (a default instance keeps it down as before). A
+    release and re-press of that sneak between two physics ticks is not seen, so it goes up too.
     An interrupt request whose `timeout` ran out behind one cancelled through its `signal` is granted without waiting
     for a physics tick.
   - Types `RouteHost`, `RouteStepInfo`, `RouteRunResult`, `FollowRouteOptions`, `RouteRefusedError`,
