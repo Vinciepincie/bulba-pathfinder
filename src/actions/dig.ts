@@ -212,11 +212,19 @@ async function swingWatched (
   const bot = ctx.bot
   const from = bot.entity.position.clone()
   let aborted: string | null = null
+  const digState = bot as unknown as { targetDigBlock?: unknown, lastDigTime?: unknown }
+  const lastDigBefore = digState.lastDigTime
+  let release: () => void = () => {}
+  // Mineflayer sent FINISH or CANCEL and holds no target: this dig writes nothing more, settled or not.
+  const releaseIfSpent = (): void => {
+    if (digState.targetDigBlock == null && digState.lastDigTime !== lastDigBefore) release()
+  }
 
   const abort = (why: string): void => {
     if (aborted) return
     aborted = why
     try { bot.stopDigging?.() } catch { /* best effort */ }
+    releaseIfSpent()
   }
 
   const onForcedMove = (): void => abort('server lagback')
@@ -255,10 +263,12 @@ async function swingWatched (
   try {
     ctx.pacer.noteAction(bot.heldItem?.name ?? null)
     const swing = ctx.rawDig(block, true, face)
-    // Its own timeout gives up on it, not the dig itself: counted until it settles (opsRunning).
-    trackOp(bot, swing)
+    // Counted (opsRunning) until it settles or mineflayer is done with it: an unloaded chunk never settles it.
+    const released = new Promise<void>(resolve => { release = resolve })
+    trackOp(bot, Promise.race([swing, released]))
     await withTimeout(swing, budget, () => {
       abort('dig timed out')
+      releaseIfSpent()
     })
   } catch (err) {
     digError = err

@@ -1,6 +1,9 @@
 // Merge review round 2: each `it` names its item (R1 to R14) and asserts what the route contract, or the default
 // path's clutch put-back, promises.
 import { expect } from 'chai'
+import { createRequire } from 'node:module'
+import { EventEmitter } from 'node:events'
+import { performance } from 'node:perf_hooks'
 import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { createPathfinder } from '../src/plugin.js'
@@ -400,6 +403,69 @@ describe('route hosting: merge review round 2', function () {
       await flush()
       h.finish()
       expect({ how: await going, writes }).to.deep.equal({ how: 'pf_busy', writes: [null] })
+    })
+  })
+
+  describe('R8b: a timed-out dig whose chunk unloaded under mineflayer\'s finish', () => {
+    /** Digs stone at (1,0,0) with pf.dig on a route bot whose bot.dig `install` sets up; returns the dig's outcome. */
+    async function digThenAsk (install: (bot: DriveableBot) => void): Promise<{ bot: DriveableBot, pf: Pathfinder, dig: string }> {
+      const world = flat()
+      world.fill(1, 0, 0, 1, 0, 0, STONE)
+      const bot = makeDriveableBot(world, new Vec3(0.5, 0, 0.5))
+      Object.assign(bot.physics, { playerHalfWidth: 0.3, playerHeight: 1.8 })
+      install(bot)
+      bot.loadPlugin(createPathfinder({ physicsFactory: () => makeFakePhysics(world, bot), ...ROUTE_OPTIONS }) as unknown as (b: unknown) => void)
+      const pf = (bot as unknown as { pathfinder: Pathfinder }).pathfinder
+      pf.setMovements(applyProfile(new Movements(bot as never) as never) as unknown as Movements)
+      const pump = setInterval(() => { bot.tick() }, 5)
+      let dig = ''
+      try {
+        dig = await pf.dig(new Vec3(1, 0, 0), { approach: false, pacing: 'none', retries: 1 } as never)
+          .then(() => 'done', (e: Error & { code?: string }) => `${e.code ?? e.name}: ${/dig timed out/.test(e.message) ? 'timed out' : e.message}`)
+      } finally {
+        clearInterval(pump)
+      }
+      return { bot, pf, dig }
+    }
+
+    it('lets the count go once mineflayer has finished the dig and holds no target, so routes are admitted', async () => {
+      const { bot, pf, dig } = await digThenAsk((bot) => {
+        const b = bot as unknown as { targetDigBlock: unknown, lastDigTime: unknown }
+        b.targetDigBlock = null
+        b.lastDigTime = null
+        Object.assign(bot, {
+          // FINISH sent and target cleared, but the block update never comes: the raw promise never settles.
+          dig: (block: unknown) => {
+            b.targetDigBlock = block
+            setTimeout(() => { b.targetDigBlock = null; b.lastDigTime = performance.now() }, 10)
+            return new Promise(() => {})
+          },
+          stopDigging: () => { if (!b.targetDigBlock) /* nothing left to cancel */ return },
+          digTime: () => 10
+        })
+      })
+      expect({ dig, running: reach.opsRunning(bot), how: await ask(pf) })
+        .to.deep.equal({ dig: 'DigFailed: timed out', running: false, how: 'admitted' })
+    })
+
+    it('with mineflayer\'s own digging plugin: no packet after the release, and routes are admitted', async () => {
+      const packets: number[] = []
+      const { bot, pf, dig } = await digThenAsk((bot) => {
+        const require = createRequire(import.meta.url)
+        const inject = require('mineflayer/lib/plugins/digging.js') as (b: unknown) => void
+        Object.assign(bot, {
+          _client: Object.assign(new EventEmitter(), { write: (name: string, data: { status: number }) => { if (name === 'block_dig') packets.push(data.status) } }),
+          swingArm: () => {},
+          // The column is gone: the world write emits no blockUpdate.
+          _updateBlockState: () => {}
+        })
+        inject(bot)
+        Object.assign(bot, { digTime: () => 10 })
+      })
+      const sent = packets.length
+      await new Promise(resolve => setTimeout(resolve, 50))
+      expect({ dig, running: reach.opsRunning(bot), how: await ask(pf), packets, late: packets.length - sent })
+        .to.deep.equal({ dig: 'DigFailed: timed out', running: false, how: 'admitted', packets: [0, 2], late: 0 })
     })
   })
 
