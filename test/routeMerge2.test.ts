@@ -467,6 +467,48 @@ describe('route hosting: merge review round 2', function () {
       expect({ dig, running: reach.opsRunning(bot), how: await ask(pf), packets, late: packets.length - sent })
         .to.deep.equal({ dig: 'DigFailed: timed out', running: false, how: 'admitted', packets: [0, 2], late: 0 })
     })
+
+    it('keeps counting a bot.dig wrapper still at work after mineflayer\'s own dig settled, until it settles', async () => {
+      const writes: string[] = []
+      let wrapped: Promise<void> | null = null
+      const { bot, pf, dig } = await digThenAsk((bot) => {
+        const b = bot as unknown as { targetDigBlock: unknown, lastDigTime: unknown }
+        b.targetDigBlock = null
+        b.lastDigTime = null
+        // Mineflayer's dig, finished and settled in 10 ms.
+        const raw = (block: unknown): Promise<void> => {
+          b.targetDigBlock = block
+          return new Promise(resolve => setTimeout(() => {
+            b.targetDigBlock = null
+            b.lastDigTime = performance.now()
+            bot.emit('diggingCompleted', block)
+            resolve()
+          }, 10))
+        }
+        Object.assign(bot, {
+          // A wrapper installed before pf: it puts the held item back past pf's own timeout.
+          dig: (block: unknown) => {
+            wrapped = raw(block).then(async () => {
+              await new Promise(resolve => setTimeout(resolve, 2500))
+              writes.push('equip')
+            })
+            return wrapped
+          },
+          stopDigging: () => {},
+          digTime: () => 10
+        })
+      })
+      const during = { dig, running: reach.opsRunning(bot), how: await ask(pf), writes: [...writes] }
+      await wrapped
+      await flush()
+      expect({ during, running: reach.opsRunning(bot), how: await ask(pf), writes })
+        .to.deep.equal({
+          during: { dig: 'DigFailed: timed out', running: true, how: 'pf_busy', writes: [] },
+          running: false,
+          how: 'admitted',
+          writes: ['equip']
+        })
+    })
   })
 
   describe('R9: an auto-eat adapter that throws when dispose holds it or a route\'s end lets it go', () => {

@@ -215,9 +215,12 @@ async function swingWatched (
   const digState = bot as unknown as { targetDigBlock?: unknown, lastDigTime?: unknown }
   const lastDigBefore = digState.lastDigTime
   let release: () => void = () => {}
-  // Mineflayer sent FINISH or CANCEL and holds no target: this dig writes nothing more, settled or not.
+  // Mineflayer's own dig settled: a wrapper around it can still write, so only the call's settling counts then.
+  let settled = false
+  const onSettled = (): void => { settled = true }
+  // Mineflayer sent FINISH or CANCEL, holds no target and its dig never settled: nothing can write for it any more.
   const releaseIfSpent = (): void => {
-    if (digState.targetDigBlock == null && digState.lastDigTime !== lastDigBefore) release()
+    if (!settled && digState.targetDigBlock == null && digState.lastDigTime !== lastDigBefore) release()
   }
 
   const abort = (why: string): void => {
@@ -262,6 +265,8 @@ async function swingWatched (
   let digError: unknown = null
   try {
     ctx.pacer.noteAction(bot.heldItem?.name ?? null)
+    bot.on('diggingCompleted', onSettled)
+    bot.on('diggingAborted', onSettled)
     const swing = ctx.rawDig(block, true, face)
     // Counted (opsRunning) until it settles or mineflayer is done with it: an unloaded chunk never settles it.
     const released = new Promise<void>(resolve => { release = resolve })
@@ -275,6 +280,8 @@ async function swingWatched (
   } finally {
     clearInterval(watch)
     bot.removeListener('forcedMove', onForcedMove)
+    bot.removeListener('diggingCompleted', onSettled)
+    bot.removeListener('diggingAborted', onSettled)
     options.signal?.removeEventListener('abort', onAbortSignal)
     if (original) (block as { digTime: (...a: unknown[]) => number }).digTime = original
   }
