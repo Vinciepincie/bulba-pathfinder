@@ -432,6 +432,21 @@ describe('a clutch staged for a planned drop, then fall recovery off', () => {
       .to.deep.equal({ staged: false, writes: ['refused 14 0 2', 'click 14 1 2', 'click 14 1 2'], at14: 'water_bucket', at37: 'bread' })
   })
 
+  it('uses a staged bucket over a second one in the main inventory, and puts the displaced item back', async () => {
+    const r = rig([[14, 'water_bucket'], [15, 'water_bucket'], [36, 'iron_pickaxe']])
+    const flush = async (): Promise<void> => { for (let i = 0; i < 5; i++) await Promise.resolve() }
+    r.tick(2)
+    expect(r.guard.prepareClutch()).to.equal('staging')
+    await flush()
+    r.tick(20)
+    expect(r.guard.prepareClutch()).to.equal('ready')
+    r.options.mode = 'off'
+    r.tick()
+    await flush()
+    expect({ staged: r.guard.staged(), writes: r.writes, at14: r.slot(14), at15: r.slot(15), at36: r.slot(36) })
+      .to.deep.equal({ staged: false, writes: ['click 14 0 2', 'click 14 0 2'], at14: 'water_bucket', at15: 'water_bucket', at36: 'iron_pickaxe' })
+  })
+
   it('leaves a recovery\'s swap that ends under an open window, as on main: no click later, no staging kept', () => {
     // A planned drop's staging swap, and a knockback recovery's swap of hay over a pending staging.
     const planned = staged([[14, 'water_bucket']])

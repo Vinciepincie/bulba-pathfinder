@@ -1138,7 +1138,10 @@ export class FallGuard {
   prepareClutch (): 'ready' | 'staging' | 'missing' {
     if (!this.clutchAvailable()) return 'missing'
     const b = this.bot
-    const ref = this.refs(null).filter(r => r.kind === 'water').sort((x, y) => x.cost - y.cost)[0]
+    const water = this.refs(null).filter(r => r.kind === 'water').sort((x, y) => x.cost - y.cost)
+    // A bucket already staged into the hand is used: another click would swap buckets and lose the put-back record.
+    const staged = this.prep?.swap != null ? water.find(r => r.slot === 36 + (this.prep?.swap?.hotbar ?? 0)) : undefined
+    const ref = staged ?? water[0]
     const h = handFor(ref.slot)
     this.prep ??= { prevQuickBar: b.quickBarSlot ?? 0, selected: null, swap: null, at: this.ticks, item: ref.item.name, actionWait: 0 }
     this.prep.at = this.ticks

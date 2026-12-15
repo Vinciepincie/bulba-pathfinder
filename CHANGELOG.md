@@ -78,6 +78,8 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
     given up on can still land later. Before, a second click 1 s after an unanswered one could cancel it out and leave
     the bucket staged with nothing left to put it back, also after takeoff, and a retry into another hotbar slot was
     judged by the first click's slots, so the bucket stayed there.
+  - A water bucket staging already put in the hand is used, even with another earlier in the main inventory. Before,
+    staging swapped the two buckets every second instead.
 
 ### Fixed
 

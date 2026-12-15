@@ -711,7 +711,7 @@ while it, or the bucket it emptied into, is still in that hotbar slot and the sl
 displaced item to a free hotbar slot) or still holds the item it displaced (by name); otherwise it stays where it is. Staging sends no second click while
 one of fall recovery's is unanswered (1.16.5 and older), since two can cancel out; a click sent again after the server
 refused one, or after mineflayer gave up on it (5 s), is put back from its own slots. A click given up on can still land
-later. A partial path never ends past such a drop. The planner cannot tell a full block that
+later. A bucket staging already put in the hand is used, even with another earlier in the inventory. A partial path never ends past such a drop. The planner cannot tell a full block that
 holds water (leaves, a top slab) from stone, so a drop onto one is planned, then refused before stepping off
 (`path_reset`, reason `'clutch_unfit'`), and the path is planned again without that landing.
 
