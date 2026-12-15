@@ -447,6 +447,28 @@ describe('a clutch staged for a planned drop, then fall recovery off', () => {
       .to.deep.equal({ staged: false, writes: ['click 14 0 2', 'click 14 0 2'], at14: 'water_bucket', at15: 'water_bucket', at36: 'iron_pickaxe' })
   })
 
+  it('a refused staging leaves a fish bucket in hand that is not taken for the staged water bucket', async () => {
+    const r = rig([[14, 'water_bucket'], [36, 'cod_bucket']])
+    const click = r.bot.clickWindow
+    let refuse = true
+    r.bot.clickWindow = async (...a: [number, number, number]) => {
+      if (refuse) { refuse = false; r.writes.push(`refused ${a.join(' ')}`); throw new Error('Server rejected transaction') }
+      await click(...a)
+    }
+    const flush = async (): Promise<void> => { for (let i = 0; i < 5; i++) await Promise.resolve() }
+    r.tick(2)
+    expect(r.guard.prepareClutch()).to.equal('staging')
+    await flush()
+    r.tick(20)
+    expect(r.guard.prepareClutch(), 'the cod bucket is not the staged water').to.equal('staging')
+    await flush()
+    r.options.mode = 'off'
+    r.tick()
+    await flush()
+    expect({ staged: r.guard.staged(), writes: r.writes, at14: r.slot(14), at36: r.slot(36) })
+      .to.deep.equal({ staged: false, writes: ['refused 14 0 2', 'click 14 0 2', 'click 14 0 2'], at14: 'water_bucket', at36: 'cod_bucket' })
+  })
+
   it('leaves a recovery\'s swap that ends under an open window, as on main: no click later, no staging kept', () => {
     // A planned drop's staging swap, and a knockback recovery's swap of hay over a pending staging.
     const planned = staged([[14, 'water_bucket']])
