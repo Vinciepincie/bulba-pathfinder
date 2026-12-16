@@ -1047,6 +1047,20 @@ describe('route hosting', function () {
       expect({ braking, after: keys(r.bot) }).to.deep.equal({ braking: { back: true, sneak: true }, after: { back: false, sneak: true } })
     })
 
+    it('dispose() from an earlier listener of the same tick: the brake presses nothing after it', () => {
+      const r = sneakBrake({ useWorkerThreads: false })
+      r.bot.entity.velocity.x = 0.1
+      r.pf.setGoal(new GoalBlock(12, 0, 0))
+      r.bot.tick()
+      r.pf.stop()
+      for (let i = 0; i < 20 && !r.bot.controlState.sneak; i++) r.bot.tick()
+      const braking = { back: r.bot.controlState.back, sneak: r.bot.controlState.sneak }
+      ;(r.bot as unknown as { prependListener: (e: string, f: () => void) => void }).prependListener('physicsTick', () => { r.pf.dispose() })
+      r.bot.tick()
+      expect({ braking, after: { back: r.bot.controlState.back, sneak: r.bot.controlState.sneak } })
+        .to.deep.equal({ braking: { back: true, sneak: true }, after: { back: false, sneak: true } })
+    })
+
     it('a wrapper put back over a disposed instance\'s is taken off by the next instance, so dispose() restores the original', () => {
       const world = flat()
       const bot = makeBot(world)

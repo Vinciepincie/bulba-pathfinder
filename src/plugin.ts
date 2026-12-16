@@ -3659,6 +3659,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       // this between ticks, and a path_update listener may set a new goal
       // from inside it — never run two tick bodies nested.
       if (inTick) return
+      // Disposed by an earlier listener of this same tick: Node still calls this one.
+      if (disposed) return
       inTick = true
       if (route !== null) {
         // The program drives this tick: before anything here rotates, caches, searches or writes.
