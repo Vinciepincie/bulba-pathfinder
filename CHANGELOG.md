@@ -97,7 +97,11 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   when the brake ends. Before, the sneak stayed down after the bot came to rest, so a route or your own code started
   crouching. A sneak you pressed through `bot.setControlState` stays down when the brake ends, also one pressed while
   the brake held it down. While it brakes, the brake can still let go of your sneak if only an unsneaking key keeps the
-  bot on its support, as before. To see such presses the plugin wraps `bot.setControlState` until `dispose()`.
+  bot on its support, as before. A sneak let go of and pressed again by a wrapper (a screen that gives the keys back
+  as it closes) stays down too. To see such presses the plugin wraps `bot.setControlState` until `dispose()`, which
+  puts it back if nothing wrapped it since; else it passes everything on, and the next instance takes it off if it
+  finds it on top. A `dispose()` while the brake still brakes lets go of its forward or back key, and leaves its sneak
+  down unless the bot is still.
 - An interrupt request whose `timeout` ran out behind one that waits longer is granted by a timer once that one is
   cancelled through its `signal`. Before, it waited for the next physics tick.
 

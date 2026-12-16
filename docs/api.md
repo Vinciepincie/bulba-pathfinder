@@ -590,7 +590,11 @@ release, not even jump in water. With no goal at all, the executor also leaves t
 its own last stop until the bot is still or something else presses a movement key. When the brake ends it lets go of
 a sneak only if it pressed it and nobody pressed it since through `bot.setControlState` (or `bot.controlState.sneak`),
 also while it was down. While it brakes, the brake can let go of your sneak if only an unsneaking key keeps the bot on
-its support, as in 0.2.0. To see those presses the plugin wraps `bot.setControlState` until `dispose()`.
+its support, as in 0.2.0. A sneak let go of and pressed again by a wrapper, as a screen that gives the keys back as it
+closes, counts as pressed: it stays down. To see those presses the plugin wraps `bot.setControlState` until
+`dispose()`, which puts it back if nothing wrapped it since; else it passes everything on, and the next instance takes
+it off if it finds it on top. A `dispose()` while the brake still brakes lets go of its forward or back key, and leaves
+its sneak down unless the bot is still: the drift could carry the bot off an edge.
 
 ## Fall recovery
 

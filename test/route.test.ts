@@ -1034,6 +1034,36 @@ describe('route hosting', function () {
       expect({ wrapped, restored: bot.setControlState === set }).to.deep.equal({ wrapped: true, restored: true })
     })
 
+    it('dispose() during a brake lets go of its back key and keeps its sneak down while the body still drifts', () => {
+      const keys = (b: DriveableBot): { back: boolean, sneak: boolean } => ({ back: b.controlState.back, sneak: b.controlState.sneak })
+      const r = sneakBrake({ useWorkerThreads: false })
+      r.bot.entity.velocity.x = 0.1
+      r.pf.setGoal(new GoalBlock(12, 0, 0))
+      r.bot.tick()
+      r.pf.stop()
+      for (let i = 0; i < 20 && !r.bot.controlState.sneak; i++) r.bot.tick()
+      const braking = keys(r.bot)
+      r.pf.dispose()
+      expect({ braking, after: keys(r.bot) }).to.deep.equal({ braking: { back: true, sneak: true }, after: { back: false, sneak: true } })
+    })
+
+    it('a wrapper put back over a disposed instance\'s is taken off by the next instance, so dispose() restores the original', () => {
+      const world = flat()
+      const bot = makeBot(world)
+      const set = bot.setControlState
+      bot.loadPlugin(createPathfinder({ useWorkerThreads: false }) as unknown as (b: unknown) => void)
+      const first = (bot as unknown as { pathfinder: Pathfinder }).pathfinder
+      // A screen's wrapper over it, as bulba-base's: on close it puts back what it found if still on top.
+      const found = bot.setControlState
+      const screen = function (this: unknown, c: string, s: boolean): void { found.call(this, c as never, s) }
+      bot.setControlState = screen as typeof found
+      first.dispose()
+      if (bot.setControlState === screen) bot.setControlState = found
+      bot.loadPlugin(createPathfinder({ useWorkerThreads: false }) as unknown as (b: unknown) => void)
+      ;(bot as unknown as { pathfinder: Pathfinder }).pathfinder.dispose()
+      expect(bot.setControlState === set).to.equal(true)
+    })
+
     it('a default instance\'s brake lets go of the sneak it pressed once the body is still (0.2.0 kept it down)', () => {
       const { bot, pressed } = sneakBrake({ useWorkerThreads: false })
       expect({ pressed, after: bot.controlState.sneak }).to.deep.equal({ pressed: true, after: false })

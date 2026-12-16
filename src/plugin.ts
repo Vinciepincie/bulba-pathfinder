@@ -453,6 +453,30 @@ function routeEndOf (route: number, value: unknown, ticks: number): RouteEndEven
  * life, `ticks` of the open or last route (those with a step). */
 const ROUTE_STATS = Symbol.for('bulba-pathfinder.routeStats')
 
+/** On a sneak-press wrapper: the setter it calls, and its listener (null once its instance is disposed). */
+const SNEAK_PRESS = Symbol.for('bulba-pathfinder.sneakPress')
+type SetControl = Bot['setControlState']
+interface SneakPress { inner: SetControl, hook: (() => void) | null }
+
+/** Wraps bot.setControlState so `hook` hears each sneak press. The undo puts the setter back if the wrapper is still on
+ * top, else leaves it passing through; a later wrap takes such a pass-through off when another wrapper put it back. */
+function wrapSneakPress (bot: Bot, hook: () => void): () => void {
+  let inner = bot.setControlState
+  const dead = (inner as unknown as { [SNEAK_PRESS]?: SneakPress })[SNEAK_PRESS]
+  if (dead !== undefined && dead.hook === null && typeof dead.inner === 'function') inner = dead.inner
+  const press: SneakPress = { inner, hook }
+  const sneakPress = function (this: unknown, control: Parameters<SetControl>[0], state: boolean): void {
+    if (control === 'sneak' && state) press.hook?.()
+    inner.call(this, control, state)
+  } as SetControl
+  Object.defineProperty(sneakPress, SNEAK_PRESS, { value: press })
+  bot.setControlState = sneakPress
+  return () => {
+    press.hook = null
+    if (bot.setControlState === sneakPress) bot.setControlState = inner
+  }
+}
+
 /** What a cancelled operation rejects with: the signal's own reason, or an AbortError. */
 function abortReason (signal: AbortSignal): Error {
   const reason = (signal as { reason?: unknown }).reason
@@ -1075,13 +1099,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let brakeSneakWrite = false
     // Any other press of sneak, even of a key already down, makes it the presser's: the brake leaves it down.
     if (typeof bot.setControlState === 'function') {
-      const setControl = bot.setControlState
-      const claimed: typeof setControl = function (this: unknown, control, state) {
-        if (control === 'sneak' && state && !brakeSneakWrite) holdSneak = false
-        setControl.call(this, control, state)
-      }
-      bot.setControlState = claimed
-      disposers.push(() => { if (bot.setControlState === claimed) bot.setControlState = setControl })
+      disposers.push(wrapSneakPress(bot, () => { if (!brakeSneakWrite) holdSneak = false }))
     }
     /** physTicks and the body's position object when pf last pressed jump, or let go of keys with a jump queued:
      * mineflayer queues a pressed jump (jumpQueued) for the next simulation, and letting go does not clear it. */
@@ -6639,9 +6657,20 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         floatJump = false
         if (!handedOver() && (bot.controlState as unknown as Record<string, boolean>).jump === true) bot.setControlState('jump', false)
       }
+      // A brake's forward or back key goes up now. Its sneak too, but not while the drift it braked could carry the
+      // body off: then it stays down.
+      if (holdKeyed) {
+        holdKeyed = false
+        if (!handedOver()) {
+          bot.setControlState('forward', false)
+          bot.setControlState('back', false)
+        }
+      }
       if (holdSneak) {
         holdSneak = false
-        if (!handedOver() && !climbHold && (bot.controlState as unknown as Record<string, boolean>).sneak === true) bot.setControlState('sneak', false)
+        const v = bot.entity?.velocity
+        const still = (bot.entity as { onGround?: boolean } | undefined)?.onGround === true && v !== undefined && Math.hypot(v.x, v.z) < HOLD_STILL
+        if (still && !handedOver() && !climbHold && (bot.controlState as unknown as Record<string, boolean>).sneak === true) bot.setControlState('sneak', false)
       }
       for (const off of disposers) off()
       disposers.length = 0
