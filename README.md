@@ -147,7 +147,7 @@ bot.pathfinder.actions.wrap('dig', (next) => async (block, options) => {
 | [API reference](https://github.com/Vinciepincie/bulba-pathfinder/blob/main/docs/api.md) | Every method, option, goal, event and error |
 | [Changelog](https://github.com/Vinciepincie/bulba-pathfinder/blob/main/CHANGELOG.md) | What changed in each release |
 | [Design notes](https://github.com/Vinciepincie/bulba-pathfinder/tree/main/docs) | How the parkour engine works |
-| [Benchmark](https://github.com/Vinciepincie/bulba-pathfinder/blob/main/bench/arena/README.md) | 62 routes on a real Paper server, including hard parkour courses. The `parkour` preset finished 59 of the first 60 in the last full race. |
+| [Benchmark](https://github.com/Vinciepincie/bulba-pathfinder/blob/main/bench/arena/README.md) | 62 routes on a real Paper server, including hard parkour courses. The `parkour` preset finished 59 of the 62 in the last full race. |
 
 ## Optional physics patch
 
