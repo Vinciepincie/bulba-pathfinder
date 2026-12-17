@@ -275,6 +275,17 @@ describe('worker round-trip', function () {
       expect(js.cost).to.equal(wasm.cost)
       expect(js.visitedNodes).to.equal(wasm.visitedNodes)
       expect(wasm.cost).to.be.greaterThan(plain.cost)
+      // A priced (not forbidden) grid under a new key: re-uploaded, same answer from both cores.
+      const priced = rasterizeVolumes(snapshot.meta, [{ cost: 10, box: { min: { x: 8, y: -2, z: -4 }, max: { x: 22, y: 8, z: 26 } } }])!
+      snapshot.volume = priced.data
+      snapshot.volumeKey = priced.key
+      const pw = await solve()
+      const pj = await solve('js')
+      expect(pw.engine).to.equal('wasm')
+      expect(pw.status).to.equal('success')
+      expect(pj.path).to.deep.equal(pw.path)
+      expect(pj.cost).to.equal(pw.cost)
+      expect(pw.cost).to.be.greaterThan(plain.cost)
       // The next solve without a grid is the plain one again, on both cores.
       snapshot.volume = null
       snapshot.volumeKey = ''

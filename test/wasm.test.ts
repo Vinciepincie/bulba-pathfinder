@@ -530,6 +530,12 @@ describe('wasm ↔ JS solver differential', function () {
     expect(nodes).to.include('19,4,5')
     expect(nodes).to.include('20,5,4')
     assertIdentical(pair, 'advanced course')
+    // The bounce's slime stand, or the spiral transfer's only open corner column, forbidden: no route.
+    for (const cell of [bounce!.via!, { x: 18, y: 3, z: 3 }]) {
+      const blocked = solveBoth(world, new GoalBlock(19, 7, 4), { parkourExtended: true, volumes: [{ cost: 'forbidden', cells: [cell] }] })
+      assertExact(blocked, 'advanced ' + JSON.stringify(cell))
+      expect(blocked.js.status).to.equal('noPath')
+    }
     assertIdentical(solveBoth(world, new GoalBlock(19, 7, 4), { momentum: true }), 'advanced course momentum')
     assertIdentical(solveBoth(world, new GoalBlock(19, 7, 4)), 'advanced course flag off')
   })
@@ -605,6 +611,10 @@ describe('wasm ↔ JS solver differential', function () {
     expect(pair.js.status).to.equal('success')
     expect(pair.js.path.filter(n => n.chain === true).length).to.equal(2)
     assertIdentical(pair, 'momentum chain course')
+    // Every node of the route priced: each hop of a chain pays once.
+    const paid = solveBoth(world, new GoalBlock(13, -1, 0), { momentum: true, volumes: [{ cost: 1.25, cells: pair.js.path }] }, start)
+    assertExact(paid, 'momentum chain prices')
+    expect(paid.js.cost).to.equal(pair.js.cost + 3 * 1.25)
     const off = solveBoth(world, new GoalBlock(13, -1, 0), { parkourExtended: true }, start)
     expect(off.js.status).to.equal('noPath')
     assertIdentical(off, 'momentum chain course, compound only')
@@ -864,6 +874,45 @@ describe('wasm ↔ JS solver differential', function () {
       assertExact(solveBoth(world, new GoalBlock(gx, 1, gz), { momentum: true, volumes: randomVolumes(seed * 7 + 3) }), `seed ${seed}`)
     })
   }
+
+  // Digging (safeOrBreak never digs a forbidden cell) and momentum search state, with volumes.
+  for (let i = 0; i < Math.max(10, CASES / 4); i++) {
+    const seed = 6000 + i
+    it(`dig world ${i} (seed ${seed}) with cost volumes - identical, exact costs`, () => {
+      const world = genWorld(seed)
+      const rand = mulberry32(seed * 7 + 1)
+      const gx = 4 + Math.floor(rand() * 18)
+      const gz = 4 + Math.floor(rand() * 18)
+      world.set(gx, 0, gz, STONE)
+      world.fill(gx, 1, gz, gx, 2, gz, AIR)
+      assertExact(solveBoth(world, new GoalBlock(gx, 1, gz), { canDig: true, volumes: randomVolumes(seed * 3 + 5) }), `seed ${seed}`)
+    })
+  }
+
+  for (let i = 0; i < Math.max(10, CASES / 4); i++) {
+    const seed = 9000 + i
+    it(`momentum world ${i} (seed ${seed}) with cost volumes - identical, exact costs`, () => {
+      const world = genWorld(seed)
+      const rand = mulberry32(seed * 17 + 9)
+      const gx = 4 + Math.floor(rand() * 18)
+      const gz = 4 + Math.floor(rand() * 18)
+      world.set(gx, 0, gz, STONE)
+      world.fill(gx, 1, gz, gx, 2, gz, AIR)
+      assertExact(solveBoth(world, new GoalBlock(gx, 1, gz), { momentum: true, volumes: randomVolumes(seed * 9 + 1) }), `seed ${seed}`)
+    })
+  }
+
+  it('a node pays the larger of its feet and head prices; a forbidden goal is noPath', () => {
+    const w = new VoxelWorld({ x0: -3, y0: -3, z0: -3, x1: 8, y1: 7, z1: 7 })
+    w.fill(1, 0, 1, 5, 0, 1, STONE)
+    const goal = new GoalBlock(5, 1, 1)
+    const paid = solveBoth(w, goal, { volumes: [{ cost: 3, cells: [{ x: 5, y: 1, z: 1 }] }, { cost: 101.125, cells: [{ x: 5, y: 2, z: 1 }] }] })
+    assertExact(paid, 'price')
+    expect(paid.js.cost).to.equal(4 + 101.125)
+    const blocked = solveBoth(w, goal, { volumes: [{ cost: 'forbidden', cells: [{ x: 5, y: 1, z: 1 }] }] })
+    assertExact(blocked, 'blocked')
+    expect(blocked.js.status).to.equal('noPath')
+  })
 
   it('cost volumes on the fixed courses: identical, exact costs, and they change the route', () => {
     const world = genWorld(4242)
