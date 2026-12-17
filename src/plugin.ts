@@ -2045,7 +2045,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     function driveVolumeList (): CostVolume[] {
       const plan = activePlan
       const own = plan?.costVolumes
-      const goal = own !== undefined ? volumeArray(typeof own === 'function' ? own() : own) : []
+      const goal = own !== undefined ? volumeArray(typeof own === 'function' ? syncVolumes(own()) : own) : []
       // Read after the function: a profile it installed (setMovements) is the one this solve uses.
       const profile = stateMovements.costVolumes as CostVolumes | null | undefined
       if ((profile == null || profile.length === 0) && goal.length === 0 && (plan === null || plan.avoid.length === 0)) return []
@@ -2054,6 +2054,14 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       // Checked here too, so a bad avoid entry stops the goal (volumes_failed) instead of throwing from the tick.
       if (plan !== null) list.push(...normalizeVolumes(plan.avoid, list.length))
       return list
+    }
+
+    /** A volume function's return: a thenable is refused, its rejection observed so it is not unhandled. */
+    function syncVolumes (v: unknown): unknown {
+      const then = (typeof v === 'object' && v !== null) || typeof v === 'function' ? (v as { then?: unknown }).then : undefined
+      if (typeof then !== 'function') return v
+      try { then.call(v, () => {}, () => {}) } catch {}
+      throw new InvalidCostVolumeError('the cost volume function returned a promise; it must return a list synchronously', 0, undefined)
     }
 
     /** A list given by a caller: anything but an array (a function that forgot to return one) is refused. */

@@ -252,6 +252,27 @@ describe('cost volumes in the plugin', function () {
     expect((err.cause as InvalidCostVolumeError).code).to.equal('invalid_cost_volume')
   })
 
+  it('an async volume function stops the goal with volumes_failed, and its rejection is not left unhandled', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => { unhandled.push(reason) }
+    const mochaHandlers = process.listeners('unhandledRejection')
+    process.removeAllListeners('unhandledRejection')
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      const { bot, pf } = setup(floor(), { logger: { warn: () => {} } })
+      const fn = async (): Promise<CostVolume[]> => { throw new Error('offline') }
+      const r = await drive(bot, pf.goto(new GoalBlock(9, 0, 0), { costVolumes: fn as never }))
+      const err = r.error as PathStoppedError
+      expect(err.reason).to.equal('volumes_failed')
+      expect((err.cause as InvalidCostVolumeError).code).to.equal('invalid_cost_volume')
+      await new Promise(resolve => setTimeout(resolve, 20))
+      expect(unhandled).to.deep.equal([])
+    } finally {
+      process.removeListener('unhandledRejection', onUnhandled)
+      for (const h of mochaHandlers) process.on('unhandledRejection', h as never)
+    }
+  })
+
   it('an invalid list rejects with InvalidCostVolume before the running goal changes', async () => {
     const { bot, pf } = setup(floor())
     const first = new GoalBlock(9, 0, 0)
