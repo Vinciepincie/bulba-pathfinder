@@ -41,8 +41,9 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   Changed and Fixed, which apply to every instance.
 - Honest no-path results. `computePath` results and `path_update` results carry `boundaryLimited` (the search reached
   the edge of its box), `unloadedLimited` (it touched a chunk next to an unloaded one) and `radiusLimited`
-  (`searchRadius` pruned moves), all from the final attempt after any larger boxes. With all three false a `noPath`
-  proves the goal unreachable with that profile. The `NoPath` error of `goto` carries the same three flags and
+  (`searchRadius` pruned moves), all from the final attempt after any larger boxes. With all three false the goal is
+  unreachable with that profile at that moment: entities in the way and take-offs failed in the last two minutes count
+  as walls, so it can become reachable later. The `NoPath` error of `goto` carries the same three flags and
   `result`, the final search's result with its partial path. Type `NoPathError`.
 - A movement profile per goal: `goto(goal, { movements })` plans and walks that goal with its own `Movements`, through
   replans, execution and fall recovery, and leaves the installed profile alone. The installed one drives again when
@@ -52,9 +53,9 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   `InvalidMovements` (a `TypeError`, `code` `'invalid_movements'`) before the goal changes. Type
   `InvalidMovementsError`.
 
-  `computePath` with no `movements` plans with the installed profile, never a running goal's own. Without the new
-  option nothing changes but one edge case: when `setGoal` or a second `goto` takes over the very same goal object, the
-  first `goto`'s abort signal or failed search no longer stops it.
+  `computePath` with no `movements` plans with the installed profile, never a running goal's own. A goal object that
+  is installed again with another profile counts as a new goal: the earlier `goto` rejects with `GoalChanged`. Two
+  `goto` calls without the option still share one goal object as before.
 
 ### Changed
 
@@ -95,6 +96,13 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 
 ### Fixed
 
+- A goal set while the bot already stands on it, on top of a slab or another partial block, now ends with
+  `goal_reached`. Before, `goto` resolved but the goal stayed installed.
+- A `goto` that failed in the air still ends its goal at the landing when the bot dies and respawns first with
+  `stopOnDeath` off. Before, the failed goal kept running after the respawn.
+- A `goto` whose install throws (a `goal_updated` listener, or a callback of the goal or the profile) rejects and ends
+  its goal. Before, the goal and the `goto`'s listeners stayed behind.
+- A goal set from the `onNoPath` hook is no longer failed by the result of the search that called the hook.
 - Fall recovery warns through the `logger` when the server rejects a click that puts a staged or used item back.
   The pathfinder does not click again, since a late confirmation could still land, so the item stays in the hotbar
   unless that confirmation comes or you move it.

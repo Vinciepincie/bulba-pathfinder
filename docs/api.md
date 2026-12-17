@@ -205,8 +205,10 @@ Three flags say what the search could not see, all from its final attempt (after
 - `unloadedLimited`: it touched a chunk next to an unloaded one, whose cells count as blocked.
 - `radiusLimited`: `searchRadius` pruned moves.
 
-When all three are false, a `noPath` is a proof: the search covered everything reachable from the start with this
-profile, and the goal is unreachable. Otherwise a route may exist. The same flags are on `path_update` results.
+When all three are false, the search covered everything reachable from the start with this profile, so the goal is
+unreachable at that moment. Players, mobs and other entities in the way count as walls (with `allowEntityDetection`,
+the default), and so does a jump take-off the bot failed in the last two minutes, so such a `noPath` can turn into a
+route once they move or expire. Otherwise a route may exist. The same flags are on `path_update` results.
 
 - `from`: where the path starts. Default: the bot's position.
 - `movements`: the `Movements` to plan with. Default: the installed one (`movements`), never a running goal's own.
@@ -364,9 +366,9 @@ hand is not compared.
 
 | `err.name` | Meaning |
 |---|---|
-| `NoPath` | No route through the world the bot has loaded. Chunks it has not received count as blocked. `err.boundaryLimited`, `err.unloadedLimited` and `err.radiusLimited` are the final search's flags (see [`computePath`](#botpathfindercomputepathgoal-options)): all false means the goal is unreachable with this profile. `err.result` is that search's result, with the partial path toward the closest point. |
+| `NoPath` | No route through the world the bot has loaded. Chunks it has not received count as blocked. `err.boundaryLimited`, `err.unloadedLimited` and `err.radiusLimited` are the final search's flags (see [`computePath`](#botpathfindercomputepathgoal-options)): all false means the goal is unreachable with this profile and with the entities and failed take-offs in the way at that moment. `err.result` is that search's result, with the partial path toward the closest point. |
 | `Timeout` | No path was found within `thinkTimeout`. |
-| `GoalChanged` | Another goal replaced this one, or `setGoal(null)` cleared it. A replacing goal stays. |
+| `GoalChanged` | Another goal replaced this one, or `setGoal(null)` cleared it. A replacing goal stays. The same goal object installed again counts as another goal when either install gave `movements`. |
 | `PathStopped` | The goal was stopped. `err.reason` says why. |
 | `AbortError` | The `signal` fired with no `Error` as its reason. With one, `goto` rejects with that error, so `AbortSignal.timeout()` gives a `TimeoutError`. |
 | `InvalidMovements` | The `movements` option is not a `Movements` of this bot. A `TypeError` with `err.code` `'invalid_movements'`, raised before the goal changes. |

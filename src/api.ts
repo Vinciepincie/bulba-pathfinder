@@ -57,7 +57,8 @@ export interface PathStoppedError extends Error {
 /**
  * The error `goto` rejects with when the search found no path. When `boundaryLimited`, `unloadedLimited` and
  * `radiusLimited` are all false, the search covered everything reachable from the start with this profile: the goal
- * is unreachable. Otherwise a route may exist.
+ * is unreachable at that moment. Entities in the way and recently failed take-offs count as walls, so it can become
+ * reachable once they move or expire. Otherwise a route may exist.
  */
 export interface NoPathError extends Error {
   name: 'NoPath'
