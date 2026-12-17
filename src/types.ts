@@ -256,9 +256,9 @@ export interface ReachableOptions {
   timeout?: number
   /** Paths dearer than this are not searched. */
   maxCost?: number
-  /** Dijkstra: the cheapest cost of every target. Default: nearest target first (A*), cheaper but costs are upper bounds. */
+  /** Dijkstra: the cheapest cost of every target. Default: nearest target first (A*); costs are upper bounds. */
   exact?: boolean
-  /** Cancel the query. The promise rejects with the signal's reason. */
+  /** Cancel the query. The promise rejects with the signal's reason when it is an Error, else an AbortError. */
   signal?: AbortSignal
 }
 

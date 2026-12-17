@@ -226,7 +226,8 @@ array of goals or positions; a position stands for `GoalBlock` of its cell. Retu
   - `'unreachable'`: no path with this profile at that moment. This is a proof: the search hit no box edge, no
     unloaded chunk and no cost limit. As with `computePath`, entities in the way and take-offs failed in the last two
     minutes count as walls.
-  - `'unknown'`: the search could not tell. `why` is `'timeout'`, `'outside'` (the target lies outside the box),
+  - `'unknown'`: the search could not tell. `why` is `'timeout'`, `'outside'` (the target lies outside the box, or
+    the block an inverted raycast goal looks for does),
     `'boundary'`, `'unloaded'` or `'cost'` (`maxCost` cut paths short).
 - `status`: `'complete'` or `'timeout'`; `time` (ms, snapshot build included), `visitedNodes`, `generatedNodes`,
   `boundaryLimited`, `unloadedLimited` and `engine` (`'wasm'` or `'js'`).
@@ -246,12 +247,16 @@ slices of `tickTimeout`.
 - `costVolumes`: `CostVolume` shapes this query prices or keeps out of, painted after the profile's own.
 - `timeout`: budget in ms, snapshot build included. Default: `thinkTimeout`.
 - `maxCost`: paths dearer than this are not searched.
-- `exact`: Dijkstra instead of nearest-first A*. Slower, as it settles every cell cheaper than the dearest target.
-- `signal`: cancels the query; the promise rejects with the signal's reason.
+- `exact`: Dijkstra instead of nearest-first A*. With a few targets that can all be reached it settles more cells
+  than the default. With walled-off targets, or hundreds of them, it is as fast or faster: the default weighs every
+  open target at each step, and on a large box can run out of time where `exact` finishes.
+- `signal`: cancels the query; the promise rejects with the signal's reason when that is an `Error`, otherwise with an
+  `AbortError`, as `goto` does.
 
 An empty list resolves at once without a search. It rejects with `InvalidReachability` (a `RangeError`) for a target
-that is no goal or position (`code` `'invalid_target'`, `index`), more than 4,096 goals counting each child of a
-`GoalCompositeAny` (`'invalid_target'`), or a `maxCost` that is not a finite number of at least 0
+that is no goal or position or has a coordinate that is not a finite number (`code` `'invalid_target'`, `index`),
+more than 4,096 goals counting each goal inside a `GoalCompositeAny`, `GoalCompositeAll` or `GoalInvert`
+(`'invalid_target'`), or a `maxCost` that is not a finite number of at least 0
 (`'invalid_max_cost'`); with `InvalidCostVolume` for a bad volume; and with `RouteRefused` while a route is open.
 
 #### bot.pathfinder.getPathTo(movements, goal, [timeout]), bot.pathfinder.getPathFromTo(movements, startPos, goal, [options])
