@@ -21,8 +21,8 @@ export function handOpenableKind (name: string): HandOpenableKind | null {
 }
 
 const STATIC = new Set(interactableBlocks)
-// Blocks a click opens or uses instead of placing against (same pattern as fall/guard.ts).
-const INTERACTABLE = /(chest|barrel|furnace|smoker|crafting_table|anvil|door|trapdoor|fence_gate|button|lever|_bed$|shulker_box|hopper|dispenser|dropper|note_block|jukebox|enchanting_table|beacon|brewing_stand|cake|comparator|repeater|daylight_detector|lectern|loom|grindstone|stonecutter|cartography_table|smithing_table|bell|campfire|composter|cauldron|respawn_anchor|crafter|decorated_pot|chiseled_bookshelf|flower_pot|_sign$|command_block|structure_block|jigsaw|ender_chest|redstone_ore|dragon_egg|vault|trial_spawner)/
+// Blocks a click opens or uses instead of placing against: fall/guard.ts's pattern plus the 1.8-1.12 noteblock and bed.
+const INTERACTABLE = /(chest|barrel|furnace|smoker|crafting_table|anvil|door|trapdoor|fence_gate|button|lever|_bed$|^bed$|noteblock|shulker_box|hopper|dispenser|dropper|note_block|jukebox|enchanting_table|beacon|brewing_stand|cake|comparator|repeater|daylight_detector|lectern|loom|grindstone|stonecutter|cartography_table|smithing_table|bell|campfire|composter|cauldron|respawn_anchor|crafter|decorated_pot|chiseled_bookshelf|flower_pot|_sign$|command_block|structure_block|jigsaw|ender_chest|redstone_ore|dragon_egg|vault|trial_spawner)/
 
 /** Whether right-clicking this block does something other than place against it. */
 export function isInteractable (name: string): boolean {

@@ -41,6 +41,17 @@ describe('registry doors and gates', () => {
         expect(isInteractable(n), n).to.equal(false)
       }
     })
+
+    it('covers the 1.8 to 1.12 note block and bed names', () => {
+      for (const version of ['1.8.9', '1.12.2']) {
+        const registry = minecraftData(version)
+        for (const n of ['noteblock', 'bed', 'wooden_door', 'trapdoor', 'fence_gate', 'chest', 'lit_furnace', 'unpowered_repeater']) {
+          expect(registry.blocksByName[n], `${version} ${n}`).to.not.equal(undefined)
+          expect(isInteractable(n), `${version} ${n}`).to.equal(true)
+        }
+      }
+      for (const n of ['bedrock', 'red_bed_frame']) expect(isInteractable(n), n).to.equal(false)
+    })
   })
 
   for (const version of ['1.21.4', '1.21.11']) {

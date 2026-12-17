@@ -83,7 +83,8 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   woods already did not. `interactableBlocks` also gains every door, gate and trapdoor name of the version.
 - `place` sneaks against every block a click would open or use, as fall recovery already judges them: newer
   trapdoors and doors, lecterns, crafters, decorated pots and more. Before, only names on the static list made it
-  sneak, so placing against a cherry trapdoor opened it instead.
+  sneak, so placing against a cherry trapdoor opened it instead. The 1.8 to 1.12 names `noteblock` and `bed`, which
+  fall recovery's pattern misses, count too.
 
 ### Fixed
 
