@@ -132,8 +132,8 @@ export function buildLut (bot: Bot, movements: Movements): BlockLut {
         if (blockType.name === 'big_dripleaf') {
           // Big dripleaves tilt under a standing body, so they cannot be stable supports.
           stateFlags &= ~LutFlags.PHYSICAL
-        } else if (shapes.length === 0 && !gate && !door && !carpet) {
-          // A state without collision boxes cannot support the body.
+        } else if (shapes.length === 0 && !door && !carpet) {
+          // A state without collision boxes cannot support the body; open gates keep GATE_OPEN.
           stateFlags &= ~LutFlags.PHYSICAL
         }
         // Powder snow sinks and freezes the body.

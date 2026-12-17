@@ -87,6 +87,9 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 
 ### Fixed
 
+- With `allowParkourExtended`, an open fence gate is no longer floor. Open gates have no collision box, but the
+  extended profile kept them as supports, so a path could walk across open gates over a pit and fall. Oak gates did
+  this before, and the registry gates would have spread it to every newer wood.
 - Fall recovery warns through the `logger` when the server rejects a click that puts a staged or used item back.
   The pathfinder does not click again, since a late confirmation could still land, so the item stays in the hotbar
   unless that confirmation comes or you move it.

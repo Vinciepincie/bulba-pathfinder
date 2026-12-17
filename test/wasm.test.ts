@@ -466,6 +466,23 @@ describe('wasm ↔ JS solver differential', function () {
     }
   })
 
+  it('extended profile: neither core stands on open gates over a pit, oak or newer wood', () => {
+    for (const name of ['oak_fence_gate', 'cherry_fence_gate', 'bamboo_fence_gate']) {
+      const open = stateWhere(name, { open: 'true', facing: 'east', in_wall: 'false', powered: 'false' })
+      const w = new VoxelWorld({ x0: 0, y0: -4, z0: 0, x1: 10, y1: 4, z1: 2 })
+      w.fill(0, 0, 0, 3, 0, 2, STONE)
+      w.fill(6, 0, 0, 10, 0, 2, STONE)
+      w.fill(4, -4, 0, 5, -4, 2, STONE)
+      w.set(4, 0, 1, open)
+      w.set(5, 0, 1, open)
+      const pair = solveBoth(w, new GoalBlock(8, 1, 1), { parkourExtended: true })
+      expect(pair.js.status, name).to.equal('success')
+      const onGate = pair.js.path.some(n => (n.x === 4 || n.x === 5) && n.y === 1 && n.z === 1)
+      expect(onGate, `${name}: a node stands on an open gate`).to.equal(false)
+      assertIdentical(pair, `${name} over a pit`)
+    }
+  })
+
   it('trapdoor-ladder shaft (lid inside the take-off strip) identical', () => {
     const shaft = solveBoth(trapShaftWorld(), new GoalBlock(-1, 21, 0), { momentum: true }, { x: 4, y: 3, z: 0 })
     expect(shaft.js.status).to.equal('success')
