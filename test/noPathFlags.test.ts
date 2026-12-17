@@ -1,5 +1,8 @@
 // Honest no-path results: boundaryLimited, unloadedLimited and radiusLimited on computePath results, path_update and
 // the NoPath error. All three false means the search covered everything reachable: the goal is unreachable.
+import { existsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { expect } from 'chai'
 import { Vec3 } from 'vec3'
 import { createPathfinder } from '../src/plugin.js'
@@ -13,6 +16,8 @@ import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
 import type { DriveableBot } from './helpers/fakeBot.js'
 import type { NoPathError, Pathfinder } from '../src/api.js'
 import type { PathfinderOptions } from '../src/types.js'
+
+const workerEntry = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'esm', 'worker', 'entry.js')
 
 function floor (x0: number, z0: number, x1: number, z1: number): VoxelWorld {
   const world = new VoxelWorld({ x0, y0: -2, z0, x1, y1: 8, z1 })
@@ -180,6 +185,32 @@ describe('no-path flags', function () {
     const err = (await settle(bot, going)).error as NoPathError
     expect(flags(err)).to.deep.equal([false, false, false])
   })
+
+  for (const core of ['wasm', 'js'] as const) {
+    it(`the worker's ${core} core gives the same flags as this thread`, async function () {
+      if (!existsSync(workerEntry)) this.skip()
+      const cases: Array<{ world: () => VoxelWorld, goal: GoalBlock, options?: PathfinderOptions, unload?: boolean }> = [
+        { world: () => { const w = floor(-24, -24, 40, 24); pen(w, { x: 0, z: 0 }); return w }, goal: new GoalBlock(12, 0, 0) },
+        { world: () => { const w = floor(-8, -8, 24, 24); w.fill(5, 0, -8, 5, 8, 24, STONE); return w }, goal: new GoalBlock(9, 0, 0), options: { maxSnapshotCells: 20000 } },
+        { world: () => floor(-8, -8, 40, 24), goal: new GoalBlock(20, 0, 0), unload: true }
+      ]
+      for (const c of cases) {
+        const got: boolean[][] = []
+        for (const worker of [false, true]) {
+          const { bot, pf } = setup(c.world(), new Vec3(0.5, 0, 0.5), { ...c.options, ...(worker ? { useWorkerThreads: true, workerEntryPath: workerEntry, core } : {}) })
+          if (c.unload === true) {
+            const columns = bot.world as unknown as { getColumn: (cx: number, cz: number) => unknown }
+            const real = columns.getColumn.bind(columns)
+            columns.getColumn = (cx, cz) => cx === 1 ? null : real(cx, cz)
+          }
+          const r = await pf.computePath(c.goal)
+          expect(r.status).to.equal('noPath')
+          got.push(flags(r))
+        }
+        expect(got[1]).to.deep.equal(got[0])
+      }
+    })
+  }
 
   // The mind's walker-search verdicts (walker-search.test.mjs), from computePath alone: a walker in a loaded pen is
   // separated (noPath, no flag); an open gate, a step over the wall or an unloaded chunk next to it is not.
