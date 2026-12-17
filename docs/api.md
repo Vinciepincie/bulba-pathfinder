@@ -206,9 +206,10 @@ default drives once it ends.
 #### bot.pathfinder.replan([options])
 
 Search again for the running goal, for example when something the goal's `costVolumes` function or `checkPath` reads
-has changed. The bot walks the old path meanwhile (with `keepPathDuringRecompute`) and emits `path_reset` with
-`'replan'`. With `{ hold: true }` it drops the old path at once, lets go of the controls and waits for the new one
-instead; a bot in the air still lands. With no goal it does nothing. While a route is open it throws `RouteRefused`.
+has changed. The bot walks the old path meanwhile (with `keepPathDuringRecompute`); if it had a path, it emits
+`path_reset` with `'replan'`. With `{ hold: true }` it drops the old path at once, lets go of the controls and waits
+for the new one instead, free motion to an entity (`allowFreeMotion`) included; a bot in the air still lands. With no
+goal it does nothing. While a route is open it throws `RouteRefused`.
 
 #### bot.pathfinder.stop()
 
@@ -600,11 +601,16 @@ Verdicts:
   reached. A kept path that reaches the goal is a plain arrival. No search runs while it is walked; if the path is
   dropped or replanned on the way (a block change, a correction, `replan()`), the goal searches again and the check
   decides anew. On a streamed part `keep` is a plain reject. A flight under way is not cut: if its landing lies past
-  the kept nodes, the bot lands first and goes on from there as with any new path that leaves out its landing.
+  the kept nodes, the bot lands first and goes on from there as with any new path that leaves out its landing. The
+  same holds for a final path that leaves out a streamed leg already walked: that path is dropped with its `keep`, and
+  the goal searches again.
 - `{ action: 'replan', avoid, reason, detail? }`: search again with the [cost volumes](#cost-volumes) in `avoid`
   added to the goal's, after its own, for the rest of the goal. The bot walks the path it already has meanwhile (with
   `keepPathDuringRecompute`), stopping at once short of cells the new volumes forbid, or waits if it has none. `avoid` must be a
   non-empty valid list. After `maxPathReplans` replans the next one fails the goal with `path_replan_limit`.
+
+The end of a checked path counts as an arrival only if the bot stands in the goal there (a path cut short by `keep` or
+by a replan ends short of it).
 
 A check that throws fails the goal with `path_check_failed`. A return that is no valid verdict (`undefined`, an
 unknown action, a missing `reason`, a bad `keep` or `avoid`) fails it with `invalid_path_check_result`, and so does a
@@ -617,7 +623,8 @@ already under way keeps its path: results that arrive during it are dropped unch
 The check runs on the main thread for every streamed part, so keep it fast. `bestEffort` walks count toward
 `maxBestEffortLegs` only when accepted. Free motion to an entity (`allowFreeMotion`) is off while the goal has a check,
 since it walks no planned path. While such a goal waits for a path on the ground (after a reset, or with nothing
-accepted yet) the bot lets go of its movement keys instead of walking on as it otherwise does during a replan.
+accepted yet) the bot lets go of its movement keys at once instead of walking on as it otherwise does during a replan.
+`err.path` is a copy of the nodes the check saw, so the bot walking them does not change it.
 
 ## Goals
 

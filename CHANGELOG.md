@@ -89,8 +89,8 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   Types `PathCheck`, `PathCheckInfo`, `PathVerdict`, `PathRejectedCode` and `PathRejectedError`. Without the option
   nothing changes.
 - `bot.pathfinder.replan()` searches again for the running goal while the bot walks the old path; `replan({ hold:
-  true })` drops the old path, lets go of the controls and waits for the new one. `path_reset` says `'replan'`. Refused with `RouteRefused`
-  while a route is open.
+  true })` drops the old path, lets go of the controls and waits for the new one, also with free motion to an entity.
+  `path_reset` says `'replan'` when a path was dropped. Refused with `RouteRefused` while a route is open.
 
 ### Changed
 
