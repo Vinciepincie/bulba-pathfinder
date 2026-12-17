@@ -18,7 +18,7 @@ import { checkMovements, makeGoalPlan } from './goalPlan.js'
 import type { GoalPlan } from './goalPlan.js'
 import { checkPathOptions, pathRejectedError, runPathCheck } from './pathCheck.js'
 import type { PathCheckInfo, PathRejectedError } from './pathCheck.js'
-import { InvalidCostVolumeError, normalizeVolumes, rasterizeVolumes, chordTouches, skipTouches, hopTouches, stepEnters, volumeAt } from './volumes.js'
+import { InvalidCostVolumeError, normalizeVolumes, rasterizeVolumes, chordTouches, skipTouches, hopTouches, stepEnters, volumeAt, overlayGrid } from './volumes.js'
 import type { CostVolume, CostVolumes, VolumeGrid } from './volumes.js'
 import { getLut } from './lut.js'
 import type { BlockLut } from './lut.js'
@@ -1978,9 +1978,15 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           plan.avoid.push(...verdict.avoid)
           plan.rounds++
           // The walked path stops short of newly forbidden cells now, not only once the next search starts.
+          // The executor's gates see the avoids over the walked path's grid until then.
           if (path.length > 0 && cachedSnapshot !== null && verdict.avoid.some(v => v.cost === 'forbidden')) {
-            const grid = rasterizeVolumes(cachedSnapshot.meta, verdict.avoid, { start: computeStartMove(bot.entity.position) })
-            if (grid !== null) keepPrefixOut({ data: grid.data, meta: cachedSnapshot.meta }, false)
+            const meta = cachedSnapshot.meta
+            const grid = rasterizeVolumes(meta, verdict.avoid, { start: computeStartMove(bot.entity.position) })
+            if (grid !== null) {
+              keepPrefixOut({ data: grid.data, meta }, false)
+              if (walkedVol === null) pathVol = { data: grid.data, meta }
+              else if (walkedVol.meta === meta) pathVol = { data: overlayGrid(walkedVol.data, grid.data), meta }
+            }
           }
           // A new search with the avoids; an accepted path is walked meanwhile (keepPathDuringRecompute).
           softReplan('path_rejected')
@@ -2011,7 +2017,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
 
     /** A goal that failed and only waits for support to stop: no search, and no arrival on the way down. */
     function goalFailing (): boolean {
-      return pendingStop === 'volumes_failed' || pendingStop === 'path_rejected'
+      // With a path check every failed goto counts: its path is not walked, so no arrival on the way down either.
+      return pendingStop === 'volumes_failed' || pendingStop === 'path_rejected' || (pendingStop !== null && activePlan?.check !== undefined)
     }
 
     /** Hold a deep-bounce path from the first replay tick, including take-off delay,
@@ -4391,17 +4398,17 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         // Hold jump in water to avoid sinking during a solve.
         // Release climb holds here because terminal results can bypass resetPath.
         releaseClimbHold()
+        // A goal with a path check walks no ground it has not accepted: no drive at all while it waits for a path.
+        if (activePlan?.check !== undefined && (bot.entity as { onGround?: boolean }).onGround === true && !handedOver()) {
+          for (const key of ['forward', 'back', 'left', 'right', 'sprint', 'jump'] as const) bot.setControlState(key, false)
+          floatJump = false
+        }
         if ((bot.entity as { isInWater?: boolean }).isInWater === true) pressFloat()
         if (recoverTicks > 0) {
           clearWedge()
           bot.setControlState('back', false)
           bot.setControlState('left', false)
           bot.setControlState('right', false)
-        }
-        // A goal with a path check walks no ground it has not accepted: no forward drive while it waits for a path.
-        if (activePlan?.check !== undefined && (bot.entity as { onGround?: boolean }).onGround === true && !handedOver()) {
-          bot.setControlState('forward', false)
-          bot.setControlState('sprint', false)
         }
         // Brake residual momentum only when a soft replan is not driving forward.
         if ((bot.controlState as unknown as Record<string, boolean>).forward !== true && (bot.controlState as unknown as Record<string, boolean>).sprint !== true && holdSupport()) execBranch = 'hold'

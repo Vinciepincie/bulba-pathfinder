@@ -580,7 +580,8 @@ await bot.pathfinder.goto(goal, {
 It sees every path of the goal: the first, each replacement after a replan, each part a search streams while it is
 still running (`info.final` false), and with `bestEffort` each walk toward the closest point (`info.status` `'noPath'`).
 A search that finds no path without `bestEffort`, or runs out of time, is not checked: `goto` rejects with `NoPath` or
-`Timeout` as before, and its partial path is not walked, not even to finish a fall. Empty paths (the bot already at the goal) are not checked. `computePath`, `getPathFromTo` and
+`Timeout` as before, and its partial path is not walked, not even to finish a fall; nor is the goal reached on the
+way down. Empty paths (the bot already at the goal) are not checked. `computePath`, `getPathFromTo` and
 `setGoal` never run it.
 
 `info`: `goal`, `movements` (the profile the path was planned with), `from` (the search's start cell), `final`,
@@ -616,7 +617,7 @@ already under way keeps its path: results that arrive during it are dropped unch
 The check runs on the main thread for every streamed part, so keep it fast. `bestEffort` walks count toward
 `maxBestEffortLegs` only when accepted. Free motion to an entity (`allowFreeMotion`) is off while the goal has a check,
 since it walks no planned path. While such a goal waits for a path on the ground (after a reset, or with nothing
-accepted yet) the bot does not keep walking forward as it otherwise does during a replan.
+accepted yet) the bot lets go of its movement keys instead of walking on as it otherwise does during a replan.
 
 ## Goals
 

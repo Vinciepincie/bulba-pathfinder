@@ -723,6 +723,8 @@ describe('goto checkPath', function () {
       const { check, calls } = recorder((_p, _i, call) => call === 0 ? { action: 'reject', reason: 'short', keep: 5 } : { action: 'accept' })
       let resetAt: Vec3 | null = null
       let drift = 0
+      let held = 0
+      let landedAt: Vec3 | null = null
       const out = await drive(bot, pf.goto(GOAL(), { checkPath: check }), () => {
         worker.tick()
         if (resetAt === null && bot.entity.position.x > 1.6) {
@@ -731,15 +733,43 @@ describe('goto checkPath', function () {
           const before = bot.blockAt(at)
           world.set(at.x, at.y, at.z, STONE)
           bot.emit('blockUpdate', before as never, bot.blockAt(at) as never)
+          // Keys a step-back or a hop could have left down.
+          bot.setControlState('back', true)
+          bot.setControlState('jump', true)
+        } else if (resetAt !== null && calls.length === 1 && bot.entity.onGround) {
+          // The jump pressed above lands first; from then on nothing may drive.
+          landedAt ??= bot.entity.position.clone()
+          const cs = bot.controlState as unknown as Record<string, boolean>
+          if (cs.back || cs.jump || cs.forward) held++
+          drift = Math.max(drift, bot.entity.position.distanceTo(landedAt))
         }
-        if (resetAt !== null && calls.length === 1) drift = Math.max(drift, bot.entity.position.x - resetAt.x)
       })
       expect(out.resolved, String(out.error)).to.equal(true)
       expect(calls.length).to.equal(2)
-      expect(drift).to.be.lessThan(0.6)
+      expect(landedAt).to.not.equal(null)
+      expect(drift).to.be.lessThan(0.3)
+      expect(held, 'ticks with a key down while waiting').to.equal(0)
     } finally {
       worker.restore()
     }
+  })
+
+  it('a failed goto falling through its goal cell is not reached on the way down', async () => {
+    const world = floor()
+    const bot = makeDriveableBot(world, new Vec3(0.5, 5, 0.5))
+    bot.entity.onGround = false
+    bot.loadPlugin(createPathfinder({ useWorkerThreads: false, physicsFactory: () => makeFakePhysics(world, bot) }) as unknown as (b: unknown) => void)
+    const pf = (bot as unknown as { pathfinder: Pathfinder }).pathfinder
+    pf.setMovements(applyProfile(new Movements(bot as never) as never) as unknown as Movements)
+    const seen = stops(bot)
+    let reached = 0
+    bot.on('goal_reached' as never, (() => { reached++ }) as never)
+    const out = await drive(bot, pf.goto(new GoalBlock(0, 2, 0), { checkPath: () => ({ action: 'accept' }) }))
+    await ticks(bot, 30)
+    expect(out.error?.name).to.equal('NoPath')
+    expect(reached).to.equal(0)
+    expect(seen.map(s => s.reason)).to.deep.equal(['no_path'])
+    expect(bot.entity.onGround).to.equal(true)
   })
 
   it('both worker cores hand the check the same candidate', async function () {

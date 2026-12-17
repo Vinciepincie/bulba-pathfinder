@@ -501,3 +501,15 @@ function segmentHitsRect (px: number, pz: number, dx: number, dz: number, x0: nu
   }
   return t1 - t0 > 1e-9
 }
+
+/** `over` painted on a copy of `under` (same box): forbidden wins, costs add up to the cap. */
+export function overlayGrid (under: Uint16Array, over: Uint16Array): Uint16Array {
+  const out = new Uint16Array(under)
+  for (let i = 0; i < out.length; i++) {
+    const b = over[i]
+    if (b === 0) continue
+    const a = out[i]
+    out[i] = a === VOL_FORBIDDEN || b === VOL_FORBIDDEN ? VOL_FORBIDDEN : (a + b > VOL_MAX ? VOL_MAX : a + b)
+  }
+  return out
+}
