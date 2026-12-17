@@ -82,7 +82,9 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   `maxPathReplans` (default 3) fail with `path_replan_limit`, a check that throws with `path_check_failed`, and a
   return that is no valid verdict, a promise included, with `invalid_path_check_result`. A path the check does not
   take changes nothing the bot is doing, so a flight under way still lands. A check that calls `stop`, `goto` or
-  `setGoal` has its verdict ignored. Free motion to an entity is off while the goal has a check. `bestEffort` walks count toward `maxBestEffortLegs` only when accepted.
+  `setGoal` has its verdict ignored. Free motion to an entity is off while the goal has a check,
+  and while such a goal waits for a path on the ground the bot does not walk on. A failed search's path (`NoPath`,
+  `Timeout`) is not walked. `bestEffort` walks count toward `maxBestEffortLegs` only when accepted.
   `computePath` never runs it. Two `goto` calls of one goal object share it only when neither gives a check either.
   Types `PathCheck`, `PathCheckInfo`, `PathVerdict`, `PathRejectedCode` and `PathRejectedError`. Without the option
   nothing changes.

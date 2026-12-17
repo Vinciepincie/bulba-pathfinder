@@ -1672,10 +1672,24 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       // goto's path check, before anything the executor owns changes: a path it does not take is a plain return.
       let kept: KeptPath | null = null
       const checkPlan = activePlan
-      if (checkPlan !== null && checkPlan.check !== undefined && results.path.length > 0 &&
-          (raw.status === 'partial' || raw.status === 'success' || (raw.status === 'noPath' && checkPlan.bestEffort))) {
-        // A goal being stopped walks nothing more, so nothing is checked for it.
-        if (stopPathing) return
+      if (checkPlan !== null && checkPlan.check !== undefined) {
+        // A goal being stopped walks nothing more, and its stop wins over any result.
+        if (stopPathing) {
+          pathVol = walkedVol
+          return
+        }
+        // A failed search's path is never walked: goto is told (NoPath, Timeout) and the goal ends once supported.
+        if (final && (raw.status === 'timeout' || (raw.status === 'noPath' && !checkPlan.bestEffort))) {
+          pathVol = walkedVol
+          pathUpdated = true
+          bot.emit('path_update' as never, results as never)
+          if (generation !== solveGeneration) return
+          checkPendingStop()
+          if (stopPathing) internalStop()
+          return
+        }
+      }
+      if (checkPlan !== null && checkPlan.check !== undefined && results.path.length > 0) {
         const verdict = checkDrivePath(checkPlan, results, generation, final, walkedVol)
         if (verdict === false) return
         if (verdict !== true) {
@@ -1723,6 +1737,16 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             const k = path.findIndex(n => (n as Move).program !== null && (n as Move).program !== undefined && n !== progNode)
             if (k >= 0) path.length = k
             pathUpdated = false
+          }
+          // A keep verdict here cannot follow the streamed leg: the goal ends after the flight in hand, if any.
+          if (kept !== null) {
+            const plan = checkPlan as GoalPlan
+            plan.keepUntil = kept.until
+            plan.keptError = kept.err
+            if (!flying) {
+              path.length = 0
+              endKept(plan)
+            }
           }
           return
         }
@@ -1923,13 +1947,13 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const mine = pathVol
       const verdict = runPathCheck(plan.check as NonNullable<GoalPlan['check']>, candidate, info)
       const taken = verdict.action === 'accept' || (verdict.action === 'reject' && final && verdict.keep > 0)
-      // A path not taken: the walked one keeps its own grid, unless a goal or solve the hook started set another.
-      if (!taken && pathVol === mine) pathVol = walkedVol
-      // The hook may have stopped, replaced or replanned the goal: then this result is no longer the goal's.
+      // The hook may have stopped, replaced or replanned the goal: then this result is no longer the goal's. The walked
+      // path keeps its own grid, unless a goal the hook started has its own.
       if (generation !== solveGeneration || activePlan !== plan || stateGoal !== goal || stopPathing || routeEpoch !== epoch) {
-        if (taken && pathVol === mine) pathVol = walkedVol
+        if (activePlan === plan && stateGoal === goal && pathVol === mine) pathVol = walkedVol
         return false
       }
+      if (!taken) pathVol = walkedVol
       switch (verdict.action) {
         case 'accept':
           return true
@@ -1953,6 +1977,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           }
           plan.avoid.push(...verdict.avoid)
           plan.rounds++
+          // The walked path stops short of newly forbidden cells now, not only once the next search starts.
+          if (path.length > 0 && cachedSnapshot !== null && verdict.avoid.some(v => v.cost === 'forbidden')) {
+            const grid = rasterizeVolumes(cachedSnapshot.meta, verdict.avoid, { start: computeStartMove(bot.entity.position) })
+            if (grid !== null) keepPrefixOut({ data: grid.data, meta: cachedSnapshot.meta }, false)
+          }
           // A new search with the avoids; an accepted path is walked meanwhile (keepPathDuringRecompute).
           softReplan('path_rejected')
           lastSolveFrom = null
@@ -2057,7 +2086,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
 
     /** A soft replan's new grid: the kept prefix ends before its first move into a newly forbidden cell (feet to y + 2,
      * a jump's headroom). A committed flight keeps its landing; with nothing left the body stops until the new path. */
-    function keepPrefixOut (vol: VolumeView): void {
+    function keepPrefixOut (vol: VolumeView, ownsPath = true): void {
       if (deepHeld()) return
       const touches = (a: { x: number, y: number, z: number }, b: { x: number, y: number, z: number }): boolean =>
         chordTouches(vol.data, vol.meta, a, b, 0.3, PREFIX_HEADROOM, true)
@@ -2080,7 +2109,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         if (touches(from, path[i])) break
         from = path[i]
       }
-      pathVol = vol
+      if (ownsPath) pathVol = vol
       if (!restoreBlocked && i >= path.length) return
       path.length = restoreBlocked ? 0 : i
       if (cutTarget !== null && !path.includes(cutTarget)) cutTarget = null
@@ -2094,7 +2123,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
 
     function startSolveWork (): void {
       // A failed goal waits for support; a kept path (keep verdict) is the goal's last.
-      if (!stateGoal || !stateMovements || goalFailing() || activePlan?.keptError !== undefined) return
+      if (!stateGoal || !stateMovements || goalFailing() || activePlan?.keptError !== undefined ||
+          (activePlan?.check !== undefined && pendingStop !== null)) return
       // A solve starts at the body, so a streamed leg already behind it cannot validate the new path.
       streamedLanding = null
       try {
@@ -4368,6 +4398,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           bot.setControlState('left', false)
           bot.setControlState('right', false)
         }
+        // A goal with a path check walks no ground it has not accepted: no forward drive while it waits for a path.
+        if (activePlan?.check !== undefined && (bot.entity as { onGround?: boolean }).onGround === true && !handedOver()) {
+          bot.setControlState('forward', false)
+          bot.setControlState('sprint', false)
+        }
         // Brake residual momentum only when a soft replan is not driving forward.
         if ((bot.controlState as unknown as Record<string, boolean>).forward !== true && (bot.controlState as unknown as Record<string, boolean>).sprint !== true && holdSupport()) execBranch = 'hold'
         return
@@ -4640,8 +4675,10 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           if (execTraceFile !== null) takeoffNote = `pathend${(bot.entity as { onGround?: boolean }).onGround === true ? '' : ':air'}`
           /** An arrived goal's own profile: its stop brakes with it after the plan ended. */
           let stopWith: Movements | undefined
+          // A kept path ends short of the goal by design: only a real arrival counts there.
+          const keptEnd = activePlan?.keptError !== undefined
           if (!dynamicGoal && stateGoal && !goalFailing() &&
-              (stateGoal.isEnd(p.floored()) || stateGoal.isEnd(p.floored().offset(0, 1, 0)))) {
+              (stateGoal.isEnd(p.floored()) || (keptEnd ? liftedEnd(p.floored(), stateGoal) : stateGoal.isEnd(p.floored().offset(0, 1, 0))))) {
             // Cancel the pending soft replan so its late result cannot install a path after the goal clears.
             cancelActiveSolve()
             const reached = stateGoal

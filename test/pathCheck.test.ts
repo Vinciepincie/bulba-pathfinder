@@ -43,6 +43,17 @@ function setup (world: VoxelWorld, options: PathfinderOptions = {}): { bot: Driv
 }
 
 const GOAL = (): GoalBlock => new GoalBlock(9, 0, 0)
+
+/** The floor with the goal (9, 0, 0) sealed in a stone pocket: every search is a noPath. */
+function sealed (): VoxelWorld {
+  const world = floor()
+  world.fill(7, 0, -2, 11, 1, -2, STONE)
+  world.fill(7, 0, 2, 11, 1, 2, STONE)
+  world.fill(7, 0, -2, 7, 1, 2, STONE)
+  world.fill(11, 0, -2, 11, 1, 2, STONE)
+  world.fill(7, 2, -2, 11, 2, 2, STONE)
+  return world
+}
 const key = (n: Readonly<Move>): string => n.cell.join(',')
 const cellBox = (c: readonly number[]): { min: { x: number, y: number, z: number }, max: { x: number, y: number, z: number } } =>
   ({ min: { x: c[0], y: c[1], z: c[2] }, max: { x: c[0], y: c[1] + 1, z: c[2] } })
@@ -613,6 +624,122 @@ describe('goto checkPath', function () {
     })
     expect(started).to.equal(true)
     expect(gap).to.equal(0)
+  })
+
+  it('a failed search\'s path is not walked, not even in the air', async () => {
+    const world = sealed()
+    const bot = makeDriveableBot(world, new Vec3(0.5, 3, 0.5))
+    bot.entity.onGround = false
+    bot.loadPlugin(createPathfinder({ useWorkerThreads: false, physicsFactory: () => makeFakePhysics(world, bot) }) as unknown as (b: unknown) => void)
+    const pf = (bot as unknown as { pathfinder: Pathfinder }).pathfinder
+    pf.setMovements(applyProfile(new Movements(bot as never) as never) as unknown as Movements)
+    const seen = stops(bot)
+    const { check, calls } = recorder(() => ({ action: 'reject', reason: 'x' }))
+    const out = await drive(bot, pf.goto(GOAL(), { checkPath: check }))
+    await ticks(bot, 20)
+    expect(out.error?.name).to.equal('NoPath')
+    expect(calls.length).to.equal(0)
+    expect(seen.map(s => s.reason)).to.deep.equal(['no_path'])
+    expect(Math.hypot(bot.entity.position.x - 0.5, bot.entity.position.z - 0.5)).to.be.lessThan(0.01)
+  })
+
+  it('a stop asked for in a streamed part\'s check also wins over a final noPath of the same tick', async () => {
+    const worker = streamingWorker(1, 3)
+    try {
+      // The start walled in: the search ends noPath inside its box, with no growth retry.
+      const world = floor()
+      world.fill(-3, 0, -3, 4, 2, -3, STONE)
+      world.fill(-3, 0, 3, 4, 2, 3, STONE)
+      world.fill(-3, 0, -3, -3, 2, 3, STONE)
+      world.fill(4, 0, -3, 4, 2, 3, STONE)
+      const { bot, pf } = setup(world, { useWorkerThreads: true })
+      const { check, calls } = recorder(() => {
+        pf.stop()
+        return { action: 'accept' }
+      })
+      const going = pf.goto(GOAL(), { checkPath: check })
+      let out: Outcome | null = null
+      going.then(() => { out = { resolved: true } }, (error: Error) => { out = { resolved: false, error } })
+      for (let i = 0; i < 50 && out === null; i++) {
+        worker.tick()
+        for (let j = 0; j < 5; j++) await Promise.resolve()
+        bot.tick()
+        await new Promise(resolve => setTimeout(resolve, 1))
+      }
+      out = out as Outcome | null
+      if (out === null) throw new Error('did not settle')
+      expect(calls.length).to.equal(1)
+      expect(out.error?.name).to.equal('PathStopped')
+    } finally {
+      worker.restore()
+    }
+  })
+
+  it('a replan that forbids a cell just ahead stops the walk short of it at once', async () => {
+    const worker = streamingWorker(8, 0)
+    try {
+      const { bot, pf } = setup(floor(), { useWorkerThreads: true })
+      let ahead: [number, number, number] | null = null
+      let replanned = false
+      const { check } = recorder((_p, info) => {
+        if (info.round > 0 || !replanned) return { action: 'accept' }
+        ahead = [Math.floor(bot.entity.position.x) + 1, 0, 0]
+        return { action: 'replan', reason: 'mob ahead', avoid: [{ cost: 'forbidden', box: cellBox(ahead) }] }
+      })
+      let entered = false
+      const out = await drive(bot, pf.goto(GOAL(), { checkPath: check }), () => {
+        worker.tick()
+        if (!replanned && bot.entity.position.x > 1.2) {
+          replanned = true
+          pf.replan()
+        }
+        const a = ahead as [number, number, number] | null
+        if (a !== null && bot.entity.position.floored().equals(new Vec3(...a))) entered = true
+      })
+      expect(out.resolved, String(out.error)).to.equal(true)
+      expect(ahead).to.not.equal(null)
+      expect(entered).to.equal(false)
+    } finally {
+      worker.restore()
+    }
+  })
+
+  it('a kept path that ends next to the goal is no arrival', async () => {
+    const { bot, pf } = setup(floor())
+    const { GoalNear } = await import('../src/goals.js')
+    const goal = new GoalNear(9, 1, 0, 1)
+    const { check, calls } = recorder(path => ({ action: 'reject', reason: 'short', keep: path.length - 1 }))
+    const out = await drive(bot, pf.goto(goal, { checkPath: check }))
+    expect(calls.length).to.equal(1)
+    expect(goal.isEnd(bot.entity.position.floored())).to.equal(false)
+    expect((out.error as PathRejectedError).code).to.equal('path_rejected')
+  })
+
+  it('a reset of a kept path does not walk on while the next search runs', async () => {
+    const worker = streamingWorker(10, 0)
+    try {
+      const world = floor()
+      const { bot, pf } = setup(world, { useWorkerThreads: true })
+      const { check, calls } = recorder((_p, _i, call) => call === 0 ? { action: 'reject', reason: 'short', keep: 5 } : { action: 'accept' })
+      let resetAt: Vec3 | null = null
+      let drift = 0
+      const out = await drive(bot, pf.goto(GOAL(), { checkPath: check }), () => {
+        worker.tick()
+        if (resetAt === null && bot.entity.position.x > 1.6) {
+          resetAt = bot.entity.position.clone()
+          const at = new Vec3(Math.floor(resetAt.x) + 1, 1, 1)
+          const before = bot.blockAt(at)
+          world.set(at.x, at.y, at.z, STONE)
+          bot.emit('blockUpdate', before as never, bot.blockAt(at) as never)
+        }
+        if (resetAt !== null && calls.length === 1) drift = Math.max(drift, bot.entity.position.x - resetAt.x)
+      })
+      expect(out.resolved, String(out.error)).to.equal(true)
+      expect(calls.length).to.equal(2)
+      expect(drift).to.be.lessThan(0.6)
+    } finally {
+      worker.restore()
+    }
   })
 
   it('both worker cores hand the check the same candidate', async function () {
