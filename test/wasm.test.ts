@@ -14,7 +14,9 @@ import type { Goal } from '../src/goals.js'
 import { computeDigData } from '../src/digData.js'
 import { applySnapshotBlockUpdate } from '../src/snapshot.js'
 import type { DigData } from '../src/types.js'
-import { rasterizeVolumes } from '../src/volumes.js'
+import { rasterizeVolumes, volumeAt } from '../src/volumes.js'
+import { VOL_FORBIDDEN } from '../src/volumeGrid.js'
+import type { SnapshotMeta as BoxMeta } from '../src/types.js'
 import type { CostVolume } from '../src/volumes.js'
 import {
   VoxelWorld, makeFakeBot, makeOurMovements, lutFor, snapshotFromWorld,
@@ -104,6 +106,8 @@ function lidTunnel (lid: number, gap: number): VoxelWorld {
 interface Pair {
   js: RawSolveResult
   wasm: RawSolveResult
+  /** The search's volume grid, when it had volumes. */
+  grid?: { data: Uint16Array, meta: BoxMeta }
 }
 
 function pathKey (r: RawSolveResult): string {
@@ -281,7 +285,7 @@ describe('wasm ↔ JS solver differential', function () {
       digData,
       { timeout: 30000, searchRadius, sliceMs: 1e9, cancelFlag: null, onPartial: () => {} }
     )
-    return { js, wasm: wasmResult }
+    return { js, wasm: wasmResult, ...(grid !== null ? { grid: { data: grid.data, meta: snap.meta } } : {}) }
   }
 
   function assertIdentical (p: Pair, label: string): void {
@@ -945,6 +949,73 @@ describe('wasm ↔ JS solver differential', function () {
       assertExact(solveBoth(world, new GoalBlock(gx, 1, gz), { momentum: true, volumes: randomVolumes(seed * 9 + 1) }), `seed ${seed}`)
     })
   }
+
+  it('the dig and momentum lid volume cases exercise the grid: routes change, momentum flights too, no forbidden cell is dug', () => {
+    const digsForbidden = (r: RawSolveResult, g: { data: Uint16Array, meta: BoxMeta }): boolean =>
+      r.path.some(n => (n.toBreak ?? []).some(b => volumeAt(g.data, g.meta, b.x, b.y, b.z) === VOL_FORBIDDEN))
+    let digChanged = 0
+    let digSpared = 0
+    for (let i = 0; i < Math.max(10, CASES / 4); i++) {
+      const seed = 6000 + i
+      const world = genWorld(seed)
+      const rand = mulberry32(seed * 7 + 1)
+      const gx = 4 + Math.floor(rand() * 18)
+      const gz = 4 + Math.floor(rand() * 18)
+      world.set(gx, 0, gz, STONE)
+      world.fill(gx, 1, gz, gx, 2, gz, AIR)
+      const goal = new GoalBlock(gx, 1, gz)
+      const plain = solveBoth(world, goal, { canDig: true })
+      const vol = solveBoth(world, goal, { canDig: true, volumes: randomVolumes(seed * 3 + 5) })
+      const g = vol.grid as { data: Uint16Array, meta: BoxMeta }
+      expect(digsForbidden(vol.js, g) || digsForbidden(vol.wasm, g), `seed ${seed} digs a forbidden cell`).to.equal(false)
+      if (pathKey(plain.js) !== pathKey(vol.js) || plain.js.cost !== vol.js.cost) digChanged++
+      // The plain route's first dug cell forbidden: both cores agree on a route that leaves it standing.
+      const dug = plain.js.path.flatMap(n => n.toBreak ?? [])[0]
+      if (dug === undefined) continue
+      const spared = solveBoth(world, goal, { canDig: true, volumes: [...randomVolumes(seed * 3 + 5), { cost: 'forbidden', cells: [dug] }] })
+      assertExact(spared, `seed ${seed} spared`)
+      const sg = spared.grid as { data: Uint16Array, meta: BoxMeta }
+      expect(digsForbidden(plain.js, sg)).to.equal(true)
+      expect(digsForbidden(spared.js, sg) || digsForbidden(spared.wasm, sg), `seed ${seed} digs the spared cell`).to.equal(false)
+      digSpared++
+    }
+    expect(digChanged, 'dig routes the volumes change').to.be.greaterThan(0)
+    expect(digSpared, 'plain dig routes whose dug cell is then forbidden').to.be.greaterThan(0)
+    let lidChanged = 0
+    for (let i = 0; i < Math.max(10, CASES / 2); i++) {
+      const seed = 9100 + i
+      const world = lidWorld(seed)
+      const rand = mulberry32(seed * 13 + 5)
+      const gx = 4 + Math.floor(rand() * 18)
+      const gz = 4 + Math.floor(rand() * 18)
+      world.set(gx, 0, gz, STONE)
+      world.fill(gx, 1, gz, gx, 2, gz, AIR)
+      const goal = new GoalBlock(gx, 1, gz)
+      const plain = solveBoth(world, goal, { momentum: true })
+      const vol = solveBoth(world, goal, { momentum: true, volumes: randomVolumes(seed * 7 + 3) })
+      if (pathKey(plain.js) !== pathKey(vol.js) || plain.js.cost !== vol.js.cost) lidChanged++
+    }
+    expect(lidChanged, 'lid routes the volumes change').to.be.greaterThan(0)
+    // The random lid worlds have no gaps to fly: a lid tunnel's only route is a flight, so a forbidden gap cell or a
+    // forbidden head cell under the lid ends it in both cores.
+    let flights = 0
+    for (const lid of [TOP_SLAB, TOP_TRAPDOOR, STONE]) {
+      for (const gap of [2, 3]) {
+        const w = lidTunnel(lid, gap)
+        const goal = new GoalBlock(gap + 3, 1, 0)
+        const start = { x: 0, y: 1, z: 0 }
+        const plain = solveBoth(w, goal, { momentum: true }, start)
+        if (plain.js.status !== 'success' || !plain.js.path.some(n => n.parkour === true)) continue
+        flights++
+        for (const y of [1, 2]) {
+          const cut = solveBoth(w, goal, { momentum: true, volumes: [{ cost: 'forbidden', cells: [{ x: 2, y, z: 0 }] }] }, start)
+          assertIdentical(cut, `tunnel ${lid} gap ${gap} cell y ${y}`)
+          expect(cut.js.status, `tunnel ${lid} gap ${gap} cell y ${y}`).to.equal('noPath')
+        }
+      }
+    }
+    expect(flights, 'lid tunnels flown without volumes').to.be.greaterThan(0)
+  })
 
   it('a node pays the larger of its feet and head prices; a forbidden goal is noPath', () => {
     const w = new VoxelWorld({ x0: -3, y0: -3, z0: -3, x1: 8, y1: 7, z1: 7 })

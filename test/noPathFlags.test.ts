@@ -13,7 +13,7 @@ import { Solver } from '../src/solver.js'
 import type { RawSolveResult } from '../src/solver.js'
 import { SolverWorkerHost } from '../src/worker/host.js'
 import type { WorkerSolveHandle } from '../src/worker/host.js'
-import { VoxelWorld, STONE, AIR, applyProfile } from './helpers/voxelWorld.js'
+import { VoxelWorld, STONE, AIR, applyProfile, mcData, Block } from './helpers/voxelWorld.js'
 import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
 import type { DriveableBot } from './helpers/fakeBot.js'
 import type { NoPathError, Pathfinder } from '../src/api.js'
@@ -36,14 +36,29 @@ function setup (world: VoxelWorld, start = new Vec3(0.5, 0, 0.5), options: Pathf
 }
 
 /** A two-high ring of stone at Chebyshev distance 2 around `c` (the mind's walker pen). */
-function pen (world: VoxelWorld, c: { x: number, z: number }, gate = false): void {
+function pen (world: VoxelWorld, c: { x: number, z: number }, gate: number | null = null): void {
   for (let dx = -2; dx <= 2; dx++) {
     for (let dz = -2; dz <= 2; dz++) {
       if (Math.max(Math.abs(dx), Math.abs(dz)) !== 2) continue
-      if (gate && dx === 0 && dz === 2) continue
+      if (gate !== null && dx === 0 && dz === 2) {
+        // A lintel over the gate: the way out is through it, never over it.
+        world.set(c.x, 0, c.z + dz, gate)
+        world.set(c.x, 2, c.z + dz, STONE)
+        continue
+      }
       world.fill(c.x + dx, 0, c.z + dz, c.x + dx, 1, c.z + dz, STONE)
     }
   }
+}
+
+/** A cherry fence gate (a wood the static list lacks: only the registry knows it), facing north. */
+function cherryGate (open: boolean): number {
+  const b = mcData.blocksByName.cherry_fence_gate
+  for (let s = b.minStateId; s <= b.maxStateId; s++) {
+    const p = (Block.fromStateId(s, 0) as unknown as { getProperties: () => Record<string, unknown> }).getProperties()
+    if (p.open === open && p.facing === 'north' && p.in_wall === false && p.powered === false) return s
+  }
+  throw new Error('no cherry gate state')
 }
 
 /** A wall at x = 5 with one two-high gap at z = 8: a detour far past a searchRadius of 2. */
@@ -279,7 +294,9 @@ describe('no-path flags', function () {
     const mob = new Vec3(8.5, 0, 0.5)
     const player = new GoalNear(0, 0, 0, 1)
     const verdict = (r: ComputedPathResult): string =>
-      r.status === 'noPath' && !r.boundaryLimited && !r.unloadedLimited && !r.radiusLimited && r.visitedNodes > 0 ? 'separated' : 'danger'
+      // Missing flags prove nothing: each must be false.
+      r.status === 'noPath' && r.boundaryLimited === false && r.unloadedLimited === false && r.radiusLimited === false &&
+        r.visitedNodes > 0 ? 'separated' : 'danger'
 
     it('a loaded two-high pen: separated', async () => {
       const world = floor(-24, -24, 40, 24)
@@ -288,13 +305,19 @@ describe('no-path flags', function () {
       expect(verdict(await pf.computePath(player, { from: mob }))).to.equal('separated')
     })
 
-    it('a gate in the pen: danger', async () => {
-      const world = floor(-24, -24, 40, 24)
-      pen(world, { x: 8, z: 0 }, true)
-      const { pf } = setup(world)
-      const r = await pf.computePath(player, { from: mob })
+    it('an open gate in the pen (a walker that uses gates): danger; a closed one it cannot open: separated', async () => {
+      const open = floor(-24, -24, 40, 24)
+      pen(open, { x: 8, z: 0 }, cherryGate(true))
+      const gates = setup(open).pf
+      const walker = gates.movements
+      walker.canOpenDoors = true
+      gates.setMovements(walker)
+      const r = await gates.computePath(player, { from: mob })
       expect(r.status).to.equal('success')
       expect(verdict(r)).to.equal('danger')
+      const closed = floor(-24, -24, 40, 24)
+      pen(closed, { x: 8, z: 0 }, cherryGate(false))
+      expect(verdict(await setup(closed).pf.computePath(player, { from: mob }))).to.equal('separated')
     })
 
     it('a step inside the wall: danger', async () => {
@@ -302,7 +325,10 @@ describe('no-path flags', function () {
       pen(world, { x: 8, z: 0 })
       world.set(9, 0, 0, STONE)
       const { pf } = setup(world)
-      expect(verdict(await pf.computePath(player, { from: mob }))).to.equal('danger')
+      const r = await pf.computePath(player, { from: mob })
+      // The step is a way out: a path, not only some result that is not a proof.
+      expect(r.status).to.equal('success')
+      expect(verdict(r)).to.equal('danger')
     })
 
     it('an unloaded chunk next to the pen: danger', async () => {
