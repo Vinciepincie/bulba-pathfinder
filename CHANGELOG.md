@@ -93,6 +93,15 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
     judged by the first click's slots, so the bucket stayed there.
   - A water bucket staging already put in the hand is used, even with another earlier in the main inventory. Before,
     staging swapped the two buckets every second instead.
+- Doors and fence gates come from the bot's block registry, not from mineflayer-pathfinder's static list. With
+  `canOpenDoors`, paths now open cherry, bamboo, mangrove, crimson, warped and pale oak doors and gates, the eight
+  copper doors, and the 1.8 to 1.12 oak door (`wooden_door`). Iron doors and every trapdoor stay out. With
+  `allowParkourExtended`, an open gate of a newer wood no longer counts as a hazard cell next to a path, as older
+  woods already did not. `interactableBlocks` also gains every door, gate and trapdoor name of the version.
+- `place` sneaks against every block a click would open or use, as fall recovery already judges them: newer
+  trapdoors and doors, lecterns, crafters, decorated pots and more. Before, only names on the static list made it
+  sneak, so placing against a cherry trapdoor opened it instead. The 1.8 to 1.12 names `noteblock` and `bed`, which
+  fall recovery's pattern misses, count too.
 
 ### Fixed
 
@@ -103,6 +112,9 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 - A `goto` whose install throws (a `goal_updated` listener, or a callback of the goal or the profile) rejects and ends
   its goal. Before, the goal and the `goto`'s listeners stayed behind.
 - A goal set from the `onNoPath` hook is no longer failed by the result of the search that called the hook.
+- With `allowParkourExtended`, an open fence gate is no longer floor. Open gates have no collision box, but the
+  extended profile kept them as supports, so a path could walk across open gates over a pit and fall. Oak gates did
+  this before, and the registry gates would have spread it to every newer wood.
 - Fall recovery warns through the `logger` when the server rejects a click that puts a staged or used item back.
   The pathfinder does not click again, since a late confirmation could still land, so the item stays in the hotbar
   unless that confirmation comes or you move it.

@@ -337,6 +337,21 @@ describe('actions: place', () => {
     expect(r.bot.controlState.sneak).to.equal(false) // and released afterwards
   })
 
+  for (const ref of ['cherry_trapdoor', 'copper_door', 'lectern', 'crafter']) {
+    it(`sneaks against a ${ref}, which the old static list missed`, async () => {
+      const r = floorRig()
+      r.bot.set(new Vec3(2, 63, 0), ref)
+      await r.actions.place(new Vec3(2, 64, 0), { item: 'stone' })
+      expect(r.bot.places[0].sneaking).to.equal(true)
+    })
+  }
+
+  it('does not sneak against plain stone', async () => {
+    const r = floorRig()
+    await r.actions.place(new Vec3(2, 64, 0), { item: 'stone' })
+    expect(r.bot.places[0].sneaking).to.equal(false)
+  })
+
   it('releases sneak even when the click throws', async () => {
     const r = floorRig()
     r.bot.set(new Vec3(2, 63, 0), 'chest')

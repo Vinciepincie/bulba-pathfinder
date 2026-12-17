@@ -6,6 +6,7 @@ import type { Block } from 'prismarine-block'
 import type { MovementsConfig } from './types.js'
 import { interactableBlocks as interactableJson } from './interactableBlocks.js'
 import { passableEntities as passableEntitiesJson } from './passableEntities.js'
+import { handOpenableKind } from './doorTypes.js'
 
 /** Whether vines are climbable by default on this version (Java 1.16+).
  * Uses the registry comparator or parses the version; unknown versions default to false. */
@@ -23,6 +24,12 @@ export function vineClimbingDefault (registry: unknown, version: string | undefi
   const major = Number(m[1])
   const minor = Number(m[2])
   return major > 1 || (major === 1 && minor >= 16)
+}
+
+/** Registry entries with state metadata need an `open` property; legacy entries have none to check. */
+function hasOpenState (block: { states?: Array<{ name: string }> }): boolean {
+  const states = block.states
+  return !Array.isArray(states) || states.length === 0 || states.some(p => p.name === 'open')
 }
 
 /** Extra cost for a block, from a function of yours. It receives the live block from bot.blockAt. */
@@ -286,14 +293,14 @@ export class Movements {
         this.emptyBlocks.add(block.type)
       }
     }
+    // Every hand-openable door and gate of this version; trapdoors are only marked interactable.
     for (const block of registry.blocksArray) {
-      const name = block.name.toLowerCase()
-      if (this.interactableBlocks.has(block.name) && name.includes('gate') && !name.includes('iron')) {
-        this.openable.add(block.id)
-      }
-      if (this.interactableBlocks.has(block.name) && name.endsWith('_door') && !name.includes('iron')) {
-        this.doors.add(block.id)
-      }
+      const kind = handOpenableKind(block.name)
+      if (kind === null) continue
+      this.interactableBlocks.add(block.name)
+      if (!hasOpenState(block as { states?: Array<{ name: string }> })) continue
+      if (kind === 'gate') this.openable.add(block.id)
+      else if (kind === 'door') this.doors.add(block.id)
     }
 
     this.canOpenDoors = false

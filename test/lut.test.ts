@@ -105,8 +105,8 @@ describe('buildLut', () => {
   })
 
   describe('fence gates', () => {
-    it('oak_fence_gate: states with shapes get OPENABLE_GATE, shapeless (open) states get GATE_OPEN', () => {
-      const states = statesOf('oak_fence_gate')
+    for (const name of ['oak_fence_gate', 'bamboo_fence_gate', 'cherry_fence_gate', 'crimson_fence_gate']) it(`${name}: states with shapes get OPENABLE_GATE, shapeless (open) states get GATE_OPEN`, () => {
+      const states = statesOf(name)
       expect(states.length).to.be.greaterThan(1)
       let sawClosed = 0
       let sawOpen = 0
@@ -133,11 +133,25 @@ describe('buildLut', () => {
       expect(sawClosed).to.be.greaterThan(0)
       expect(sawOpen).to.be.greaterThan(0)
     })
+
+    it('extended profile: open (shapeless) gates keep GATE_OPEN but are no support', () => {
+      const world = new VoxelWorld({ x0: -2, y0: 0, z0: -2, x1: 2, y1: 4, z1: 2 })
+      world.fill(-2, 0, -2, 2, 0, 2, STONE)
+      const bot = makeFakeBot(world)
+      const extLut = lutFor(bot, makeOurMovements(bot, { allowParkourExtended: true }))
+      for (const name of ['oak_fence_gate', 'cherry_fence_gate']) {
+        for (const stateId of statesOf(name)) {
+          if ((Block.fromStateId(stateId, 0) as { shapes: number[][] }).shapes.length !== 0) continue
+          expect(extLut.flags[stateId] & PHYSICAL, `${name} ${stateId}`).to.equal(0)
+          expect(extLut.flags[stateId] & GATE_OPEN, `${name} ${stateId}`).to.not.equal(0)
+        }
+      }
+    })
   })
 
   describe('doors', () => {
-    it('oak_door: closed states get DOOR_CLOSED, open states get DOOR_OPEN', () => {
-      const states = statesOf('oak_door')
+    for (const name of ['oak_door', 'cherry_door', 'mangrove_door', 'waxed_oxidized_copper_door']) it(`${name}: closed states get DOOR_CLOSED, open states get DOOR_OPEN`, () => {
+      const states = statesOf(name)
       let sawClosed = 0
       let sawOpen = 0
       for (const stateId of states) {
@@ -168,6 +182,14 @@ describe('buildLut', () => {
     it('iron_door: no DOOR_CLOSED/DOOR_OPEN flags on any state', () => {
       for (const stateId of statesOf('iron_door')) {
         expect(lut.flags[stateId] & (DOOR_CLOSED | DOOR_OPEN), `state ${stateId} has a door flag`).to.equal(0)
+      }
+    })
+
+    it('trapdoors get no door or gate flag', () => {
+      for (const name of ['oak_trapdoor', 'cherry_trapdoor', 'copper_trapdoor', 'iron_trapdoor']) {
+        for (const stateId of statesOf(name)) {
+          expect(lut.flags[stateId] & (DOOR_CLOSED | DOOR_OPEN | OPENABLE_GATE | GATE_OPEN), `${name} ${stateId}`).to.equal(0)
+        }
       }
     })
   })
