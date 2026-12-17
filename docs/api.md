@@ -508,7 +508,8 @@ Each volume has a `cost`, one shape, and optionally `whenInside` and an `id` (re
 - A number from 0 to 255.99 is added once for every path node whose feet or head cell is inside, the larger of the two
   when both are. A plain step costs about 1, so `cost: 4` makes a cell worth a detour of about four steps. Costs and
   `whenInside` are kept in steps of 1/256, rounded to the nearest: `0.01` costs 3/256, and a cost under 1/512 is 0.
-  A list that paints only zeros counts as no volumes for the search and the executor.
+  A list that paints only zeros counts as no volumes for the search and the executor's gates; free motion stays off
+  while the goal has any volume.
 - `'forbidden'` keeps every node and every move out: no node stands there, and no walk, jump, drop or fall passes
   through it. A goal inside one has no path, so leave the goal's own room out or carve it free.
 - `'clear'` frees the cells of volumes listed before it, forbidden ones included: a door or a passage through a
@@ -524,8 +525,10 @@ executor's jump skips and sprint hops are not tried next to one (a hop's head ri
 a back-off before a jump never backs into a volume cell the body does not touch at its last node, and free motion to
 an entity (`allowFreeMotion`) is off while the goal has volumes. When a replan's volumes newly forbid cells that the
 path still being walked goes through (a function returned a new list), the walk stops short of them until the new
-path arrives; a flight already under way still lands. The volumes take 2 bytes per snapshot cell and are painted on
-the main thread in well under a millisecond for rooms and spheres.
+path arrives (it checks feet to two above, a jump's headroom); a flight already under way still lands, and a goal
+whose volume function failed in the air is not reached on the way down. A sprint hop refused next to a volume leaves
+the step to the plain jump gates. The volumes take 2 bytes per snapshot cell and are painted on the main thread in
+well under a millisecond for rooms and spheres.
 
 Limits:
 
