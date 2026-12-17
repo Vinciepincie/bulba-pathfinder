@@ -242,7 +242,9 @@ export class SolverWorkerHost {
       hopsOnBoundary: req.hopsOnBoundary,
       core: req.core,
       startPos: req.startPos,
-      vanillaJump: req.vanillaJump
+      vanillaJump: req.vanillaJump,
+      // Only set with a grid, so a solve without volumes posts the same message as before.
+      ...(snap.volume !== null ? { volumeBuf: sharedVolume(snap.volume), volumeKey: snap.volumeKey, volumeOn: true } : {})
     })
 
     return {
@@ -261,6 +263,14 @@ export class SolverWorkerHost {
       await aw.worker.terminate()
     }
   }
+}
+
+/** The grid's buffer, shared with the worker without a copy (copied once if it is not a whole SAB). */
+function sharedVolume (vol: Uint16Array): SharedArrayBuffer {
+  if (vol.buffer instanceof SharedArrayBuffer && vol.byteOffset === 0 && vol.byteLength === vol.buffer.byteLength) return vol.buffer
+  const out = new Uint16Array(new SharedArrayBuffer(vol.byteLength))
+  out.set(vol)
+  return out.buffer as SharedArrayBuffer
 }
 
 let sharedHost: SolverWorkerHost | null = null

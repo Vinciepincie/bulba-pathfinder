@@ -6,6 +6,7 @@ import { getParkourExtTable, AIM_P0_MASK } from './parkourTable.js';
 import type { ParkourExtEntry, ParkourExtTable } from './parkourTable.js';
 import { J_RUN, J_LOW_RUN, runRow, J_CHAIN, CHAIN_MIN_COS, CHAIN_TAKEOFF_FRACTION, CHAIN_TURN_LOSS, LIP_PHASE, TAKEOFF_RUN, reachBucket, ENVELOPE_SAFETY_MARGIN, TAKEOFF_STAND, LAND_HALF, TAKEOFF_NARROW_MARGIN, LAND_NARROW_MARGIN, BOUNCE_APEX, BOUNCE_MAX_DROP, BOUNCE_MARGIN, BOUNCE_MARGIN_FAR, J_LID8_RUN, J_LID13_RUN, J_LID3_RUN, FLIGHT_ROW, FREE_APEX } from './parkourEnvelope.js';
 import { CATCH_HALF, CARRY_SHIFT, carrySide, carryTouch, CARRY_W_NONE, CARRY_S_NONE, isLidByte } from './shapes.js';
+import { VOL_FORBIDDEN, VOL_SCALE } from './volumeGrid.js';
 /** Maximum number of lids checked for one candidate jump. */
 const LID_MAX = 64;
 /** Flight rows selected by the feet height at which the head hits a lid. */
@@ -240,6 +241,8 @@ export class MoveGen {
   private readonly bannedEdges: Int32Array | null = null
   /** Current source cell of a banned edge, or -1 when no banned edge leaves it. */
   private bannedFrom = -1
+  /** Cost-volume grid (volumeGrid.ts), or null without volumes. */
+  private readonly vol: Uint16Array | null = null
     /** Arrival momentum for the next push. */
   private pendingMom = MOM_NONE
     /** The centre line's landing (node y, support y), reused by its aimed variants. */
@@ -326,6 +329,11 @@ export class MoveGen {
         }
         if (snap.bannedEdges != null && snap.bannedEdges.length >= 2)
             this.bannedEdges = snap.bannedEdges;
+        if (snap.volume != null) {
+            if (snap.volume.length !== snap.flags.length)
+                throw new RangeError(`volume grid has ${snap.volume.length} cells, the snapshot ${snap.flags.length}`);
+            this.vol = snap.volume;
+        }
         this.stepExclusion = stepExclusion;
         this.allowParkour = cfg.allowParkour;
         this.allowSprinting = cfg.allowSprinting;
@@ -481,6 +489,27 @@ export class MoveGen {
   private exclusionAt (x: number, y: number, z: number): number {
         return this.stepExclusion === null ? 0 : this.stepExclusion(x, y, z);
     }
+    /** Whether a cell is volume-forbidden; never sets the boundary flag. Call only with a grid. */
+  private volForbidden (x: number, y: number, z: number): boolean {
+        const idx = this.cellIndexQuiet(x, y, z);
+        return idx >= 0 && (this.vol as Uint16Array)[idx] === VOL_FORBIDDEN;
+    }
+    /** Whether any cell of column (x, z) from yBottom to yTop is volume-forbidden (lib.rs fall_forbidden). */
+  private fallForbidden (x: number, z: number, yTop: number, yBottom: number): boolean {
+        for (let y = yBottom; y <= yTop; y++) {
+            if (this.volForbidden(x, y, z))
+                return true;
+        }
+        return false;
+    }
+    /** Whether a bounce or chain via cell (feet or head) is volume-forbidden. */
+  private viaForbidden (via: number): boolean {
+        const vol = this.vol as Uint16Array;
+        if (vol[via] === VOL_FORBIDDEN)
+            return true;
+        const wl = this.w * this.l;
+        return Math.floor(via / wl) + 1 < this.h && vol[via + wl] === VOL_FORBIDDEN;
+    }
     /** Reset the break list before generating each move. */
   private beginMove (): void {
         if (this.moveBreaks.length > 0)
@@ -522,6 +551,9 @@ export class MoveGen {
         let cost = this.exclusionAt(x, y, z);
         cost += this.entitiesAt(x, y, z) * this.entityCost;
         const idx = this.cellIndex(x, y, z);
+        // A forbidden cell is a wall that is never dug.
+        if (this.vol !== null && idx >= 0 && this.vol[idx] === VOL_FORBIDDEN)
+            return 100;
         const f = idx < 0 ? 0 : this.flags[idx];
         if (this.isSafe(f))
             return cost;
@@ -553,8 +585,24 @@ export class MoveGen {
                 this.moveBreaks = [];
             return;
         }
+        let vc = 0;
+        if (this.vol !== null) {
+            const vf = this.vol[idx];
+            const vh = y - this.y0 + 1 < this.h ? this.vol[idx + this.w * this.l] : 0;
+            if (vf === VOL_FORBIDDEN || vh === VOL_FORBIDDEN || (this.pendingVia >= 0 && this.viaForbidden(this.pendingVia))) {
+                // Discard like a banned edge.
+                this.pendingVia = -1;
+                this.pendingAim = 0;
+                if (this.moveBreaks.length > 0)
+                    this.moveBreaks = [];
+                return;
+            }
+            vc = vf > vh ? vf : vh;
+        }
         if (this.parkourExtended && this.hazardNear(x, y, z, idx))
             cost += HAZARD_NEAR_COST;
+        if (vc !== 0)
+            cost += vc / VOL_SCALE;
         const i = this.outCount++;
         this.outIdx[i] = idx;
         this.outX[i] = x;
@@ -780,6 +828,11 @@ export class MoveGen {
             if (Number.isNaN(nodeY) || nodeY <= sy)
                 continue;
             if (!this.isSafe(this.flagsAt(cx, nodeY, cz)) || !this.isSafe(this.flagsAt(cx, nodeY + 1, cz)))
+                continue;
+            // The rebound rises through the slime column, the ring-2 middle and the target column.
+            if (this.vol !== null && (this.fallForbidden(sx, sz, lid + 1, sy) ||
+                (i >= BOUNCE_RING1 && this.fallForbidden(sx + (BOUNCE_X[i] >> 1), sz + (BOUNCE_Z[i] >> 1), lid + 1, sy + 1)) ||
+                this.fallForbidden(cx, cz, lid + 1, nodeY)))
                 continue;
             this.beginMove();
             const adx = cx - x;
@@ -1013,7 +1066,9 @@ export class MoveGen {
         if (cost > 100)
             return;
         if ((this.flagsAt(x + dx, y, z + dz) & LIQUID) !== 0)
-            return; 
+            return;
+        if (this.vol !== null && this.fallForbidden(x + dx, z + dz, y - 2, landY + 1))
+            return;
         cost += this.entitiesAt(x + dx, landY, z + dz) * this.entityCost;
         if (clutch) {
             // The fall itself, so a staircase wins unless the drop saves real distance (lib.rs move_drop_down).
@@ -1042,7 +1097,9 @@ export class MoveGen {
         if (cost > 100)
             return;
         if ((this.flagsAt(x, y, z) & LIQUID) !== 0)
-            return; 
+            return;
+        if (this.vol !== null && this.fallForbidden(x, z, y - 2, landY + 1))
+            return;
         cost += this.entitiesAt(x, landY, z) * this.entityCost;
         this.push(x, landY, z, cost, (y - landY) > this.maxDropDown ? META_DEEP : 0);
         if (this.parkourExtended && this.special !== null)
@@ -1224,7 +1281,9 @@ export class MoveGen {
         if ((this.flagsAt(x, y, z) & LIQUID) !== 0)
             return; 
         if ((this.specialAt(x, y, z) & BUBBLE_MASK) !== 0)
-            return; 
+            return;
+        if (this.vol !== null && (this.volForbidden(x + dx, y, z + dz) || this.volForbidden(x + dx, y + 1, z + dz)))
+            return;
         let cost = 1;
         cost += this.entitiesAt(x + dx, y, z + dz) * this.entityCost;
         let ceilingClear = this.isSafe(this.flagsAt(x, y + 2, z)) && this.isSafe(this.flagsAt(x + dx, y + 2, z + dz));
@@ -1237,6 +1296,10 @@ export class MoveGen {
             const fB = this.flagsAt(x + dxx, y + 1, z + dzz);
             const fCd = this.flagsAt(x + dxx, y, z + dzz);
             const fDd = this.flagsAt(x + dxx, y - 1, z + dzz);
+            // The flight passes the open feet and head cells; no landing at or beyond a forbidden one.
+            if (this.vol !== null && ((this.isSafe(fCd) && this.volForbidden(x + dxx, y, z + dzz)) ||
+                (this.isSafe(fB) && this.volForbidden(x + dxx, y + 1, z + dzz))))
+                break;
             if (this.isSafe(fCd))
                 cost += this.entitiesAt(x + dxx, y, z + dzz) * this.entityCost;
             if (ceilingClear && this.isSafe(fB) && this.isSafe(fCd) && (fDd & PHYSICAL) !== 0) {
@@ -2126,6 +2189,17 @@ export class MoveGen {
                     return; 
                 }
             }
+        }
+        if (this.vol !== null) {
+            // Every swept cell at feet and head height, then the fall into a lower landing.
+            for (let k = 0; k * 2 < cells.length; k++) {
+                const cx = x + cells[k * 2] * sx;
+                const cz = z + cells[k * 2 + 1] * sz;
+                if (this.volForbidden(cx, y, cz) || this.volForbidden(cx, y + 1, cz))
+                    return;
+            }
+            if (nodeY < y && this.fallForbidden(tx, tz, landLid1 ? y : y + 1, nodeY + 1))
+                return;
         }
         for (let k = 0; k < t.nLine; k++) {
             cost += this.entitiesAt(x + cells[k * 2] * sx, y, z + cells[k * 2 + 1] * sz) * this.entityCost;

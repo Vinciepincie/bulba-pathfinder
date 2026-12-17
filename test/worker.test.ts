@@ -13,6 +13,7 @@ import { bakeEntityIndex } from '../src/snapshot.js'
 import { computeDigData } from '../src/digData.js'
 import type { DigData } from '../src/types.js'
 import type { RawSolveResult } from '../src/solver.js'
+import { rasterizeVolumes } from '../src/volumes.js'
 
 const pkgRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 const workerEntry = join(pkgRoot, 'dist', 'esm', 'worker', 'entry.js')
@@ -226,6 +227,61 @@ describe('worker round-trip', function () {
       const r = await handle!.promise
       expect(r.status).to.be.oneOf(['noPath', 'timeout'])
       expect(partials).to.be.greaterThan(0)
+    } finally {
+      await host.terminate()
+    }
+  })
+
+  it('cost volumes cross to the worker: both cores take the same detour (wasm after prewarm), then the plain path returns', async () => {
+    const world = new VoxelWorld({ x0: -4, y0: -2, z0: -4, x1: 40, y1: 8, z1: 40 })
+    world.fill(-4, -1, -4, 40, -1, 40, STONE)
+    const bot = makeFakeBot(world)
+    const movements = makeOurMovements(bot)
+    const lut = lutFor(bot, movements)
+    const snapshot = snapshotFromWorld(world, lut)
+    bakeEntityIndex(snapshot, movements)
+    const host = new SolverWorkerHost()
+    host.setEntryPath(workerEntry)
+    host.prewarm(200_000)
+    const descriptor = serializeGoal(new GoalBlock(30, 0, 30))!
+    const solve = async (core?: 'wasm' | 'js'): Promise<RawSolveResult> => {
+      const handle = await host.solve({
+        snapshot, lut, cfg: movements.toConfig(), goal: descriptor, start: { x: 0, y: 0, z: 0 },
+        timeout: 5000, searchRadius: -1, sliceMs: 1e9, core, onPartial: () => {}
+      })
+      if (!handle) throw new Error('worker unavailable')
+      return await handle.promise
+    }
+    try {
+      // The core loads after the worker starts; wait until solves run on it.
+      let plain = await solve()
+      for (let i = 0; i < 100 && plain.engine !== 'wasm'; i++) {
+        await new Promise(resolve => setTimeout(resolve, 50))
+        plain = await solve()
+      }
+      expect(plain.engine).to.equal('wasm')
+      const inWall = (n: { x: number, z: number }): boolean => n.x >= 8 && n.x <= 22 && n.z >= -4 && n.z <= 26
+      expect(plain.path.some(inWall)).to.equal(true)
+      const grid = rasterizeVolumes(snapshot.meta, [{ cost: 'forbidden', box: { min: { x: 8, y: -2, z: -4 }, max: { x: 22, y: 8, z: 26 } } }], { start: { x: 0, y: 0, z: 0 } })!
+      snapshot.volume = grid.data
+      snapshot.volumeKey = grid.key
+      const wasm = await solve()
+      const js = await solve('js')
+      expect(wasm.engine).to.equal('wasm')
+      expect(js.engine).to.equal('js')
+      expect(wasm.status).to.equal('success')
+      expect(wasm.path.some(inWall)).to.equal(false)
+      expect(js.path).to.deep.equal(wasm.path)
+      expect(js.cost).to.equal(wasm.cost)
+      expect(js.visitedNodes).to.equal(wasm.visitedNodes)
+      expect(wasm.cost).to.be.greaterThan(plain.cost)
+      // The next solve without a grid is the plain one again, on both cores.
+      snapshot.volume = null
+      snapshot.volumeKey = ''
+      const again = await solve()
+      expect(again.engine).to.equal('wasm')
+      expect(again.path).to.deep.equal(plain.path)
+      expect((await solve('js')).path).to.deep.equal(plain.path)
     } finally {
       await host.terminate()
     }
