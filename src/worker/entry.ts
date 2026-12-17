@@ -15,6 +15,9 @@ import { stitchHops, streamablePrefix } from '../hopPipeline.js'
 import { simTablesFromLut, setVanillaJump } from '../playerSim.js'
 import type { SimWorld } from '../playerSim.js'
 import type { RawSolveResult } from '../solver.js'
+import { ReachEvaluator, targetLeaves } from '../reachEval.js'
+import type { RawReachResult } from '../reachEval.js'
+import type { DigContext } from '../moveGen.js'
 import type { GoalDescriptor, MovementsConfig, SnapshotMeta } from '../types.js'
 import type { RaycastLut } from '../raycast.js'
 
@@ -82,7 +85,88 @@ interface ReserveMessage {
   cells: number
 }
 
-type InMessage = LutMessage | DigMessage | SolveMessage | ReserveMessage
+/** pf.reachable: many targets, one search, one reachDone reply (no partials, no hops). */
+interface ReachMessage {
+  t: 'reach'
+  id: number
+  meta: SnapshotMeta
+  flagsBuf: SharedArrayBuffer
+  heightsBuf: SharedArrayBuffer
+  statesBuf: SharedArrayBuffer | null
+  specialBuf: SharedArrayBuffer | null
+  thinBuf?: SharedArrayBuffer | null
+  entityIdx: Int32Array
+  entityWeight: Int32Array
+  cfg: MovementsConfig
+  targets: GoalDescriptor[]
+  start: { x: number, y: number, z: number }
+  timeout: number
+  exact: boolean
+  maxCost: number
+  /** Absolute end of the budget (performance.timeOrigin + now), so time queued behind another search counts. */
+  deadline?: number
+  cancelBuf: SharedArrayBuffer
+  digFingerprint: string | null
+  core?: 'wasm' | 'js'
+  volumeBuf?: SharedArrayBuffer | null
+  volumeKey?: string
+}
+
+type InMessage = LutMessage | DigMessage | SolveMessage | ReserveMessage | ReachMessage
+
+/** Dig context of a solve or reach message (canDig only). */
+function digFor (msg: { cfg: MovementsConfig, statesBuf: SharedArrayBuffer | null, digFingerprint: string | null }): DigContext | null {
+  if (!msg.cfg.canDig) return null
+  if (!msg.statesBuf || msg.digFingerprint == null) throw new Error('canDig solve requires state grid + dig tables')
+  const tables = digTables.get(msg.digFingerprint)
+  if (!tables) throw new Error(`dig tables not resident for fingerprint ${msg.digFingerprint}`)
+  return {
+    data: { fingerprint: msg.digFingerprint, labor: tables.labor, flags: tables.flags },
+    states: new Uint16Array(msg.statesBuf),
+    breakExclusion: null
+  }
+}
+
+function runReach (msg: ReachMessage): RawReachResult {
+  const snap = {
+    meta: msg.meta,
+    flags: new Uint8Array(msg.flagsBuf),
+    heights: new Uint8Array(msg.heightsBuf),
+    special: msg.specialBuf ? new Uint8Array(msg.specialBuf) : null,
+    thin: msg.thinBuf ? new Uint8Array(msg.thinBuf) : null,
+    entityIdx: msg.entityIdx,
+    entityWeight: msg.entityWeight,
+    bannedEdges: null as Int32Array | null,
+    volume: msg.volumeBuf != null ? new Uint16Array(msg.volumeBuf) : null
+  }
+  const states = msg.statesBuf ? new Uint16Array(msg.statesBuf) : null
+  const cancelFlag = new Int32Array(msg.cancelBuf)
+  const dig = digFor(msg)
+  const timeout = msg.deadline !== undefined ? Math.max(0, msg.deadline - (performance.timeOrigin + performance.now())) : msg.timeout
+  if (wasmSolver && msg.core !== 'js' && msg.targets.every(wasmSupportsGoal)) {
+    try {
+      const r = wasmSolver.solveReach(
+        { ...snap, states, volumeKey: msg.volumeKey },
+        msg.cfg, msg.targets, msg.start, dig ? dig.data : null,
+        { timeout, exact: msg.exact, maxCost: msg.maxCost, cancelFlag })
+      r.engine = 'wasm'
+      return r
+    } catch (error) {
+      console.warn('[bulba-pathfinder] wasm reach failed, falling back to JS:', (error as Error).message)
+    }
+  }
+  let world: SnapshotRaycastWorld | null = null
+  if (states !== null) {
+    if (!lut) throw new Error('raycast goal received before LUT tables')
+    world = new SnapshotRaycastWorld(msg.meta, states, lut)
+  }
+  const reach = new ReachEvaluator(msg.targets.map(d => targetLeaves(null, d, world)), { exact: msg.exact, maxCost: msg.maxCost })
+  const solver = new Solver(snap, msg.cfg, reach, msg.start, { timeout, searchRadius: -1, cancelFlag }, null, dig)
+  let r = solver.computeReach(1e9)
+  while (r.status === 'partial') r = solver.computeReach(1e9)
+  r.engine = 'js'
+  return r
+}
 
 if (!parentPort) {
   throw new Error('bulba-pathfinder worker entry must run inside a worker_thread')
@@ -302,6 +386,11 @@ port.on('message', (msg: InMessage) => {
           if (cacheable() <= MAX_DIG_TABLES) break
         }
       }
+      return
+    }
+
+    if (msg.t === 'reach') {
+      port.postMessage({ t: 'reachDone', id: msg.id, reach: runReach(msg) })
       return
     }
 

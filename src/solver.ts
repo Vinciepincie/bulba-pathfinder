@@ -5,6 +5,8 @@ import { MinHeap } from './heap.js'
 import { MoveGen, META_PARKOUR, META_USEONE, META_BOUNCE, META_CHAIN, META_RUN, META_AIM, META_DEEP, META_CLUTCH, MOM_NONE } from './moveGen.js'
 import type { SnapshotView, StepExclusionFn, DigContext } from './moveGen.js'
 import type { MovementsConfig, RawPathNode, SolveStatus } from './types.js'
+import { ReachEvaluator } from './reachEval.js'
+import type { RawReachResult } from './reachEval.js'
 
 export interface GoalEvaluator {
   heuristic (x: number, y: number, z: number): number
@@ -159,6 +161,10 @@ export class Solver {
   private radiusPruned = false
   /** Saved terminal result; compute() must not read an array pool released to another solve. */
   private finalResult: RawSolveResult | null = null
+  /** computeReach's terminal result, kept like finalResult. */
+  private finalReach: RawReachResult | null = null
+  /** computeReach dropped a move by its maxCost. */
+  private costPruned = false
   /** Per-node toBreak (cell indices) for canDig solves; lazily created. */
   private breaks: Map<number, number[]> | null = null
   /** Per-node slime stand cell for META_BOUNCE moves; lazily created. */
@@ -515,6 +521,129 @@ export class Solver {
     }
 
     return this.finish(this.makeResult('noPath', this.bestIdx))
+  }
+
+  /**
+   * Many-target search (pf.reachable): the goal must be a ReachEvaluator. Targets resolve when a node meeting them
+   * is popped and the search keeps expanding. No paths. Mirrors rust/src/reach.rs reach_run.
+   */
+  computeReach (sliceMs: number): RawReachResult {
+    const reach = this.goal
+    if (!(reach instanceof ReachEvaluator)) throw new Error('computeReach needs a ReachEvaluator goal')
+    if (this.done) return this.finalReach ?? this.reachResult(reach, 'complete')
+    const finish = (r: RawReachResult): RawReachResult => {
+      this.finish(this.makeEmptyResult('noPath'))
+      this.finalReach = r
+      return r
+    }
+    // Checked on entry as wasm's batch loop does: a short search must not outrun a cancel or a spent budget.
+    if (this.cancelFlag !== null && Atomics.load(this.cancelFlag, 0) !== 0) {
+      const r = this.reachResult(reach, 'timeout')
+      r.cancelled = true
+      return finish(r)
+    }
+    if (performance.now() - this.startTime > this.timeout) return finish(this.reachResult(reach, 'timeout'))
+    if (this.startIdx < 0) return finish(this.reachResult(reach, 'complete'))
+    const computeStart = performance.now()
+    const heap = this.heap
+    const moveGen = this.moveGen
+    const arena = this.arena
+    const myEpoch = this.myEpoch
+    const momentum = this.momentum
+    const exact = reach.exact
+    const maxCost = reach.maxCost
+    let sinceCheck = 0
+
+    while (!heap.isEmpty()) {
+      if (++sinceCheck >= 32) {
+        sinceCheck = 0
+        const now = performance.now()
+        if (this.cancelFlag !== null && Atomics.load(this.cancelFlag, 0) !== 0) {
+          const r = this.reachResult(reach, 'timeout')
+          r.cancelled = true
+          return finish(r)
+        }
+        // The total budget first: slices shorter than one check interval must not hide it.
+        if (now - this.startTime > this.timeout) return finish(this.reachResult(reach, 'timeout'))
+        if (now - computeStart > sliceMs) return this.reachResult(reach, 'partial')
+      }
+
+      const idx = heap.pop()
+      if (arena.stamp[idx] !== myEpoch || arena.closed[idx] !== 0) continue
+      const cell = momentum ? this.cellOf(idx) : idx
+      const x = this.decodeX(cell)
+      const y = this.decodeY(cell)
+      const z = this.decodeZ(cell)
+      const g = arena.g[idx]
+      // A resolved target can raise the heuristic: requeue an entry whose priority went stale.
+      if (!exact && reach.version !== 0) {
+        const f = g + reach.heuristic(x, y, z)
+        if (f > heap.poppedF) {
+          heap.push(idx, f)
+          continue
+        }
+      }
+      if (reach.resolve(x, y, z, g) && reach.remaining === 0) return finish(this.reachResult(reach, 'complete'))
+
+      arena.closed[idx] = 1
+      this.visited++
+      this.openCount--
+      const chunkKey = (x >> 4) * 4194304 + (z >> 4)
+      if (!this.chunkSet.has(chunkKey)) {
+        this.chunkSet.add(chunkKey)
+        this.chunkList.push([x >> 4, z >> 4])
+      }
+
+      moveGen.generate(x, y, z, momentum ? this.momOf(idx) : MOM_NONE)
+      const count = moveGen.outCount
+      if (momentum && this.n + this.secCount + count > arena.size) arena.growSlots(this.n + this.secCount + count)
+      const gAll = arena.g
+      const stampAll = arena.stamp
+      const closedAll = arena.closed
+      const outIdx = moveGen.outIdx
+      const outCost = moveGen.outCost
+      const outMom = moveGen.outMom
+      for (let i = 0; i < count; i++) {
+        const nIdx = momentum ? this.slotFor(outIdx[i], outMom[i]) : outIdx[i]
+        const touched = stampAll[nIdx] === myEpoch
+        const g2 = g + outCost[i]
+        if (maxCost >= 0 && g2 > maxCost) {
+          this.costPruned = true
+          continue
+        }
+        if (touched) {
+          if (closedAll[nIdx] !== 0) {
+            if (gAll[nIdx] <= g2) continue
+            closedAll[nIdx] = 0
+            this.visited--
+            this.openCount++
+          } else if (gAll[nIdx] < g2) {
+            continue
+          }
+        } else {
+          stampAll[nIdx] = myEpoch
+          closedAll[nIdx] = 0
+          this.openCount++
+        }
+        gAll[nIdx] = g2
+        heap.push(nIdx, exact ? g2 : g2 + reach.heuristic(moveGen.outX[i], moveGen.outY[i], moveGen.outZ[i]))
+      }
+    }
+    return finish(this.reachResult(reach, 'complete'))
+  }
+
+  private reachResult (reach: ReachEvaluator, status: RawReachResult['status']): RawReachResult {
+    return {
+      status,
+      cancelled: false,
+      time: performance.now() - this.startTime,
+      visitedNodes: this.visited,
+      generatedNodes: this.visited + this.openCount,
+      touchedChunks: this.chunkList.slice(),
+      boundaryLimited: this.moveGen.boundaryTouched,
+      costLimited: this.costPruned,
+      targets: reach.results()
+    }
   }
 
   private makeEmptyResult (status: SolveStatus): RawSolveResult {

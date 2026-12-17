@@ -6,6 +6,7 @@ import { MAX_DIG_TABLES } from './digProtocol.js'
 import type { BlockLut } from '../lut.js'
 import type { GoalDescriptor, MovementsConfig, DigData } from '../types.js'
 import type { RawSolveResult } from '../solver.js'
+import type { RawReachResult } from '../reachEval.js'
 import type { Snapshot } from '../snapshot.js'
 
 export interface WorkerSolveRequest {
@@ -37,8 +38,30 @@ export interface WorkerSolveHandle {
   cancel: () => void
 }
 
+/** A many-target search (pf.reachable); the worker answers with one reachDone. */
+export interface WorkerReachRequest {
+  snapshot: Snapshot
+  lut: BlockLut
+  cfg: MovementsConfig
+  /** One descriptor per target. */
+  targets: GoalDescriptor[]
+  start: { x: number, y: number, z: number }
+  /** End of the budget on this thread's performance.now() clock, so waiting to dispatch counts too. */
+  deadline: number
+  exact: boolean
+  /** -1 = no limit. */
+  maxCost: number
+  dig?: DigData | null
+  core?: 'wasm' | 'js'
+}
+
+export interface WorkerReachHandle {
+  promise: Promise<RawReachResult>
+  cancel: () => void
+}
+
 interface Pending {
-  resolve: (r: RawSolveResult) => void
+  resolve: (r: never) => void
   reject: (e: Error) => void
   onPartial: (r: RawSolveResult) => void
 }
@@ -115,7 +138,7 @@ export class SolverWorkerHost {
         aw.online = true
         this.spawnFailures = 0
       })
-      worker.on('message', (msg: { t: string, id?: number, result?: RawSolveResult, message?: string }) => {
+      worker.on('message', (msg: { t: string, id?: number, result?: RawSolveResult, reach?: RawReachResult, message?: string }) => {
         if (msg.t === 'lutAck') return
         const p = aw.pending.get(msg.id ?? -1)
         if (!p) return
@@ -125,7 +148,9 @@ export class SolverWorkerHost {
         }
         aw.pending.delete(msg.id ?? -1)
         if (msg.t === 'done' && msg.result) {
-          p.resolve(msg.result)
+          p.resolve(msg.result as never)
+        } else if (msg.t === 'reachDone' && msg.reach) {
+          p.resolve(msg.reach as never)
         } else {
           p.reject(new Error(`worker solve failed: ${msg.message ?? 'unknown'}`))
         }
@@ -177,39 +202,7 @@ export class SolverWorkerHost {
     const volumeKey = req.snapshot.volumeKey
     const aw = await this.ensureWorker()
     if (!aw || aw.gone) return null
-
-    if (aw.sentLutFingerprint !== req.lut.fingerprint) {
-      aw.worker.postMessage({
-        t: 'lut',
-        fingerprint: req.lut.fingerprint,
-        maxStateId: req.lut.maxStateId,
-        shapeStarts: req.lut.shapeStarts,
-        shapeCounts: req.lut.shapeCounts,
-        shapeData: req.lut.shapeData,
-        simSlip: req.lut.simSlip,
-        simKind: req.lut.simKind
-      })
-      aw.sentLutFingerprint = req.lut.fingerprint
-    }
-
-    // Send dig tables once per fingerprint; an empty fingerprint is uncacheable.
-    const digFp = req.dig ? req.dig.fingerprint : null
-    if (req.dig && digFp !== null && (digFp === '' || !aw.sentDigFingerprints.has(digFp))) {
-      aw.worker.postMessage({
-        t: 'dig',
-        fingerprint: digFp,
-        labor: req.dig.labor,
-        flags: req.dig.flags
-      })
-      if (digFp !== '') {
-        aw.sentDigFingerprints.delete(digFp) // refresh insertion order
-        aw.sentDigFingerprints.add(digFp)
-        while (aw.sentDigFingerprints.size > MAX_DIG_TABLES) {
-          const oldest = aw.sentDigFingerprints.values().next().value as string
-          aw.sentDigFingerprints.delete(oldest)
-        }
-      }
-    }
+    this.syncTables(aw, req.lut, req.dig ?? null)
 
     const id = this.nextId++
     const cancelBuf = new SharedArrayBuffer(4)
@@ -254,6 +247,85 @@ export class SolverWorkerHost {
       promise,
       cancel: () => {
         Atomics.store(cancelFlag, 0, 1)
+      }
+    }
+  }
+
+  /** Null when the worker is unavailable; the caller searches on the main thread. */
+  async reach (req: WorkerReachRequest): Promise<WorkerReachHandle | null> {
+    // Read before awaiting, as solve does: the caller may reuse the snapshot meanwhile.
+    const volume = req.snapshot.volume
+    const volumeKey = req.snapshot.volumeKey
+    const aw = await this.ensureWorker()
+    if (!aw || aw.gone) return null
+    this.syncTables(aw, req.lut, req.dig ?? null)
+
+    const id = this.nextId++
+    const cancelBuf = new SharedArrayBuffer(4)
+    const cancelFlag = new Int32Array(cancelBuf)
+    const promise = new Promise<RawReachResult>((resolve, reject) => {
+      aw.pending.set(id, { resolve, reject, onPartial: () => {} })
+    })
+    promise.catch(() => {})
+    const snap = req.snapshot
+    aw.worker.postMessage({
+      t: 'reach',
+      id,
+      meta: snap.meta,
+      flagsBuf: snap.flags.buffer,
+      heightsBuf: snap.heights.buffer,
+      statesBuf: snap.states ? snap.states.buffer : null,
+      specialBuf: snap.special ? snap.special.buffer : null,
+      thinBuf: snap.thin ? snap.thin.buffer : null,
+      entityIdx: snap.entityIdx,
+      entityWeight: snap.entityWeight,
+      cfg: req.cfg,
+      targets: req.targets,
+      start: req.start,
+      timeout: Math.max(0, req.deadline - performance.now()),
+      exact: req.exact,
+      maxCost: req.maxCost,
+      deadline: performance.timeOrigin + req.deadline,
+      cancelBuf,
+      digFingerprint: req.dig ? req.dig.fingerprint : null,
+      core: req.core,
+      ...(volume !== null ? { volumeBuf: sharedVolume(volume), volumeKey } : {})
+    })
+    return { promise, cancel: () => { Atomics.store(cancelFlag, 0, 1) } }
+  }
+
+  /** Send the LUT and dig tables the worker lacks (shared by solve and reach). */
+  private syncTables (aw: ActiveWorker, lut: BlockLut, dig: DigData | null): void {
+    if (aw.sentLutFingerprint !== lut.fingerprint) {
+      aw.worker.postMessage({
+        t: 'lut',
+        fingerprint: lut.fingerprint,
+        maxStateId: lut.maxStateId,
+        shapeStarts: lut.shapeStarts,
+        shapeCounts: lut.shapeCounts,
+        shapeData: lut.shapeData,
+        simSlip: lut.simSlip,
+        simKind: lut.simKind
+      })
+      aw.sentLutFingerprint = lut.fingerprint
+    }
+
+    // Send dig tables once per fingerprint; an empty fingerprint is uncacheable.
+    const digFp = dig ? dig.fingerprint : null
+    if (dig && digFp !== null && (digFp === '' || !aw.sentDigFingerprints.has(digFp))) {
+      aw.worker.postMessage({
+        t: 'dig',
+        fingerprint: digFp,
+        labor: dig.labor,
+        flags: dig.flags
+      })
+      if (digFp !== '') {
+        aw.sentDigFingerprints.delete(digFp) // refresh insertion order
+        aw.sentDigFingerprints.add(digFp)
+        while (aw.sentDigFingerprints.size > MAX_DIG_TABLES) {
+          const oldest = aw.sentDigFingerprints.values().next().value as string
+          aw.sentDigFingerprints.delete(oldest)
+        }
       }
     }
   }

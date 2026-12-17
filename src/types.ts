@@ -255,6 +255,51 @@ export interface ComputePathOptions {
   costVolumes?: import('./volumes.js').CostVolumes
 }
 
+/** Options of `pathfinder.reachable`. */
+export interface ReachableOptions {
+  /** Where the search starts (default: the bot's position). */
+  from?: Vec3
+  /** The profile to plan with (default: the installed one, never a running goal's own). */
+  movements?: import('./movements.js').Movements
+  /** Priced or forbidden shapes for this query, painted after the profile's own. */
+  costVolumes?: import('./volumes.js').CostVolumes
+  /** Budget in ms, snapshot build included (default: thinkTimeout). */
+  timeout?: number
+  /** Paths dearer than this are not searched. */
+  maxCost?: number
+  /** Dijkstra: the cheapest cost of every target. Default: nearest target first (A*); costs are upper bounds. */
+  exact?: boolean
+  /** Cancel the query. The promise rejects with the signal's reason when it is an Error, else an AbortError. */
+  signal?: AbortSignal
+}
+
+/** One target's answer, in the order the targets were given. */
+export interface ReachTarget {
+  /** reached: a path exists. unreachable: proven none with this profile now. unknown: the search could not tell. */
+  state: 'reached' | 'unreachable' | 'unknown'
+  /** Path cost to the target (reached only). Exact with `exact`, else the cost of the path the search found. */
+  cost?: number
+  /** The cell where the target was met (reached only). */
+  end?: XYZ
+  /** Why the state is unknown. */
+  why?: 'boundary' | 'unloaded' | 'timeout' | 'cost' | 'outside'
+}
+
+export interface ReachableResult {
+  targets: ReachTarget[]
+  /** complete: every target resolved or everything reachable searched. */
+  status: 'complete' | 'timeout'
+  /** Wall time of the call in ms, snapshot build included. */
+  time: number
+  visitedNodes: number
+  generatedNodes: number
+  /** The search reached the edge of its box. */
+  boundaryLimited: boolean
+  /** The search touched a chunk next to an unloaded column. */
+  unloadedLimited: boolean
+  engine: 'wasm' | 'js'
+}
+
 /** Serializable solver inputs passed to PathfinderOptions.onNoPath. */
 export interface NoPathDump {
   meta: SnapshotMeta
