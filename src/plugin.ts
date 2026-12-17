@@ -852,6 +852,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let pendingStop: PathStopReason | null = null
     /** pendingStop as the failed goto set it: the death handler clears pendingStop, a goal kept past death gets it back. */
     let failedStop: PathStopReason | null = null
+    /** replan({ hold }): this goal waits for its next search's path, free motion included. */
+    let heldGoal: Goal | null = null
     /** Each running goto's settle on a volume failure (it checks that it still owns the goal). */
     const volumeFailers = new Set<(cause: unknown) => void>()
     /** Each running goto's settle when its path check ends the goal; `kept`: after a keep verdict's nodes. */
@@ -1738,16 +1740,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             if (k >= 0) path.length = k
             pathUpdated = false
           }
-          // A keep verdict here cannot follow the streamed leg: the goal ends after the flight in hand, if any.
-          if (kept !== null) {
-            const plan = checkPlan as GoalPlan
-            plan.keepUntil = kept.until
-            plan.keptError = kept.err
-            if (!flying) {
-              path.length = 0
-              endKept(plan)
-            }
-          }
+          // A keep verdict on this dropped path is dropped with it: the goal searches again and the check decides anew.
           return
         }
       }
@@ -1897,6 +1890,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         }
       }
       path = results.path
+      heldGoal = null
       pathPartial = !final
       pathGen = generation
       // Anchor the first creep to the solve's supporting start cell, not an overhanging body's centre.
@@ -1984,6 +1978,12 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             const grid = rasterizeVolumes(meta, verdict.avoid, { start: computeStartMove(bot.entity.position) })
             if (grid !== null) {
               keepPrefixOut({ data: grid.data, meta }, false)
+              // A cut that left nothing still dropped a walked path; softReplan below sees none.
+              if (path.length === 0 && !stopPathing) {
+                bot.emit('path_reset' as never, 'path_rejected' as never)
+                // A listener replaced or stopped the goal: nothing more to do for this one.
+                if (activePlan !== plan || stopPathing) return false
+              }
               if (walkedVol === null) pathVol = { data: grid.data, meta }
               else if (walkedVol.meta === meta) pathVol = { data: overlayGrid(walkedVol.data, grid.data), meta }
             }
@@ -3175,8 +3175,19 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         }
       }
       // Even when retaining controls, release climb holds that could carry the body past the path.
-      else releaseClimbHold()
+      else {
+        releaseClimbHold()
+        // Now, not next tick: the next physics step runs before the executor sees the empty path.
+        releaseCheckedDrive()
+      }
       if (stopPathing) internalStop()
+    }
+
+    /** A checked goal on the ground with no path lets go of its movement keys (an exclusive holder keeps them). */
+    function releaseCheckedDrive (): void {
+      if (activePlan?.check === undefined || (bot.entity as { onGround?: boolean }).onGround !== true || handedOver()) return
+      for (const key of ['forward', 'back', 'left', 'right', 'sprint', 'jump'] as const) bot.setControlState(key, false)
+      floatJump = false
     }
 
     /** Follow the valid prefix while recomputing, then splice onto the new path.
@@ -3310,8 +3321,10 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       refuseInRoute('replan')
       if (stateGoal === null || stopPathing) return
       // Controls are let go of (a flight still lands), so the body does not walk on without a path.
-      if (options?.hold === true) resetPath('replan')
-      else softReplan('replan')
+      if (options?.hold === true) {
+        resetPath('replan')
+        heldGoal = stateGoal
+      } else softReplan('replan')
     }
 
     pf.goto = (goal: Goal, options?: GotoOptions) => {
@@ -4286,7 +4299,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const freeGoal = stateGoal as (Goal & { entity?: { position: Vec3 }, rangeSq?: number }) | null
       // Free motion walks no planned node, so no volume or path check would hold it.
       if (stateMovements && stateMovements.allowFreeMotion && freeGoal && freeGoal.entity && !goalHasVolumes() &&
-          activePlan?.check === undefined) {
+          activePlan?.check === undefined && heldGoal !== freeGoal) {
         const target = freeGoal.entity
         if (physics.canStraightLine([target.position])) {
           bot.lookAt(target.position.offset(0, 1.6, 0))
@@ -4399,10 +4412,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         // Release climb holds here because terminal results can bypass resetPath.
         releaseClimbHold()
         // A goal with a path check walks no ground it has not accepted: no drive at all while it waits for a path.
-        if (activePlan?.check !== undefined && (bot.entity as { onGround?: boolean }).onGround === true && !handedOver()) {
-          for (const key of ['forward', 'back', 'left', 'right', 'sprint', 'jump'] as const) bot.setControlState(key, false)
-          floatJump = false
-        }
+        releaseCheckedDrive()
         if ((bot.entity as { isInWater?: boolean }).isInWater === true) pressFloat()
         if (recoverTicks > 0) {
           clearWedge()
@@ -4682,10 +4692,10 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           if (execTraceFile !== null) takeoffNote = `pathend${(bot.entity as { onGround?: boolean }).onGround === true ? '' : ':air'}`
           /** An arrived goal's own profile: its stop brakes with it after the plan ended. */
           let stopWith: Movements | undefined
-          // A kept path ends short of the goal by design: only a real arrival counts there.
-          const keptEnd = activePlan?.keptError !== undefined
+          // A checked path can end short of the goal (a keep, or a replan's cut): only a real arrival counts there.
+          const strictEnd = activePlan?.check !== undefined
           if (!dynamicGoal && stateGoal && !goalFailing() &&
-              (stateGoal.isEnd(p.floored()) || (keptEnd ? liftedEnd(p.floored(), stateGoal) : stateGoal.isEnd(p.floored().offset(0, 1, 0))))) {
+              (stateGoal.isEnd(p.floored()) || (strictEnd ? liftedEnd(p.floored(), stateGoal) : stateGoal.isEnd(p.floored().offset(0, 1, 0))))) {
             // Cancel the pending soft replan so its late result cannot install a path after the goal clears.
             cancelActiveSolve()
             const reached = stateGoal

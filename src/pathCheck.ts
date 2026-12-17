@@ -69,7 +69,8 @@ export function runPathCheck (check: PathCheck, path: ReadonlyArray<Readonly<Mov
     // A thenable (a callable one too) first: its rejection is nobody's to handle, so it is swallowed.
     const then = (typeof v === 'object' && v !== null) || typeof v === 'function' ? (v as { then?: unknown }).then : undefined
     if (typeof then === 'function') {
-      try { then.call(v, undefined, () => {}) } catch {}
+      // Callable handlers: a thenable that settles later must not throw calling them.
+      try { then.call(v, () => {}, () => {}) } catch {}
       return invalid('the path check returned a promise; it must decide synchronously')
     }
     if (typeof v !== 'object' || v === null) return invalid('the path check returned no verdict')
@@ -112,9 +113,17 @@ export function pathRejectedError (code: PathRejectedCode, reason: string, path:
   err.reason = reason
   if (detail !== undefined) err.detail = detail
   if (cause !== undefined) err.cause = cause
-  err.path = path.slice()
+  err.path = path.map(snapshotMove)
   err.rounds = rounds
   return err
+}
+
+/** A copy of `m` the executor does not touch: it consumes a walked node's toBreak and toPlace. */
+function snapshotMove (m: Move): Move {
+  const copy = Object.assign(Object.create(Object.getPrototypeOf(m) as object) as Move, m)
+  copy.toBreak = m.toBreak.slice()
+  copy.toPlace = m.toPlace.map(e => ({ ...e }))
+  return copy
 }
 
 /** Validates goto's check options before any goal state changes. */

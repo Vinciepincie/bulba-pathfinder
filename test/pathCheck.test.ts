@@ -8,13 +8,13 @@ import { Vec3 } from 'vec3'
 import { createPathfinder } from '../src/plugin.js'
 import { Movements } from '../src/movements.js'
 import { GoalBlock } from '../src/goals.js'
-import type { Move } from '../src/move.js'
+import { Move } from '../src/move.js'
 import { Solver } from '../src/solver.js'
 import type { RawSolveResult } from '../src/solver.js'
 import { fastEvaluator } from '../src/fastEvaluator.js'
 import { SolverWorkerHost } from '../src/worker/host.js'
 import type { WorkerSolveHandle } from '../src/worker/host.js'
-import { runPathCheck } from '../src/pathCheck.js'
+import { pathRejectedError, runPathCheck } from '../src/pathCheck.js'
 import type { PathCheck, PathCheckInfo, PathRejectedError, PathVerdict } from '../src/pathCheck.js'
 import { VoxelWorld, STONE, AIR, applyProfile } from './helpers/voxelWorld.js'
 import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
@@ -101,21 +101,27 @@ function stops (bot: DriveableBot): Array<{ reason: string, onGround: boolean, y
 }
 
 /** A worker stand-in on this thread: a partial of the first `partialNodes` nodes (if any) after 1 tick, the final after
- * `delay` ticks. */
-function streamingWorker (delay: number, partialNodes: number): { tick: () => void, restore: () => void } {
+ * `delay` ticks (a function: per search, from 0). `shape` may rewrite a search's partial and final. */
+function streamingWorker (delay: number | ((search: number) => number), partialNodes: number,
+  shape?: (search: number, partial: RawSolveResult, final: RawSolveResult) => void): { tick: () => void, restore: () => void } {
   const hp = SolverWorkerHost.prototype as unknown as Record<string, unknown>
   const real = { solve: hp.solve, prewarm: hp.prewarm }
   const queue: Array<{ at: number, run: () => void }> = []
   let now = 0
+  let searches = 0
   hp.prewarm = () => {}
   hp.solve = async (req: Record<string, any>) => {
     const solver = new Solver(req.snapshot, req.cfg, fastEvaluator(req.goal) as never, req.start,
       { timeout: req.timeout, searchRadius: req.searchRadius }, null, null)
     const final = solver.compute(1e9)
+    const partial: RawSolveResult = { ...final, status: 'partial', path: final.path.slice(0, partialNodes) }
+    const search = searches++
+    shape?.(search, partial, final)
+    const wait = typeof delay === 'function' ? delay(search) : delay
     let cancelled = false
     const promise = new Promise<RawSolveResult>(resolve => {
-      if (partialNodes > 0) queue.push({ at: now + 1, run: () => { if (!cancelled) req.onPartial({ ...final, status: 'partial', path: final.path.slice(0, partialNodes) }) } })
-      queue.push({ at: now + delay, run: () => { if (!cancelled) resolve(final) } })
+      if (partialNodes > 0) queue.push({ at: now + 1, run: () => { if (!cancelled) req.onPartial(partial) } })
+      queue.push({ at: now + wait, run: () => { if (!cancelled) resolve(final) } })
     })
     return { promise, cancel: () => { cancelled = true } }
   }
@@ -169,6 +175,36 @@ describe('runPathCheck', () => {
     } finally {
       process.off('unhandledRejection', onUnhandled)
     }
+  })
+
+  it('a thenable that settles later is handed callable handlers', async () => {
+    const handlers: string[] = []
+    let threw: unknown = null
+    const thenable = {
+      then (resolve: unknown, reject: unknown) {
+        handlers.push(typeof resolve, typeof reject)
+        queueMicrotask(() => {
+          try { (resolve as (v: unknown) => void)({ action: 'accept' }) } catch (error) { threw = error }
+        })
+      }
+    }
+    expect(runPathCheck(() => thenable as never, [], info)).to.include({ action: 'fail', code: 'invalid_path_check_result' })
+    await new Promise(resolve => setTimeout(resolve, 5))
+    expect(handlers).to.deep.equal(['function', 'function'])
+    expect(threw).to.equal(null)
+  })
+
+  it('PathRejectedError.path keeps the moves as the check saw them', () => {
+    const m = new Move(1, 0, 0, 0, 1, [new Vec3(1, 1, 0)], [{ x: 1, y: -1, z: 0, dx: 0, dy: 1, dz: 0 }])
+    const err = pathRejectedError('path_rejected', 'r', [m], 0)
+    // The executor consumes a walked node's actions.
+    m.toBreak.shift()
+    m.toPlace.shift()
+    expect(err.path[0]).to.be.instanceOf(Move)
+    expect(err.path[0]).to.not.equal(m)
+    expect(err.path[0].toBreak.length).to.equal(1)
+    expect(err.path[0].toPlace.length).to.equal(1)
+    expect(err.path[0].cell).to.deep.equal([1, 0, 0])
   })
 })
 
@@ -615,7 +651,7 @@ describe('goto checkPath', function () {
 
   it('a kept path ends its goal in the tick its last node is reached', async () => {
     const { bot, pf } = setup(floor())
-    const { check } = recorder(() => ({ action: 'reject', reason: 'short', keep: 3 }))
+    const { check, calls } = recorder(() => ({ action: 'reject', reason: 'short', keep: 3 }))
     let gap = 0
     let started = false
     await drive(bot, pf.goto(GOAL(), { checkPath: check, bestEffort: true }), () => {
@@ -624,6 +660,9 @@ describe('goto checkPath', function () {
     })
     expect(started).to.equal(true)
     expect(gap).to.equal(0)
+    // It ended on the third node, not at the goal.
+    expect(calls.length).to.equal(1)
+    expect(bot.entity.position.floored().toArray().join(',')).to.equal(calls[0].path[2])
   })
 
   it('a failed search\'s path is not walked, not even in the air', async () => {
@@ -686,6 +725,8 @@ describe('goto checkPath', function () {
         ahead = [Math.floor(bot.entity.position.x) + 1, 0, 0]
         return { action: 'replan', reason: 'mob ahead', avoid: [{ cost: 'forbidden', box: cellBox(ahead) }] }
       })
+      const resets: string[] = []
+      bot.on('path_reset' as never, ((r: string) => { resets.push(r) }) as never)
       let entered = false
       const out = await drive(bot, pf.goto(GOAL(), { checkPath: check }), () => {
         worker.tick()
@@ -699,6 +740,8 @@ describe('goto checkPath', function () {
       expect(out.resolved, String(out.error)).to.equal(true)
       expect(ahead).to.not.equal(null)
       expect(entered).to.equal(false)
+      // The walked path was dropped for the replan, even when the cut left nothing of it.
+      expect(resets).to.deep.equal(['replan', 'path_rejected'])
     } finally {
       worker.restore()
     }
@@ -770,6 +813,125 @@ describe('goto checkPath', function () {
     expect(reached).to.equal(0)
     expect(seen.map(s => s.reason)).to.deep.equal(['no_path'])
     expect(bot.entity.onGround).to.equal(true)
+  })
+
+  it('a replan that cuts the walked path short of the goal is no arrival', async () => {
+    // The replan()'s search answers at once; the search with the avoid is slow, so the cut path's end is reached first.
+    const worker = streamingWorker(search => search < 2 ? 1 : 60, 0)
+    try {
+      const { bot, pf } = setup(floor(), { useWorkerThreads: true })
+      const { GoalNear } = await import('../src/goals.js')
+      const goal = new GoalNear(9, 1, 0, 1)
+      let replanned = false
+      const { check } = recorder((_p, info, call) => call === 1 && info.round === 0
+        ? { action: 'replan', reason: 'mob at the end', avoid: [{ cost: 'forbidden', box: cellBox([9, 0, 0]) }] }
+        : { action: 'accept' })
+      let reached = 0
+      bot.on('goal_reached' as never, (() => { reached++ }) as never)
+      const out = await drive(bot, pf.goto(goal, { checkPath: check }), () => {
+        worker.tick()
+        if (!replanned && bot.entity.position.x > 1.2) {
+          replanned = true
+          pf.replan()
+        }
+      })
+      expect(replanned).to.equal(true)
+      expect(reached, 'no arrival at (8, 0, 0)').to.equal(0)
+      expect(out.error?.name).to.equal('NoPath')
+      expect(goal.isEnd(bot.entity.position.floored())).to.equal(false)
+    } finally {
+      worker.restore()
+    }
+  })
+
+  it('a checked path dropped on the ground lets go of the keys before the next physics step', async () => {
+    const worker = streamingWorker(search => search === 0 ? 1 : 20, 0)
+    try {
+      const world = floor()
+      const { bot, pf } = setup(world, { useWorkerThreads: true })
+      const { check, calls } = recorder(() => ({ action: 'accept' }))
+      let resetAt: Vec3 | null = null
+      let drift = 0
+      const out = await drive(bot, pf.goto(GOAL(), { checkPath: check }), () => {
+        worker.tick()
+        if (resetAt === null && bot.entity.onGround && bot.entity.position.x > 1.9) {
+          resetAt = bot.entity.position.clone()
+          const at = new Vec3(Math.floor(resetAt.x) + 1, 1, 1)
+          const before = bot.blockAt(at)
+          world.set(at.x, at.y, at.z, STONE)
+          bot.emit('blockUpdate', before as never, bot.blockAt(at) as never)
+        } else if (resetAt !== null && calls.length === 1) {
+          drift = Math.max(drift, bot.entity.position.distanceTo(resetAt))
+        }
+      })
+      expect(out.resolved, String(out.error)).to.equal(true)
+      expect(resetAt).to.not.equal(null)
+      expect(calls.length).to.equal(2)
+      expect(drift).to.be.lessThan(0.01)
+    } finally {
+      worker.restore()
+    }
+  })
+
+  it('replan({ hold: true }) holds a free-motion goal until the new path', async () => {
+    const worker = streamingWorker(search => search === 0 ? 1 : 15, 0)
+    try {
+      const { bot, pf } = setup(floor(), { useWorkerThreads: true })
+      pf.movements.allowFreeMotion = true
+      const { GoalFollow } = await import('../src/goals.js')
+      const target = { position: new Vec3(12.5, 0, 0.5) }
+      let updates = 0
+      bot.on('path_update' as never, (() => { updates++ }) as never)
+      let heldAt: Vec3 | null = null
+      let heldUpdates = 0
+      let moved = 0
+      pf.setGoal(new GoalFollow(target as never, 1), true)
+      await ticks(bot, 80, () => {
+        worker.tick()
+        if (heldAt === null && bot.entity.position.x > 2) {
+          heldAt = bot.entity.position.clone()
+          heldUpdates = updates
+          pf.replan({ hold: true })
+        } else if (heldAt !== null && updates === heldUpdates) {
+          moved = Math.max(moved, bot.entity.position.distanceTo(heldAt))
+        }
+      })
+      pf.setGoal(null)
+      expect(heldAt).to.not.equal(null)
+      expect(updates).to.be.greaterThan(heldUpdates)
+      expect(moved).to.be.lessThan(0.01)
+    } finally {
+      worker.restore()
+    }
+  })
+
+  it('keep on a final path that leaves out a streamed landing: the goal searches again', async () => {
+    // The streamed part's first node carries a program (a streamed leg); the final path goes round it.
+    const prog = { sx: 0.5, sy: 0, sz: 0.5, tx: 1, ty: 0, tz: 0, run: {}, air1: {}, air2: {}, jumpAt: 0, turnAir: Infinity, sprint: false, ticks: 4, family: 'straight' }
+    const worker = streamingWorker(search => search === 0 ? 12 : 1, 4, (search, partial, final) => {
+      if (search !== 0) return
+      partial.path = partial.path.map((n, i) => i === 0 ? { ...n, program: prog as never } : n)
+      final.path = [
+        ...[2, 3, 4, 5, 6, 7, 8].map(x => ({ ...final.path[0], x, y: 0, z: 1, program: undefined })),
+        { ...final.path[0], x: 9, y: 0, z: 0, program: undefined }
+      ]
+    })
+    try {
+      const { bot, pf } = setup(floor(), { useWorkerThreads: true })
+      // The program is only there to mark the leg; the fake physics walks it.
+      bot.on('path_update' as never, ((r: { path: Move[] }) => { for (const n of r.path) n.program = null }) as never)
+      let finals = 0
+      const { check, calls } = recorder((_p, info) => {
+        if (!info.final) return { action: 'accept' }
+        return finals++ === 0 ? { action: 'reject', reason: 'short', keep: 2 } : { action: 'accept' }
+      })
+      const out = await drive(bot, pf.goto(GOAL(), { checkPath: check, bestEffort: true }), () => { worker.tick() })
+      expect(out.resolved, String(out.error)).to.equal(true)
+      expect(calls.filter(c => c.info.final).length, 'the next final path is checked').to.equal(2)
+      expect(bot.entity.position.floored().toString()).to.equal(new Vec3(9, 0, 0).toString())
+    } finally {
+      worker.restore()
+    }
   })
 
   it('both worker cores hand the check the same candidate', async function () {
