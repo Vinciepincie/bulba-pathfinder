@@ -297,4 +297,51 @@ describe('worker round-trip', function () {
       await host.terminate()
     }
   })
+
+  it('two solves started together on one snapshot keep their own volume grids', async () => {
+    const world = new VoxelWorld({ x0: -4, y0: -2, z0: -4, x1: 40, y1: 8, z1: 40 })
+    world.fill(-4, -1, -4, 40, -1, 40, STONE)
+    const bot = makeFakeBot(world)
+    const movements = makeOurMovements(bot)
+    const lut = lutFor(bot, movements)
+    const snapshot = snapshotFromWorld(world, lut)
+    bakeEntityIndex(snapshot, movements)
+    const host = new SolverWorkerHost()
+    host.setEntryPath(workerEntry)
+    host.prewarm(200_000)
+    const descriptor = serializeGoal(new GoalBlock(30, 0, 30))!
+    // Not awaited before the caller moves on, as two concurrent goals would.
+    const start = (): Promise<RawSolveResult> => host.solve({
+      snapshot, lut, cfg: movements.toConfig(), goal: descriptor, start: { x: 0, y: 0, z: 0 },
+      timeout: 5000, searchRadius: -1, sliceMs: 1e9, onPartial: () => {}
+    }).then(async h => { if (!h) throw new Error('worker unavailable'); return await h.promise })
+    const inWall = (n: { x: number, z: number }): boolean => n.x >= 8 && n.x <= 22 && n.z >= -4 && n.z <= 26
+    const grid = rasterizeVolumes(snapshot.meta, [{ cost: 'forbidden', box: { min: { x: 8, y: -2, z: -4 }, max: { x: 22, y: 8, z: 26 } } }])!
+    const setVolume = (on: boolean): void => {
+      snapshot.volume = on ? grid.data : null
+      snapshot.volumeKey = on ? grid.key : ''
+    }
+    try {
+      let plain = await start()
+      for (let i = 0; i < 100 && plain.engine !== 'wasm'; i++) {
+        await new Promise(resolve => setTimeout(resolve, 50))
+        plain = await start()
+      }
+      expect(plain.engine).to.equal('wasm')
+      expect(plain.path.some(inWall)).to.equal(true)
+      for (const firstOn of [true, false]) {
+        setVolume(firstOn)
+        const a = start()
+        setVolume(!firstOn)
+        const b = start()
+        const [ra, rb] = await Promise.all([a, b])
+        const [withVol, without] = firstOn ? [ra, rb] : [rb, ra]
+        expect(withVol.path.some(inWall), `grid solve, first ${String(firstOn)}`).to.equal(false)
+        expect(without.path, `plain solve, first ${String(firstOn)}`).to.deep.equal(plain.path)
+      }
+    } finally {
+      setVolume(false)
+      await host.terminate()
+    }
+  })
 })

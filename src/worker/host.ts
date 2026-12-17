@@ -172,6 +172,9 @@ export class SolverWorkerHost {
 
   /** Null when the worker is unavailable; the caller solves on the main thread. */
   async solve (req: WorkerSolveRequest): Promise<WorkerSolveHandle | null> {
+    // The caller sets the grid per solve and may reuse the snapshot before this resumes.
+    const volume = req.snapshot.volume
+    const volumeKey = req.snapshot.volumeKey
     const aw = await this.ensureWorker()
     if (!aw || aw.gone) return null
 
@@ -244,7 +247,7 @@ export class SolverWorkerHost {
       startPos: req.startPos,
       vanillaJump: req.vanillaJump,
       // Only set with a grid, so a solve without volumes posts the same message as before.
-      ...(snap.volume !== null ? { volumeBuf: sharedVolume(snap.volume), volumeKey: snap.volumeKey, volumeOn: true } : {})
+      ...(volume !== null ? { volumeBuf: sharedVolume(volume), volumeKey, volumeOn: true } : {})
     })
 
     return {
