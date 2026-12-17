@@ -7,11 +7,11 @@ import type { ComputedPathResult } from '../src/plugin.js'
 import { Movements } from '../src/movements.js'
 import { GoalBlock } from '../src/goals.js'
 import { getLut } from '../src/lut.js'
-import { Block, VoxelWorld, STONE, applyProfile, mcData } from './helpers/voxelWorld.js'
+import { Block, VoxelWorld, STONE, STONE_SLAB_BOTTOM, applyProfile, mcData } from './helpers/voxelWorld.js'
 import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
 import type { DriveableBot } from './helpers/fakeBot.js'
 import { flush, makeRouteBot } from './helpers/routeBot.js'
-import type { InvalidMovementsError, PathStoppedError, Pathfinder } from '../src/api.js'
+import type { InvalidMovementsError, NoPathError, PathStoppedError, Pathfinder } from '../src/api.js'
 import type { PathfinderOptions } from '../src/types.js'
 
 function flat (): VoxelWorld {
@@ -294,7 +294,7 @@ describe('goto with its own movements', function () {
     expect((await settle(bot, going)).resolved).to.equal(true)
   })
 
-  it('the same goal object in two gotos: the first one\'s abort leaves the second alone', async () => {
+  it('the same goal object in two gotos, the first with a profile: it is replaced, and its abort leaves the second alone', async () => {
     const { bot, pf, base } = setup(flat())
     const goal = new GoalBlock(10, 0, 0)
     const controller = new AbortController()
@@ -304,7 +304,7 @@ describe('goto with its own movements', function () {
     const second = pf.goto(goal)
     expect(pf.activeMovements).to.equal(base)
     controller.abort()
-    expect((await firstOut)?.name).to.equal('AbortError')
+    expect((await firstOut)?.name).to.equal('GoalChanged')
     expect(pf.goal).to.equal(goal)
     expect((await settle(bot, second)).resolved).to.equal(true)
     expect(pf.activeMovements).to.equal(base)
@@ -346,5 +346,145 @@ describe('goto with its own movements', function () {
     })
     expect(await route).to.deep.equal({ ok: true })
     expect(inRoute).to.equal(base)
+  })
+
+  describe('ownership and lifetime edges', () => {
+    /** A scoped goto that fails while the body is in the air. */
+    function failInTheAir (): { bot: DriveableBot, pf: Pathfinder, base: Movements, own: Movements, going: Promise<void>, stops: unknown[] } {
+      const { bot, pf, base } = setup(flat())
+      const own = profile(bot)
+      const going = pf.goto(new GoalBlock(20, 0, 0), { movements: own })
+      going.catch(() => {})
+      ticks(bot, 10)
+      const stops: unknown[] = []
+      bot.on('path_stop', (r: unknown) => stops.push([r, pf.activeMovements === base]))
+      bot.frozen = true
+      bot.entity.onGround = false
+      bot.emit('path_update', { status: 'noPath', path: [] })
+      return { bot, pf, base, own, going, stops }
+    }
+
+    it('a goto that fails in the air keeps its profile after the rejection, until it lands', async () => {
+      const { bot, pf, base, own, going, stops } = failInTheAir()
+      expect((await going.then(() => null, (e: Error) => e))?.name).to.equal('NoPath')
+      for (let i = 0; i < 5; i++) {
+        bot.tick()
+        await flush()
+      }
+      expect(stops).to.deep.equal([])
+      expect(pf.activeMovements).to.equal(own)
+      bot.entity.onGround = true
+      bot.tick()
+      expect(stops).to.deep.equal([['no_path', true]])
+      expect(pf.activeMovements).to.equal(base)
+      expect(pf.goal).to.equal(null)
+    })
+
+    it('death with stopOnDeath off keeps a failed goto\'s pending stop: it ends at the landing after the respawn', async () => {
+      const { bot, pf, base, going, stops } = failInTheAir()
+      pf.stopOnDeath = false
+      expect((await going.then(() => null, (e: Error) => e))?.name).to.equal('NoPath')
+      bot.emit('death')
+      bot.emit('respawn')
+      bot.entity.onGround = true
+      ticks(bot, 3)
+      expect(stops).to.deep.equal([['no_path', true]])
+      expect(pf.goal).to.equal(null)
+      expect(pf.activeMovements).to.equal(base)
+    })
+
+    it('err.result.path is the search\'s path, not the queue the executor keeps walking', async () => {
+      const world = flat()
+      world.fill(5, 0, -8, 5, 8, 24, STONE)
+      const { bot, pf } = setup(world)
+      const adopted: ComputedPathResult[] = []
+      bot.on('path_update', (r: ComputedPathResult) => {
+        if (r.status !== 'noPath') return
+        adopted.push(r)
+        // In the air: the pending stop waits, so the executor walks on.
+        bot.frozen = true
+        bot.entity.onGround = false
+      })
+      const err = (await settle(bot, pf.goto(new GoalBlock(9, 0, 0), { movements: profile(bot) }))).error as NoPathError
+      expect(err.name).to.equal('NoPath')
+      const before = err.result.path.map(n => [n.x, n.y, n.z])
+      expect(before.length).to.be.greaterThan(1)
+      // Step the body onto each node in turn, still airborne: the executor retires them.
+      for (const n of adopted[0].path.slice()) {
+        bot.entity.position.set(n.x, n.y, n.z)
+        bot.tick()
+      }
+      expect(err.result.path.map(n => [n.x, n.y, n.z])).to.deep.equal(before)
+    })
+
+    it('a goto started from the onNoPath hook is not failed by the old search\'s result', async () => {
+      const world = flat()
+      world.fill(-2, 0, -2, 2, 1, 2, STONE)
+      world.fill(-1, 0, -1, 1, 1, 1, 0)
+      let pf!: Pathfinder
+      let second: Promise<void> | null = null
+      const { bot, pf: made } = setup(world, {
+        onNoPath: () => { if (second === null) second = pf.goto(new GoalBlock(-1, 0, 0), { movements: profile(bot) }) }
+      })
+      pf = made
+      const first = pf.goto(new GoalBlock(9, 0, 0), { movements: profile(bot) })
+      first.catch(() => {})
+      for (let i = 0; i < 200 && second === null; i++) {
+        bot.tick()
+        await flush()
+      }
+      expect(second).to.not.equal(null)
+      expect((await settle(bot, second!)).error?.name).to.equal(undefined)
+    })
+
+    it('a scoped goto that starts on its goal atop a slab ends its goal and its profile', async () => {
+      const world = flat()
+      world.set(0, 0, 0, STONE_SLAB_BOTTOM)
+      const { bot, pf, base } = setup(world)
+      bot.entity.position.set(0.5, 0.5, 0.5)
+      bot.entity.onGround = true
+      const own = profile(bot)
+      expect((await settle(bot, pf.goto(new GoalBlock(0, 1, 0), { movements: own }))).resolved).to.equal(true)
+      ticks(bot, 5)
+      expect(pf.goal).to.equal(null)
+      expect(pf.activeMovements).to.equal(base)
+    })
+
+    it('one goal object in two gotos with different profiles: the first rejects GoalChanged, not with the second\'s result', async () => {
+      const { bot, pf } = setup(doorWorld())
+      const goal = new GoalBlock(7, 0, 0)
+      const first = pf.goto(goal, { movements: profile(bot, doorsOn) })
+      const firstOut = first.then(() => null, (e: Error) => e)
+      const second = pf.goto(goal, { movements: profile(bot, doorsOff) })
+      expect((await settle(bot, second)).error?.name).to.equal('NoPath')
+      expect((await firstOut)?.name).to.equal('GoalChanged')
+    })
+
+    it('two plain gotos of one goal object share it as before: the first one\'s abort stops it', async () => {
+      const { bot, pf } = setup(flat())
+      const goal = new GoalBlock(10, 0, 0)
+      const controller = new AbortController()
+      const first = pf.goto(goal, { signal: controller.signal })
+      const firstOut = first.then(() => null, (e: Error) => e)
+      ticks(bot, 3)
+      const second = pf.goto(goal)
+      controller.abort()
+      expect((await firstOut)?.name).to.equal('AbortError')
+      expect((await settle(bot, second)).error?.name).to.equal('PathStopped')
+      expect(pf.goal).to.equal(null)
+    })
+
+    it('a profile whose callback throws during the install rejects and leaves no goal, profile or listener behind', async () => {
+      const { bot, pf, base } = setup(flat())
+      const own = profile(bot)
+      own.exclusionAreasStep.push(() => { throw new Error('region data unavailable') })
+      const before = bot.listenerCount('path_update')
+      const err = await pf.goto(new GoalBlock(6, 0, 0), { movements: own }).then(() => null, (e: Error) => e)
+      expect(err?.message).to.equal('region data unavailable')
+      expect(pf.goal).to.equal(null)
+      expect(pf.activeMovements).to.equal(base)
+      expect(bot.listenerCount('path_update')).to.equal(before)
+      expect(() => ticks(bot, 5)).to.not.throw()
+    })
   })
 })
