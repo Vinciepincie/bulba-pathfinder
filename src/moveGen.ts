@@ -525,6 +525,14 @@ export class MoveGen {
         return ly >= 1 && ly + 2 < this.h && (this.vol as Uint16Array)[idx + 2 * wl] === VOL_FORBIDDEN &&
             this.isTallStand(this.flags[idx - wl], this.heights[idx - wl]);
     }
+    /** A partial support (a slab) holds the feet inside its cell: a forbidden one is the body's cell too. */
+  private sunkFeetForbidden (idx: number, y: number): boolean {
+        const wl = this.w * this.l;
+        if (y - this.y0 < 1 || (this.vol as Uint16Array)[idx - wl] !== VOL_FORBIDDEN)
+            return false;
+        const h = this.heights[idx - wl] & 63;
+        return (this.flags[idx - wl] & PHYSICAL) !== 0 && h > 0 && h < 32;
+    }
     /** Reset the break list before generating each move. */
   private beginMove (): void {
         if (this.moveBreaks.length > 0)
@@ -605,7 +613,7 @@ export class MoveGen {
             const vf = this.vol[idx];
             const vh = y - this.y0 + 1 < this.h ? this.vol[idx + this.w * this.l] : 0;
             if (vf === VOL_FORBIDDEN || vh === VOL_FORBIDDEN || (this.pendingVia >= 0 && this.viaForbidden(this.pendingVia)) ||
-                this.raisedHeadForbidden(idx, y)) {
+                this.raisedHeadForbidden(idx, y) || this.sunkFeetForbidden(idx, y)) {
                 // Discard like a banned edge.
                 this.pendingVia = -1;
                 this.pendingAim = 0;

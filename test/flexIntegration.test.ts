@@ -8,7 +8,7 @@ import { GoalBlock } from '../src/goals.js'
 import type { Move } from '../src/move.js'
 import type { PathCheckInfo, PathVerdict } from '../src/pathCheck.js'
 import type { CostVolume } from '../src/volumes.js'
-import { VoxelWorld, STONE, applyProfile } from './helpers/voxelWorld.js'
+import { VoxelWorld, STONE, STONE_SLAB_BOTTOM, applyProfile } from './helpers/voxelWorld.js'
 import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
 import type { DriveableBot } from './helpers/fakeBot.js'
 import type { NoPathError, Pathfinder } from '../src/api.js'
@@ -256,6 +256,24 @@ describe('flex integration review repairs', function () {
     expect(reach.targets[1].state).to.equal('reached')
     const probe = await pf.computePath(new GoalBlock(4, 0, 0), new Options() as never)
     expect(probe.status).to.equal('noPath')
+  })
+
+  it('a check that forbids the cell of a Move over a slab gets a path around it on the next round', async () => {
+    const world = floor()
+    world.fill(2, 0, -8, 2, 0, 24, STONE_SLAB_BOTTOM)
+    const { bot, pf } = setup(world)
+    const seen: Array<{ round: number, overSlab: Readonly<Move> | undefined }> = []
+    const checkPath = (path: ReadonlyArray<Readonly<Move>>, info: PathCheckInfo): PathVerdict => {
+      const overSlab = path.find(m => Math.floor(m.x) === 2 && Math.floor(m.z) === 0)
+      seen.push({ round: info.round, overSlab })
+      if (overSlab === undefined) return { action: 'accept' }
+      return { action: 'replan', reason: 'slab', avoid: [{ cost: 'forbidden', cells: [{ x: overSlab.x, y: overSlab.y, z: overSlab.z }] }] }
+    }
+    const err = await drive(bot, pf.goto(new GoalBlock(4, 0, 0), { checkPath }), () => {
+      if (seen.some(s => s.overSlab === undefined) && pf.goal !== null) pf.stop()
+    })
+    expect(seen[0].overSlab?.y, 'the first path stands on the slab').to.equal(0.5)
+    expect(seen.map(s => s.overSlab === undefined), (err ?? '').toString()).to.deep.equal([false, true])
   })
 
   it('computePath and getPathFromTo read costVolumes once: a consuming getter still forbids', async () => {

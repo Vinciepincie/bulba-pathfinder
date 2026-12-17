@@ -1280,6 +1280,16 @@ impl SolverState {
             && self.is_tall_stand(self.flags[(idx - wl) as usize], self.heights[(idx - wl) as usize])
     }
 
+    /// A partial support (a slab) holds the feet inside its cell: a forbidden one is the body's cell too.
+    fn sunk_feet_forbidden(&self, idx: i32, y: i32) -> bool {
+        let below = (idx - self.w * self.l) as usize;
+        if y - self.y0 < 1 || self.vol[below] != VOL_FORBIDDEN {
+            return false;
+        }
+        let h = self.heights[below] & 63;
+        (self.flags[below] & PHYSICAL) != 0 && h > 0 && h < 32
+    }
+
     /// Whether a bounce or chain via cell (feet or head) is volume-forbidden.
     fn via_forbidden(&self, via: i32) -> bool {
         if self.vol[via as usize] == VOL_FORBIDDEN {
@@ -1539,6 +1549,7 @@ impl SolverState {
                 || vh == VOL_FORBIDDEN
                 || (self.pending_via >= 0 && self.via_forbidden(self.pending_via))
                 || self.raised_head_forbidden(idx, y)
+                || self.sunk_feet_forbidden(idx, y)
             {
                 // Discard like a banned edge.
                 self.pending_via = -1;

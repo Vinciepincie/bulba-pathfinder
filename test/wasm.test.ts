@@ -1027,6 +1027,22 @@ describe('wasm ↔ JS solver differential', function () {
     assertIdentical(sealed, 'sealed')
   })
 
+  it('a forbidden bottom slab keeps out the node standing on it: the feet sink into its cell (both cores)', () => {
+    const world = new VoxelWorld({ x0: 0, y0: 0, z0: 0, x1: 24, y1: 10, z1: 24 })
+    world.fill(0, 0, 0, 24, 0, 24, STONE)
+    world.fill(6, 1, 0, 6, 1, 24, STONE_SLAB_BOTTOM)
+    const slab: CostVolume = { cost: 'forbidden', cells: [{ x: 6, y: 1, z: 1 }] }
+    const free = solveBoth(world, new GoalBlock(6, 2, 1))
+    expect(free.js.status).to.equal('success')
+    const onIt = solveBoth(world, new GoalBlock(6, 2, 1), { volumes: [slab] })
+    expect(onIt.js.status).to.equal('noPath')
+    assertIdentical(onIt, 'on it')
+    const across = solveBoth(world, new GoalBlock(10, 1, 1), { volumes: [slab] })
+    expect(across.js.status).to.equal('success')
+    expect(across.js.path.some(n => n.x === 6 && n.z === 1)).to.equal(false)
+    assertExact(across, 'across')
+  })
+
   it('volume residency: a same key reuses the upload, a new key re-uploads, no volume clears it', () => {
     const world = genWorld(1234)
     world.set(20, 0, 20, STONE)
