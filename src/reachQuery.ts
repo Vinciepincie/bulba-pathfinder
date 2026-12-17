@@ -12,7 +12,7 @@ import { SnapshotRaycastWorld } from './raycast.js'
 import type { Snapshot } from './snapshot.js'
 import { getLut } from './lut.js'
 import type { BlockLut } from './lut.js'
-import { normalizeVolumes, rasterizeVolumes } from './volumes.js'
+import { InvalidCostVolumeError, normalizeVolumes, rasterizeVolumes } from './volumes.js'
 import type { CostVolume, CostVolumes } from './volumes.js'
 import type { Movements } from './movements.js'
 import type { SolverWorkerHost } from './worker/host.js'
@@ -207,14 +207,16 @@ function prepare (host: ReachHost, targets: ReadonlyArray<Goal | XYZ>, options: 
     goals.push(goal)
     descriptors.push(d)
   }
-  // Validate before any snapshot work.
-  const own = normalizeVolumes(options.costVolumes)
+  // Validate before any snapshot work; an own list must be an array, as for computePath.
+  const ownList: unknown = options.costVolumes
+  if (ownList !== undefined && !Array.isArray(ownList)) throw new InvalidCostVolumeError('cost volumes must be an array', 0, undefined)
+  const own = normalizeVolumes(ownList as CostVolumes | undefined)
   if (goals.length === 0) return null
 
   const movements = options.movements ?? host.baseMovements()
   movements.assertSupported(host.warn)
-  const profileVolumes = (movements as { costVolumes?: CostVolumes }).costVolumes
-  const volumes: CostVolume[] = [...(Array.isArray(profileVolumes) ? profileVolumes : []), ...own]
+  // The profile's list first, validated as computePath and goto do.
+  const volumes: CostVolume[] = [...normalizeVolumes(movements.costVolumes as CostVolumes | undefined), ...own]
   const from = (options.from ?? host.bot.entity.position).clone()
   const start = host.computeStartMove(from, host.baseMovements())
   if (movements.allowEntityDetection) {
