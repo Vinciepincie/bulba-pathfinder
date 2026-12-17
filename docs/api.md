@@ -67,7 +67,12 @@ The current goal, or `null`. Read-only.
 
 #### bot.pathfinder.movements
 
-The current `Movements`. Read-only: change it with `setMovements`.
+The installed `Movements`, the default for every goal. Read-only: change it with `setMovements`. A goal's own profile
+from `goto(goal, { movements })` does not change it.
+
+#### bot.pathfinder.activeMovements
+
+The `Movements` in effect: the running goal's own profile when its `goto` gave one, else `movements`. Read-only.
 
 #### bot.pathfinder.thinkTimeout
 
@@ -164,6 +169,11 @@ also ends the goal. If the bot is in the air at that moment, the goal ends once 
 - `bestEffort` (default `false`): when there is no path, walk as close as possible and resolve there. Check where the
   bot ended up. It does not cover `Timeout`.
 - `maxBestEffortLegs` (default `3`): how many partial walks `bestEffort` makes before resolving.
+- `movements`: plan and walk this goal with this [`Movements`](#movements), through replans, execution and fall
+  recovery. The installed profile is left alone and drives again once the goal ends: on arrival, on a stop of any
+  kind, when another goal replaces it, and after a failed goal's landing. `setMovements` during such a goal changes
+  only the default. The profile is used by reference, so do not change its fields while the goal runs. A profile made
+  for another bot rejects with `InvalidMovements`.
 
 #### bot.pathfinder.setGoal(goal, [dynamic])
 
@@ -174,7 +184,9 @@ long trip that is useful: the goal is planned again as new chunks arrive.
 
 #### bot.pathfinder.setMovements(movements)
 
-Use a different [`Movements`](#movements). The current path is planned again.
+Use a different [`Movements`](#movements). The current path is planned again. During a goal that runs with its own
+profile (`goto(goal, { movements })`) only the default changes: that goal keeps its profile and its path, and the new
+default drives once it ends.
 
 #### bot.pathfinder.stop()
 
@@ -187,8 +199,17 @@ Plan a path without moving or touching the current goal. Returns a promise of a 
 `'noPath'` or `'timeout'`), `path`, `cost`, `time`, `visitedNodes` and `generatedNodes`. When the status is not
 `success`, `path` leads to the closest point found.
 
+Three flags say what the search could not see, all from its final attempt (after any larger boxes it tried):
+
+- `boundaryLimited`: it reached the edge of its box.
+- `unloadedLimited`: it touched a chunk next to an unloaded one, whose cells count as blocked.
+- `radiusLimited`: `searchRadius` pruned moves.
+
+When all three are false, a `noPath` is a proof: the search covered everything reachable from the start with this
+profile, and the goal is unreachable. Otherwise a route may exist. The same flags are on `path_update` results.
+
 - `from`: where the path starts. Default: the bot's position.
-- `movements`: the `Movements` to plan with. Default: the current one.
+- `movements`: the `Movements` to plan with. Default: the installed one (`movements`), never a running goal's own.
 - `timeout`: search budget in ms. Default: `thinkTimeout`.
 - `searchRadius`: default `searchRadius`.
 - `signal`: cancels the search.
@@ -343,11 +364,12 @@ hand is not compared.
 
 | `err.name` | Meaning |
 |---|---|
-| `NoPath` | No route through the world the bot has loaded. Chunks it has not received count as blocked. |
+| `NoPath` | No route through the world the bot has loaded. Chunks it has not received count as blocked. `err.boundaryLimited`, `err.unloadedLimited` and `err.radiusLimited` are the final search's flags (see [`computePath`](#botpathfindercomputepathgoal-options)): all false means the goal is unreachable with this profile. `err.result` is that search's result, with the partial path toward the closest point. |
 | `Timeout` | No path was found within `thinkTimeout`. |
 | `GoalChanged` | Another goal replaced this one, or `setGoal(null)` cleared it. A replacing goal stays. |
 | `PathStopped` | The goal was stopped. `err.reason` says why. |
 | `AbortError` | The `signal` fired with no `Error` as its reason. With one, `goto` rejects with that error, so `AbortSignal.timeout()` gives a `TimeoutError`. |
+| `InvalidMovements` | The `movements` option is not a `Movements` of this bot. A `TypeError` with `err.code` `'invalid_movements'`, raised before the goal changes. |
 
 `PathStopped` reasons, also passed to the `path_stop` event:
 

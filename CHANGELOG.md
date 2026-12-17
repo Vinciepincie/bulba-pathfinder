@@ -39,6 +39,22 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 
   Without the option nothing changes, apart from the clutch put-back, stop brake sneak and interrupt entries under
   Changed and Fixed, which apply to every instance.
+- Honest no-path results. `computePath` results and `path_update` results carry `boundaryLimited` (the search reached
+  the edge of its box), `unloadedLimited` (it touched a chunk next to an unloaded one) and `radiusLimited`
+  (`searchRadius` pruned moves), all from the final attempt after any larger boxes. With all three false a `noPath`
+  proves the goal unreachable with that profile. The `NoPath` error of `goto` carries the same three flags and
+  `result`, the final search's result with its partial path. Type `NoPathError`.
+- A movement profile per goal: `goto(goal, { movements })` plans and walks that goal with its own `Movements`, through
+  replans, execution and fall recovery, and leaves the installed profile alone. The installed one drives again when
+  the goal ends (arrival, any stop, a replacing goal, or the landing after a failed `goto`). `setMovements` during
+  such a goal changes only the default, with no `path_reset`. `bot.pathfinder.activeMovements` reads the profile in
+  effect, and `bot.pathfinder.movements` stays the installed one. A profile of another bot rejects with
+  `InvalidMovements` (a `TypeError`, `code` `'invalid_movements'`) before the goal changes. Type
+  `InvalidMovementsError`.
+
+  `computePath` with no `movements` plans with the installed profile, never a running goal's own. Without the new
+  option nothing changes but one edge case: when `setGoal` or a second `goto` takes over the very same goal object, the
+  first `goto`'s abort signal or failed search no longer stops it.
 
 ### Changed
 
