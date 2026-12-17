@@ -46,7 +46,8 @@ export interface WorkerReachRequest {
   /** One descriptor per target. */
   targets: GoalDescriptor[]
   start: { x: number, y: number, z: number }
-  timeout: number
+  /** End of the budget on this thread's performance.now() clock, so waiting to dispatch counts too. */
+  deadline: number
   exact: boolean
   /** -1 = no limit. */
   maxCost: number
@@ -281,10 +282,10 @@ export class SolverWorkerHost {
       cfg: req.cfg,
       targets: req.targets,
       start: req.start,
-      timeout: req.timeout,
+      timeout: Math.max(0, req.deadline - performance.now()),
       exact: req.exact,
       maxCost: req.maxCost,
-      deadline: performance.timeOrigin + performance.now() + req.timeout,
+      deadline: performance.timeOrigin + req.deadline,
       cancelBuf,
       digFingerprint: req.dig ? req.dig.fingerprint : null,
       core: req.core,

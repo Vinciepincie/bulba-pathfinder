@@ -201,7 +201,7 @@ async function search (host: ReachHost, p: Prepared, signal: AbortSignal | undef
       cfg,
       targets: descriptors as GoalDescriptor[],
       start: p.start,
-      timeout: Math.max(0, p.deadline - performance.now()),
+      deadline: p.deadline,
       exact: p.exact,
       maxCost: p.maxCost,
       dig,
