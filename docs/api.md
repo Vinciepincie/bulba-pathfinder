@@ -4,6 +4,7 @@
 - [bot.pathfinder](#botpathfinder): [properties](#properties), [methods](#methods), [errors](#errors), [events](#events)
 - [Movements](#movements)
 - [Cost volumes](#cost-volumes)
+- [Path check](#path-check)
 - [Goals](#goals)
 - [Actions](#actions)
 - [Interrupts](#interrupts)
@@ -182,6 +183,12 @@ also ends the goal. If the bot is in the air at that moment, the goal ends once 
   each time. If it throws or returns anything but a valid array, the goal stops: `goto` rejects with `PathStopped`,
   reason `volumes_failed`, and `err.cause` is what it threw (or the `InvalidCostVolume`). In the air, `goto` rejects at
   once and the goal ends once the bot lands, with no further search.
+- `checkPath`: a synchronous function that sees every path of this goal before the bot walks it, and accepts it,
+  rejects it or asks for a replan with volumes to avoid. See [Path check](#path-check). Not a function: a `TypeError`
+  before the goal changes.
+- `maxPathReplans` (default `3`): how many replans `checkPath` may ask for before the goal fails with
+  `PathRejected`, code `path_replan_limit`. A whole number, 0 or more (`Infinity` allowed); else a `RangeError` before
+  the goal changes.
 
 #### bot.pathfinder.setGoal(goal, [dynamic])
 
@@ -195,6 +202,14 @@ long trip that is useful: the goal is planned again as new chunks arrive.
 Use a different [`Movements`](#movements). The current path is planned again. During a goal that runs with its own
 profile (`goto(goal, { movements })`) only the default changes: that goal keeps its profile and its path, and the new
 default drives once it ends.
+
+#### bot.pathfinder.replan([options])
+
+Search again for the running goal, for example when something the goal's `costVolumes` function or `checkPath` reads
+has changed. The bot walks the old path meanwhile (with `keepPathDuringRecompute`); if it had a path, it emits
+`path_reset` with `'replan'`. With `{ hold: true }` it drops the old path at once, lets go of the controls and waits
+for the new one instead, free motion to an entity (`allowFreeMotion`) included; a bot in the air still lands. With no
+goal it does nothing. While a route is open it throws `RouteRefused`.
 
 #### bot.pathfinder.stop()
 
@@ -377,10 +392,11 @@ hand is not compared.
 |---|---|
 | `NoPath` | No route through the world the bot has loaded. Chunks it has not received count as blocked. `err.boundaryLimited`, `err.unloadedLimited` and `err.radiusLimited` are the final search's flags (see [`computePath`](#botpathfindercomputepathgoal-options)): all false means the goal is unreachable with this profile and with the entities and failed take-offs in the way at that moment. `err.result` is that search's result, with the partial path toward the closest point. |
 | `Timeout` | No path was found within `thinkTimeout`. |
-| `GoalChanged` | Another goal replaced this one, or `setGoal(null)` cleared it. A replacing goal stays. The same goal object installed again counts as another goal when either install gave `movements` or `costVolumes`. |
+| `GoalChanged` | Another goal replaced this one, or `setGoal(null)` cleared it. A replacing goal stays. The same goal object installed again counts as another goal when either install gave `movements`, `costVolumes` or `checkPath`. |
 | `PathStopped` | The goal was stopped. `err.reason` says why. |
 | `AbortError` | The `signal` fired with no `Error` as its reason. With one, `goto` rejects with that error, so `AbortSignal.timeout()` gives a `TimeoutError`. |
 | `InvalidMovements` | The `movements` option is not a `Movements` of this bot. A `TypeError` with `err.code` `'invalid_movements'`, raised before the goal changes. |
+| `PathRejected` | The goal's `checkPath` ended it. `err.code` is `path_rejected` (a reject verdict, also after a `keep`), `path_replan_limit` (more replans than `maxPathReplans`), `path_check_failed` (the check threw; `err.cause` is what it threw) or `invalid_path_check_result` (it returned no valid verdict, or a promise). `err.reason` and `err.detail` are the verdict's, `err.path` the path it saw last and `err.rounds` the replans so far. See [Path check](#path-check). |
 | `InvalidCostVolume` | `costVolumes` is not an array, or a volume in it (the option or the profile's) has no shape or several, a cost that is negative or not finite, a radius or height of 0 or less, or a box whose `max` is below its `min`. A `RangeError` with `err.code` `'invalid_cost_volume'`, `err.index` (its place in its list) and `err.id`, raised before the goal changes. `computePath` rejects with it too, and `setMovements` and `setGoal` throw it for a profile whose list is bad. |
 
 `PathStopped` reasons, also passed to the `path_stop` event:
@@ -394,6 +410,7 @@ hand is not compared.
 | `disposed` | `dispose()` |
 | `unsupported` | The `Movements` cannot be planned with |
 | `volumes_failed` | A `costVolumes` function threw or returned a bad list, or the profile's list is bad. `err.cause` is what was thrown. |
+| `path_rejected` | Only on `path_stop`: a `goto`'s `checkPath` ended the goal, and `goto` rejects with `PathRejected` instead. |
 
 `path_stop` has three more: `aborted` (a `goto` signal), and `no_path` and `timeout` (a `goto` that failed with
 `NoPath` or `Timeout`). The same outcome is spelled `NoPath` as an error name, `noPath` as a `computePath` status, and
@@ -414,7 +431,7 @@ Events only report what happened. To check, refuse or change an action, wrap it 
 | `goal_reached` | `goal`. Emitted after the goal is cleared, so a listener can set the next one. A goal set with `setGoal(goal, true)` never emits it. |
 | `goal_updated` | `goal`, `dynamic` |
 | `path_update` | A result, as from `computePath`, with `status` also `'partial'` while a search is still running |
-| `path_reset` | `reason`: why the path was dropped and planned again, such as `'block_updated'`, `'stuck'` or `'fall'` |
+| `path_reset` | `reason`: why the path was dropped and planned again, such as `'block_updated'`, `'stuck'` or `'fall'`; `'replan'` from `replan()`, `'path_rejected'` when `checkPath` asked for a replan while a path was being walked |
 | `path_stop` | `reason`, see above |
 | `pathfinder:low_health` | `health`, `minHealth` |
 | `pathfinder:fall_start` | `info`: an unplanned fall that will hurt. See [Fall recovery](#fall-recovery). |
@@ -540,6 +557,74 @@ Limits:
   jumps are still searched and checked.
 - The fall recovery and the wedge escape (a nudge back when the body is stuck) do not look at the volumes.
 - A cost is a price, not a ban: even `100` or `255` can be paid when the detour is longer. Use `'forbidden'` to ban.
+
+## Path check
+
+`goto(goal, { checkPath })` lets your code judge each path before the bot walks it: a route scorer for mobs, lava or
+anything the planner's costs do not model. The check is called with the path (its nodes, read-only) and an `info`
+object, and returns a verdict at once.
+
+```js
+await bot.pathfinder.goto(goal, {
+  checkPath: (path, info) => {
+    const bad = path.findIndex(n => danger(n.x, n.y, n.z))
+    if (bad < 0) return { action: 'accept' }
+    if (info.round < 2) {
+      const n = path[bad]
+      return { action: 'replan', reason: 'mob', avoid: [{ cost: 'forbidden', sphere: { center: n, radius: 3 } }] }
+    }
+    return { action: 'reject', reason: 'no safe path', keep: bad }
+  }
+})
+```
+
+It sees every path of the goal: the first, each replacement after a replan, each part a search streams while it is
+still running (`info.final` false), and with `bestEffort` each walk toward the closest point (`info.status` `'noPath'`).
+A search that finds no path without `bestEffort`, or runs out of time, is not checked: `goto` rejects with `NoPath` or
+`Timeout` as before, and its partial path is not walked, not even to finish a fall; nor is the goal reached on the
+way down. Empty paths (the bot already at the goal) are not checked. `computePath`, `getPathFromTo` and
+`setGoal` never run it.
+
+`info`: `goal`, `movements` (the profile the path was planned with), `from` (the search's start cell), `final`,
+`status` (`'success'`, `'partial'` or `'noPath'`), `round` (replans so far), and the search's `boundaryLimited`,
+`unloadedLimited` and `radiusLimited`.
+
+Verdicts:
+
+- `{ action: 'accept' }`: walk it.
+- `{ action: 'reject', reason, detail? }`: a streamed part is not walked and the search goes on; its final path is
+  checked again. A final path ends the goal: `goto` rejects with `PathRejected` (`path_rejected`) and `path_stop`
+  says `path_rejected`. A path the bot was already walking (a replan's old path, or an accepted part) is walked until
+  the body is supported, like any failed goal; a bot in the air lands first.
+- `{ action: 'reject', reason, keep: n }` on a final path: walk its first `n` nodes, then end the goal there. `goto`
+  then rejects with `PathRejected` (`path_rejected`), or resolves with `bestEffort`, in the tick the last kept node is
+  reached. A kept path that reaches the goal is a plain arrival. No search runs while it is walked; if the path is
+  dropped or replanned on the way (a block change, a correction, `replan()`), the goal searches again and the check
+  decides anew. On a streamed part `keep` is a plain reject. A flight under way is not cut: if its landing lies past
+  the kept nodes, the bot lands first and goes on from there as with any new path that leaves out its landing. The
+  same holds for a final path that leaves out a streamed leg already walked: that path is dropped with its `keep`, and
+  the goal searches again.
+- `{ action: 'replan', avoid, reason, detail? }`: search again with the [cost volumes](#cost-volumes) in `avoid`
+  added to the goal's, after its own, for the rest of the goal. The bot walks the path it already has meanwhile (with
+  `keepPathDuringRecompute`), stopping at once short of cells the new volumes forbid, or waits if it has none. `avoid` must be a
+  non-empty valid list. After `maxPathReplans` replans the next one fails the goal with `path_replan_limit`.
+
+The end of a checked path counts as an arrival only if the bot stands in the goal there (a path cut short by `keep` or
+by a replan ends short of it).
+
+A check that throws fails the goal with `path_check_failed`. A return that is no valid verdict (`undefined`, an
+unknown action, a missing `reason`, a bad `keep` or `avoid`) fails it with `invalid_path_check_result`, and so does a
+promise: the check must decide synchronously, and a promise's rejection is swallowed. A check may call `stop()`,
+`goto()`, `setGoal()` or `replan()`; then its verdict is ignored and what it called wins. Once `stop()` is asked for,
+no later path of the goal is checked or walked. A rejected or replanned path
+changes nothing the bot is doing: a flight under way still lands on the path it was flying. A deep slime bounce
+already under way keeps its path: results that arrive during it are dropped unchecked, as they are without a check.
+
+The check runs on the main thread for every streamed part, so keep it fast. `bestEffort` walks count toward
+`maxBestEffortLegs` only when accepted. Free motion to an entity (`allowFreeMotion`) is off while the goal has a check,
+since it walks no planned path. While such a goal waits for a path on the ground (after a reset, or with nothing
+accepted yet) the bot lets go of its movement keys at once instead of walking on as it otherwise does during a replan.
+`err.path` is a copy of the nodes the check saw, so the bot walking them does not change it.
 
 ## Goals
 

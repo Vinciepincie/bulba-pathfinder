@@ -4,9 +4,7 @@ import type { Movements } from './movements.js'
 import type { Move } from './move.js'
 import type { InvalidMovementsError } from './api.js'
 import type { CostVolume, CostVolumes } from './volumes.js'
-
-// Placeholder until the path check (U3) lands; that unit narrows it.
-type PathCheckLike = (path: ReadonlyArray<Readonly<Move>>, info: never) => unknown
+import type { PathCheck, PathRejectedError } from './pathCheck.js'
 
 /** Replans a path check may ask for before the goal fails. */
 export const DEFAULT_MAX_PATH_REPLANS = 3
@@ -20,19 +18,39 @@ export interface GoalPlan {
   /** Per-goal cost volumes, painted after the profile's. */
   readonly costVolumes?: CostVolumes | (() => CostVolumes)
   /** Sees every path before the bot walks it. */
-  readonly check?: PathCheckLike
+  readonly check?: PathCheck
   readonly maxPathReplans: number
+  /** goto's bestEffort: its noPath legs are walked, so the check sees them too. */
+  readonly bestEffort: boolean
   /** Volumes the check's replans added, in order. */
   avoid: CostVolume[]
   /** Replans with `avoid` so far. */
   rounds: number
   /** A `keep` verdict: the goal ends at this node. */
   keepUntil?: Move
+  /** What the goal ends with once the kept nodes are walked. */
+  keptError?: PathRejectedError
+}
+
+export interface PlanChecks {
+  check?: PathCheck
+  maxPathReplans?: number
+  bestEffort?: boolean
 }
 
 export function makeGoalPlan (id: number, goal: Goal, movements: Movements | undefined,
-  costVolumes?: CostVolumes | (() => CostVolumes)): GoalPlan {
-  return { id, goal, movements, costVolumes, maxPathReplans: DEFAULT_MAX_PATH_REPLANS, avoid: [], rounds: 0 }
+  costVolumes?: CostVolumes | (() => CostVolumes), checks: PlanChecks = {}): GoalPlan {
+  return {
+    id,
+    goal,
+    movements,
+    costVolumes,
+    check: checks.check,
+    maxPathReplans: checks.maxPathReplans ?? DEFAULT_MAX_PATH_REPLANS,
+    bestEffort: checks.bestEffort === true,
+    avoid: [],
+    rounds: 0
+  }
 }
 
 /** A profile made for another bot, or no profile at all. */

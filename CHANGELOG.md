@@ -73,6 +73,24 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   one goal object share it only when neither gives `movements` or `costVolumes`. The `onNoPath` dump has the search's
   `volume` grid. Types `CostVolume`, `CostVolumes`, `CostVolumeShape`, `XYZ` and `InvalidCostVolumeError`. Without
   volumes nothing changes.
+- A path check per goal: `goto(goal, { checkPath })` calls a synchronous function with every path of the goal before
+  the bot walks it (the first, each replacement, each streamed part, and each `bestEffort` walk toward the closest
+  point). It accepts the path, rejects it, keeps only its first nodes (`keep: n`, then the goal ends), or asks for a
+  replan with cost volumes to avoid, which are added to the goal's for the rest of the goal. A rejected streamed part
+  is not walked while the search goes on. A rejected final path ends the goal once the body is supported: `goto`
+  rejects with `PathRejected` (`code` `path_rejected`) and `path_stop` says `path_rejected`. More replans than
+  `maxPathReplans` (default 3) fail with `path_replan_limit`, a check that throws with `path_check_failed`, and a
+  return that is no valid verdict, a promise included, with `invalid_path_check_result`. A path the check does not
+  take changes nothing the bot is doing, so a flight under way still lands. A check that calls `stop`, `goto` or
+  `setGoal` has its verdict ignored. Free motion to an entity is off while the goal has a check,
+  and while such a goal waits for a path on the ground the bot does not walk on. A failed search's path (`NoPath`,
+  `Timeout`) is not walked. `bestEffort` walks count toward `maxBestEffortLegs` only when accepted.
+  `computePath` never runs it. Two `goto` calls of one goal object share it only when neither gives a check either.
+  Types `PathCheck`, `PathCheckInfo`, `PathVerdict`, `PathRejectedCode` and `PathRejectedError`. Without the option
+  nothing changes.
+- `bot.pathfinder.replan()` searches again for the running goal while the bot walks the old path; `replan({ hold:
+  true })` drops the old path, lets go of the controls and waits for the new one, also with free motion to an entity.
+  `path_reset` says `'replan'` when a path was dropped. Refused with `RouteRefused` while a route is open.
 
 ### Changed
 

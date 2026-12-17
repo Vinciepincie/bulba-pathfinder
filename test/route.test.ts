@@ -1357,6 +1357,8 @@ describe('route hosting', function () {
     const CALLS: Record<string, (pf: Pathfinder, bot: DriveableBot) => unknown> = {
       'setGoal(goal)': pf => { pf.setGoal(FAR) },
       'setGoal(null)': pf => { pf.setGoal(null) },
+      'replan()': pf => { pf.replan() },
+      'replan({ hold: true })': pf => { pf.replan({ hold: true }) },
       setMovements: (pf, bot) => { pf.setMovements(applyProfile(new Movements(bot as never) as never) as unknown as Movements) },
       getPathTo: pf => { pf.getPathTo(pf.movements, FAR) },
       getPathFromTo: (pf, bot) => { pf.getPathFromTo(pf.movements, bot.entity.position, FAR).next() },
