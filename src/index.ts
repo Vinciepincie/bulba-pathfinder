@@ -14,9 +14,9 @@ export type {
   ComputePathOptions, GotoOptions, MovementsConfig, PathfinderLogger, PathfinderOptions, RawPathNode, SolveStatus
 } from './types.js'
 export type {
-  FollowRouteOptions, MotionView, Pathfinder, PathfinderEvents, PathResetReason, PathStoppedError, PathStopReason,
-  RouteAbortedError, RouteAbortReason, RouteEndEvent, RouteHost, RouteRefusedCode, RouteRefusedError, RouteRunResult,
-  RouteStartEvent, RouteStepEvent, RouteStepInfo
+  FollowRouteOptions, MotionView, NoPathError, Pathfinder, PathfinderEvents, PathResetReason, PathStoppedError,
+  PathStopReason, RouteAbortedError, RouteAbortReason, RouteEndEvent, RouteHost, RouteRefusedCode, RouteRefusedError,
+  RouteRunResult, RouteStartEvent, RouteStepEvent, RouteStepInfo
 } from './api.js'
 
 export type { InterruptHandle, InterruptOptions, MotionPhase } from './interrupt.js'

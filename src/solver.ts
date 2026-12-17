@@ -30,6 +30,8 @@ export interface RawSolveResult {
   path: RawPathNode[]
   touchedChunks: Array<[number, number]>
   boundaryLimited: boolean
+  /** Moves were pruned by searchRadius (absent: no core bit). */
+  radiusLimited?: boolean
   /** Which engine produced this result ('js' when absent). */
   engine?: 'js' | 'wasm'
   /** Physics-verified hops stitched into the path (hopPipeline.ts, allowParkourPhysics). */

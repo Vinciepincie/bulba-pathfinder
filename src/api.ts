@@ -54,6 +54,23 @@ export interface PathStoppedError extends Error {
   reason: PathStopReason
 }
 
+/**
+ * The error `goto` rejects with when the search found no path. When `boundaryLimited`, `unloadedLimited` and
+ * `radiusLimited` are all false, the search covered everything reachable from the start with this profile: the goal
+ * is unreachable. Otherwise a route may exist.
+ */
+export interface NoPathError extends Error {
+  name: 'NoPath'
+  /** The final search reached the edge of its box. */
+  boundaryLimited: boolean
+  /** The final search touched a chunk next to an unloaded column. */
+  unloadedLimited: boolean
+  /** The final search pruned moves by `searchRadius`. */
+  radiusLimited: boolean
+  /** That search's result, with the partial path toward the closest node it reached. */
+  result: ComputedPathResult
+}
+
 /** The step a route's program is on, read by pf on each route tick. */
 export interface RouteStepInfo {
   i: number

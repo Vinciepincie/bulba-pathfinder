@@ -55,8 +55,8 @@ import { throwIfAborted } from './actions/dig.js'
 import { GoalLookAtBlock, GoalNear } from './goals.js'
 import type { ComputePathOptions, PathfinderOptions, GoalDescriptor, PhysicsLike, GotoOptions, GaitDrive } from './types.js'
 import type {
-  FollowRouteOptions, PathStopReason, PathStoppedError, RouteAbortedError, RouteAbortReason, RouteEndEvent, RouteHost,
-  RouteRefusedCode, RouteRefusedError, RouteRunResult, RouteStepInfo
+  FollowRouteOptions, NoPathError, PathStopReason, PathStoppedError, RouteAbortedError, RouteAbortReason, RouteEndEvent,
+  RouteHost, RouteRefusedCode, RouteRefusedError, RouteRunResult, RouteStepInfo
 } from './api.js'
 import { onLegPast, fallAim } from './gaitSearch.js'
 
@@ -82,6 +82,12 @@ export interface ComputedPathResult {
   generatedNodes: number
   path: Move[]
   context: { visitedChunks: Set<string>, compute?: () => ComputedPathResult } | null
+  /** The search reached the edge of its box (the final attempt, after any growth): a noPath is not proof. */
+  boundaryLimited: boolean
+  /** The search touched a chunk next to an unloaded column, whose cells count as blocked. */
+  unloadedLimited: boolean
+  /** Moves were pruned by `searchRadius`. With all three flags false, a noPath means the goal is unreachable. */
+  radiusLimited: boolean
 }
 
 interface BlockLike {
@@ -1510,7 +1516,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       return { x: p.x, y: p.y + offset, z: p.z }
     }
 
-    function toResult (raw: RawSolveResult, context: ComputedPathResult['context']): ComputedPathResult {
+    /** `missing`: the unloaded columns of the snapshot the result was searched on. */
+    function toResult (raw: RawSolveResult, context: ComputedPathResult['context'], missing: Set<string> | null): ComputedPathResult {
       return {
         status: raw.status,
         cost: raw.cost,
@@ -1518,7 +1525,10 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         visitedNodes: raw.visitedNodes,
         generatedNodes: raw.generatedNodes,
         path: Move.expandRawPath(raw.path),
-        context
+        context,
+        boundaryLimited: raw.boundaryLimited,
+        unloadedLimited: missing !== null && missing.size > 0 && touchedMissing(raw, missing),
+        radiusLimited: raw.radiusLimited ?? false
       }
     }
 
@@ -1604,7 +1614,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         return
       }
 
-      const results = toResult(raw, contextFromRaw(raw))
+      const results = toResult(raw, contextFromRaw(raw), cachedSnapshot?.missingColumns ?? null)
       lastTouchedChunks = results.context?.visitedChunks ?? null
       const postT0 = solveTimingOn ? performance.now() : 0
       if (!inTick) physics.beginTick?.() // between ticks: never reuse the last tick's block cache
@@ -3049,6 +3059,16 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           return err
         }
 
+        /** NoPath with what the final search could not prove. A result emitted by hand may lack the flags. */
+        function noPathError (results: ComputedPathResult): NoPathError {
+          const err = makeError('NoPath', 'No path to the goal!') as NoPathError
+          err.boundaryLimited = results.boundaryLimited === true
+          err.unloadedLimited = results.unloadedLimited === true
+          err.radiusLimited = results.radiusLimited === true
+          err.result = results
+          return err
+        }
+
         function goalReached (): void {
           cleanup()
         }
@@ -3068,7 +3088,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           // It ends once the body is on something: a stop in flight would cut a committed landing.
           if (stateGoal === goal) pendingStop = results.status === 'noPath' ? 'no_path' : 'timeout'
           if (results.status === 'timeout') cleanup(makeError('Timeout', 'Took to long to decide path to goal!'))
-          else cleanup(bestEffort ? undefined : makeError('NoPath', 'No path to the goal!'))
+          else cleanup(bestEffort ? undefined : noPathError(results))
         }
 
         function goalChangedListener (newGoal: Goal): void {
@@ -3191,13 +3211,13 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         get visitedChunks () { return solver.visitedChunks },
         compute: () => {
           refuseInRoute('getPathFromTo', epoch)
-          return searchWork(() => toResult(solver.compute(tickTimeout), null))
+          return searchWork(() => toResult(solver.compute(tickTimeout), null, snap.missingColumns))
         }
       }
 
       // Read-only queries must not change lastTouchedChunks, which controls movement replans on chunk loads.
       const slice = (): ComputedPathResult => searchWork(() => {
-        const result = toResult(solver.compute(tickTimeout), { visitedChunks: solver.visitedChunks })
+        const result = toResult(solver.compute(tickTimeout), { visitedChunks: solver.visitedChunks }, snap.missingColumns)
         if (optimizePath) result.path = postProcessPath(result.path, startPos, movements)
         return result
       })
@@ -3365,7 +3385,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             grow *= 1.8
             continue
           }
-          const result = toResult(raw, contextFromRaw(raw))
+          const result = toResult(raw, contextFromRaw(raw), snapshot.missingColumns)
           result.path = postProcessPath(result.path, from, movements)
           return result
         }
