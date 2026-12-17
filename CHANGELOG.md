@@ -42,8 +42,9 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 - Honest no-path results. `computePath` results and `path_update` results carry `boundaryLimited` (the search reached
   the edge of its box), `unloadedLimited` (it touched a chunk next to an unloaded one) and `radiusLimited`
   (`searchRadius` pruned moves), all from the final attempt after any larger boxes. With a `noPath` status and all three
-  false the goal is unreachable with that profile at that moment: entities in the way, take-offs failed in the last
-  two minutes and forbidden cost volumes of the search count as walls, so it can become reachable later. The `NoPath` error of `goto` carries the same three flags and
+  false the goal is unreachable with that profile at that moment: forbidden cost volumes of the search are walls, and
+  entities and take-offs failed in the last two minutes are priced (`entityCost`) as they were then, so it can become
+  reachable later. The `NoPath` error of `goto` carries the same three flags and
   `result`, the final search's result with its partial path. Type `NoPathError`.
 - A movement profile per goal: `goto(goal, { movements })` plans and walks that goal with its own `Movements`, through
   replans, execution and fall recovery, and leaves the installed profile alone. The installed one drives again when
@@ -55,7 +56,9 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 
   `computePath` and `reachable` with no `movements` plan with the installed profile, never a running goal's own. A goal object that
   is installed again with another profile counts as a new goal: the earlier `goto` rejects with `GoalChanged`. Two
-  `goto` calls without the option still share one goal object as before.
+  `goto` calls without the option still share one goal object as before. `goto` still installs its goal through
+  `bot.pathfinder.setGoal`, so a wrapper of it sees every goal; the goal's own options go with it only when the
+  original `setGoal` installs that same goal during the call.
 - Cost volumes: shapes (box, sphere, cylinder, capsule, a list of cells) the planner prices or keeps out of, given
   on a profile (`movements.costVolumes`), per goal (`goto(goal, { costVolumes })`, a list or a function called before
   every search of the goal) or per query (`computePath`, `reachable`, `getPathFromTo`). A number is added once per path node in the

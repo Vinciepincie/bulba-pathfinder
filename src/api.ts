@@ -68,8 +68,9 @@ export interface PathStoppedError extends Error {
 /**
  * The error `goto` rejects with when the search found no path. When `boundaryLimited`, `unloadedLimited` and
  * `radiusLimited` are all false, the search covered everything reachable from the start with this profile: the goal
- * is unreachable at that moment. Entities in the way, recently failed take-offs and forbidden cost volumes (the
- * profile's, the goal's, its check's avoids) count as walls, so it can become reachable once they move or expire.
+ * is unreachable at that moment. Forbidden cost volumes (the profile's, the goal's, its check's avoids) are walls;
+ * entities and recently failed take-offs are priced (`entityCost`) as they were then, so it can become reachable once
+ * they move or expire.
  * Otherwise a route may exist.
  */
 export interface NoPathError extends Error {
@@ -334,8 +335,8 @@ export interface Pathfinder {
   /**
    * Answer for many goals with one snapshot and one search, without moving the bot or touching the current goal.
    * A position stands for `GoalBlock` of its cell. `'unreachable'` is a proof for this profile at that moment: no box
-   * edge, no unloaded chunk and no cost limit stood in the way (entities, recently failed take-offs and forbidden cost
-   * volumes count as walls). The search covers the planner graph only: a physics hop `goto` might find is not considered. No paths:
+   * edge, no unloaded chunk and no cost limit stood in the way (forbidden cost volumes are walls; entities and recently
+   * failed take-offs are priced as they were then). The search covers the planner graph only: a physics hop `goto` might find is not considered. No paths:
    * call `computePath` toward the chosen target, or `GoalBlock` of its `end`.
    */
   reachable: (targets: ReadonlyArray<Goal | XYZ>, options?: ReachableOptions) => Promise<ReachableResult>

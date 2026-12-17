@@ -197,6 +197,11 @@ reaches it, so a moving goal such as `GoalFollow` keeps being followed. Either k
 A goal set this way stays set after a failed search, and the bot walks the partial path it found. For a
 long trip that is useful: the goal is planned again as new chunks arrive.
 
+`goto` installs its goal through this property too, so code that wraps or replaces `bot.pathfinder.setGoal` sees every
+`goto`'s goal. A `goto`'s own `movements`, `costVolumes` and `checkPath` go with its goal only when the original
+`setGoal` installs that same goal object during the call; another goal (or a later call) gets none of them, and a
+wrapper that never calls through leaves the `goto` waiting until a goal is set or its signal aborts.
+
 #### bot.pathfinder.setMovements(movements)
 
 Use a different [`Movements`](#movements). The current path is planned again. During a goal that runs with its own
@@ -231,10 +236,13 @@ Three flags say what the search could not see, all from its final attempt (after
 
 When the status is `'noPath'` and all three are false, the search covered everything reachable from the start with this
 profile, so the goal is unreachable at that moment. All three are also false on a success and can be on a timeout,
-which prove nothing. Players, mobs and other entities in the way count as walls (with `allowEntityDetection`, the
-default), and so does a jump take-off the bot failed in the last two minutes, so such a `noPath` can turn into a route
-once they move or expire. Forbidden [cost volumes](#cost-volumes) of the search count as walls too: the profile's, the
-query's, and for `goto` the goal's own and its check's avoids. Otherwise a route may exist. The same flags are on
+which prove nothing. Entities are a price, not a wall: with `allowEntityDetection` (the default) each player, mob or
+other entity in a cell adds `entityCost` to a move through it (100 times that for `entitiesToAvoid`), and a jump
+take-off the bot failed in the last two minutes adds 200 times `entityCost`. A move is refused only where such a price
+pushes a cell past 100, and a few moves are refused at an entity's cell (pillaring up into it, digging under it). So
+such a `noPath` is a proof only for the entities, their costs and the failed take-offs of that moment, and can turn
+into a route once they move or expire. Forbidden [cost volumes](#cost-volumes) of the search are walls: the profile's,
+the query's, and for `goto` the goal's own and its check's avoids. Otherwise a route may exist. The same flags are on
 `path_update` results.
 
 - `from`: where the path starts. Default: the bot's position.
@@ -252,8 +260,9 @@ array of goals or positions; a position stands for `GoalBlock` of its cell. Retu
 - `targets`: one answer per target, in input order, with `state`:
   - `'reached'`: a path exists. `cost` is its cost and `end` the cell where the target was met.
   - `'unreachable'`: no path with this profile at that moment. This is a proof: the search hit no box edge, no
-    unloaded chunk and no cost limit. As with `computePath`, entities in the way, take-offs failed in the last two
-    minutes and forbidden cost volumes (the profile's and the query's) count as walls.
+    unloaded chunk and no cost limit. As with `computePath`, forbidden cost volumes (the profile's and the query's)
+    are walls, while entities and take-offs failed in the last two minutes are priced: the proof holds for them as
+    they were at that moment.
   - `'unknown'`: the search could not tell. `why` is `'timeout'`, `'outside'` (the target lies outside the box, or
     the block an inverted raycast goal looks for does),
     `'boundary'`, `'unloaded'` or `'cost'` (`maxCost` cut paths short).
@@ -437,7 +446,7 @@ hand is not compared.
 
 | `err.name` | Meaning |
 |---|---|
-| `NoPath` | No route through the world the bot has loaded. Chunks it has not received count as blocked. `err.boundaryLimited`, `err.unloadedLimited` and `err.radiusLimited` are the final search's flags (see [`computePath`](#botpathfindercomputepathgoal-options)): all false means the goal is unreachable with this profile and with the entities, failed take-offs and forbidden cost volumes (the profile's, the goal's and its check's avoids) in the way at that moment. `err.result` is that search's result, with the partial path toward the closest point. |
+| `NoPath` | No route through the world the bot has loaded. Chunks it has not received count as blocked. `err.boundaryLimited`, `err.unloadedLimited` and `err.radiusLimited` are the final search's flags (see [`computePath`](#botpathfindercomputepathgoal-options)): all false means the goal is unreachable with this profile, the forbidden cost volumes (the profile's, the goal's and its check's avoids) as walls, and the entities and failed take-offs of that moment at their price. `err.result` is that search's result, with the partial path toward the closest point. |
 | `Timeout` | No path was found within `thinkTimeout`. |
 | `GoalChanged` | Another goal replaced this one, or `setGoal(null)` cleared it. A replacing goal stays. The same goal object installed again counts as another goal when either install gave `movements`, `costVolumes` or `checkPath`. |
 | `PathStopped` | The goal was stopped. `err.reason` says why. |
@@ -602,7 +611,8 @@ well under a millisecond for rooms and spheres.
 Limits:
 
 - Pad forbidden volumes by one cell. The planner checks the cells a body stands and moves in, not every edge of its
-  hitbox: a diagonal step can brush a forbidden corner cell by up to 0.3 blocks, and a vanilla jump's head rises about
+  hitbox: a diagonal step past a forbidden corner cell can bring the body up to about 0.37 blocks into that cell (the
+  most measured, on both axes), and a vanilla jump's head rises about
   0.05 blocks into the third cell above its feet (more from a fence top).
 - The worker's search for physics-checked hops (`allowParkourPhysics`, part of the `parkour` preset) is off while a
   volume paints a non-zero cell in the search's box, since those flights are not checked against the volumes. Planner

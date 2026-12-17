@@ -94,8 +94,8 @@ export interface ComputedPathResult {
   boundaryLimited: boolean
   /** The search touched a chunk next to an unloaded column, whose cells count as blocked. */
   unloadedLimited: boolean
-  /** Moves were pruned by `searchRadius`. All three false on a noPath: unreachable now (entities, take-off bans and
-   * forbidden cost volumes count as walls). */
+  /** Moves were pruned by `searchRadius`. All three false on a noPath: unreachable now (forbidden cost volumes
+   * are walls; entities and take-off bans are priced as they are now). */
   radiusLimited: boolean
 }
 
@@ -3235,11 +3235,20 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     }
 
 
+    /** goto's plan for the call it makes through pf.setGoal, so wrappers of setGoal see goto's goals. */
+    let handoff: GoalPlan | null = null
+    /** Plans setGoal took from a goto. */
+    const tookPlans = new WeakSet<GoalPlan>()
+
     pf.setGoal = (goal: Goal | null, dynamic = false) => {
       refuseInRoute('setGoal')
-      // A bad profile list is refused before the goal changes; every search checks it again.
-      if (goal !== null) normalizeVolumes(baseMovements.costVolumes as CostVolumes | undefined)
-      installGoal(goal, dynamic, null)
+      // Only goto's own goal takes its plan, once: a wrapper's other goal or a re-entrant setGoal gets none.
+      const plan = handoff !== null && handoff.goal === goal ? handoff : null
+      handoff = null
+      // A bad profile list is refused before the goal changes; every search checks it again. goto checked its own.
+      if (goal !== null && plan === null) normalizeVolumes(baseMovements.costVolumes as CostVolumes | undefined)
+      if (plan !== null) tookPlans.add(plan)
+      installGoal(goal, dynamic, plan)
     }
 
     /** Makes `next` the running plan; the effective profile follows it. */
@@ -3608,14 +3617,18 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         volumeFailers.add(volumesFailed)
         if (checkPath !== undefined) pathRejecters.add(pathRejected)
         signal?.addEventListener('abort', onAbort, { once: true })
+        // Through the public setGoal, as before plans: a wrapper sees (or swallows) the goal; the original takes the plan.
+        handoff = plan
         try {
-          refuseInRoute('setGoal')
-          installGoal(goal, false, plan)
+          ;(pf.setGoal as (g: Goal | null, dynamic?: boolean) => void)(goal)
         } catch (error) {
           // A throwing callback (goal_updated, the profile's, the goal's) must not leave a rejected goal running.
-          const owned = owns()
+          // A wrapper that throws before calling through installed nothing of this goto's.
+          const owned = tookPlans.has(plan) && owns()
           cleanup(error as Error)
           if (owned) internalStop()
+        } finally {
+          handoff = null
         }
       })
     }
