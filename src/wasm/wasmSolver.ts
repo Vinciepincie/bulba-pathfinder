@@ -2,6 +2,7 @@
 // Snapshot and dig inputs stay resident by content key; epoch stamps avoid clearing search arrays.
 import type { GoalDescriptor, MovementsConfig, RawPathNode, DigData, SnapshotMeta } from '../types.js'
 import type { RawSolveResult } from '../solver.js'
+import type { RawReachResult, RawReachTarget } from '../reachEval.js'
 import { getParkourExtTable, serializeParkourTable } from '../parkourTable.js'
 import { J_RUN, J_LOW_RUN, J_CHAIN, ENVELOPE_SAFETY_MARGIN } from '../parkourEnvelope.js'
 
@@ -31,6 +32,9 @@ interface WasmExports {
   node_reached? (x: number, y: number, z: number): number
   vol_begin? (n: number): void
   vol_ptr? (): number
+  reach_init? (params: number): number
+  reach_run? (maxExpansions: number): number
+  reach_finalize? (status: number): number
 }
 
 const GOAL_KINDS: Record<string, number> = {
@@ -111,6 +115,8 @@ export interface WasmSolveOptions {
   sliceMs: number
   cancelFlag: Int32Array | null
   onPartial: (result: RawSolveResult) => void
+  /** Runs right after solve_init in place of the solve loop (solveReach); its return is the result. */
+  afterInit?: (startTime: number) => RawSolveResult
 }
 
 export class WasmSolver {
@@ -171,6 +177,120 @@ export class WasmSolver {
       this.extResident = false
       this.lastVolKey = null
       throw error
+    }
+  }
+
+  /**
+   * Many targets in one search (rust/src/reach.rs): one coordinate goal descriptor per target. The upload and
+   * solve_init are the solve's own; reach_init and reach_run replace the solve loop.
+   */
+  solveReach (
+    snap: WasmSnapshotInput,
+    cfg: MovementsConfig,
+    targets: ReadonlyArray<GoalDescriptor>,
+    start: { x: number, y: number, z: number },
+    dig: DigData | null,
+    opts: { timeout: number, exact: boolean, maxCost: number, cancelFlag: Int32Array | null }
+  ): RawReachResult {
+    const ex = this.exports
+    if (ex.reach_init === undefined || ex.reach_run === undefined || ex.reach_finalize === undefined) {
+      throw new Error('wasm core has no reach support')
+    }
+    if (targets.length === 0) throw new RangeError('no reach targets')
+    const specTarget: number[] = []
+    targets.forEach((d, t) => {
+      const s = flattenGoalSpecs(d)
+      if (s === null) throw new Error(`wasm solver does not support goal type ${d.type}`)
+      for (let k = 0; k < s.length; k++) specTarget.push(t)
+    })
+    if (specTarget.length > MAX_GOAL_SPECS) throw new RangeError(`${specTarget.length} goal specs, at most ${MAX_GOAL_SPECS}`)
+    const out: { r: RawReachResult | null } = { r: null }
+    this.solve(snap, cfg, { type: 'compositeAny', goals: targets.slice() }, start, dig, {
+      timeout: opts.timeout,
+      searchRadius: -1,
+      sliceMs: 1e9,
+      cancelFlag: opts.cancelFlag,
+      onPartial: () => {},
+      afterInit: (startTime) => {
+        out.r = this.runReach(targets.length, specTarget, startTime, opts)
+        return { status: 'noPath', cancelled: false, cost: 0, time: 0, visitedNodes: 0, generatedNodes: 0, path: [], touchedChunks: [], boundaryLimited: false }
+      }
+    })
+    if (out.r === null) throw new Error('wasm reach did not run')
+    return out.r
+  }
+
+  private runReach (
+    count: number,
+    specTarget: number[],
+    startTime: number,
+    opts: { timeout: number, exact: boolean, maxCost: number, cancelFlag: Int32Array | null }
+  ): RawReachResult {
+    const ex = this.exports
+    const size = 4 + 8 + 4 + 4 + 4 * specTarget.length
+    const ptr = ex.wasm_alloc(size)
+    try {
+      const view = new DataView(ex.memory.buffer)
+      let off = ptr
+      view.setInt32(off, opts.exact ? 1 : 0, true); off += 4
+      view.setFloat64(off, opts.maxCost >= 0 ? opts.maxCost : -1, true); off += 8
+      view.setInt32(off, count, true); off += 4
+      view.setInt32(off, specTarget.length, true); off += 4
+      for (const t of specTarget) { view.setInt32(off, t, true); off += 4 }
+      const rc = (ex.reach_init as (p: number) => number)(ptr)
+      if (rc !== 0) throw new Error(`wasm reach_init rejected the parameters (code ${rc})`)
+    } finally {
+      ex.wasm_free(ptr, size)
+    }
+    const run = ex.reach_run as (n: number) => number
+    // Checks come first: a query cancelled during the upload does no search.
+    for (;;) {
+      if (opts.cancelFlag !== null && Atomics.load(opts.cancelFlag, 0) !== 0) {
+        const r = this.readReach(2, startTime)
+        r.cancelled = true
+        return r
+      }
+      if (performance.now() - startTime > opts.timeout) return this.readReach(2, startTime)
+      if (run(2048) === 1) return this.readReach(0, startTime)
+    }
+  }
+
+  private readReach (status: number, startTime: number): RawReachResult {
+    const ex = this.exports
+    const len = (ex.reach_finalize as (s: number) => number)(status)
+    const view = new DataView(ex.memory.buffer, ex.result_ptr(), len)
+    let off = 0
+    const statusByte = view.getUint8(off); off += 1
+    const limits = view.getUint8(off); off += 1
+    const visitedNodes = view.getUint32(off, true); off += 4
+    const generatedNodes = view.getUint32(off, true); off += 4
+    const chunkCount = view.getUint32(off, true); off += 4
+    const touchedChunks: Array<[number, number]> = []
+    for (let i = 0; i < chunkCount; i++) {
+      touchedChunks.push([view.getInt32(off, true), view.getInt32(off + 4, true)])
+      off += 8
+    }
+    const n = view.getUint32(off, true); off += 4
+    const targets: RawReachTarget[] = []
+    for (let t = 0; t < n; t++) {
+      const reached = view.getUint8(off) !== 0
+      const cost = view.getFloat64(off + 1, true)
+      const x = view.getInt32(off + 9, true)
+      const y = view.getInt32(off + 13, true)
+      const z = view.getInt32(off + 17, true)
+      off += 21
+      targets.push({ reached, cost, x, y, z })
+    }
+    return {
+      status: (['complete', 'partial', 'timeout'] as const)[statusByte] ?? 'timeout',
+      cancelled: false,
+      time: performance.now() - startTime,
+      visitedNodes,
+      generatedNodes,
+      touchedChunks,
+      boundaryLimited: (limits & 1) !== 0,
+      costLimited: (limits & 2) !== 0,
+      targets
     }
   }
 
@@ -343,6 +463,7 @@ export class WasmSolver {
         throw new Error(`wasm solve_init rejected the parameters (code ${rc})`)
       }
       if (timing) initMs = performance.now() - initT0
+      if (opts.afterInit !== undefined) return opts.afterInit(startTime)
       const done = (status: number): RawSolveResult => {
         const runT1 = timing ? performance.now() : 0
         const r = this.readResult(status, startTime)

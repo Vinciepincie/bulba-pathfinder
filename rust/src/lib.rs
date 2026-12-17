@@ -27,6 +27,8 @@ use core::f64::consts::SQRT_2;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+mod reach;
+
 // ── LutFlags (must match src/types.ts) ─────────────────────────────────────
 const SAFE: u8 = 1;
 const PHYSICAL: u8 = 2;
