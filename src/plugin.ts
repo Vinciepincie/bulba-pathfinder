@@ -215,6 +215,8 @@ const SKIP_AHEAD = process.env.PF_SKIP_AHEAD !== '0'
 const SKIP_TRIES = 3
 /** How far ahead of a back-off step the volume gate looks (blocks). */
 const BACK_PROBE = 0.35
+/** Body height a soft replan's new grid checks the kept path with: feet to y + 2, a jump's headroom. */
+const PREFIX_HEADROOM = 3
 /** Enables live flights past a neo's landing to the following node. */
 const SKIP_NEO = process.env.PF_SKIP_NEO !== '0'
 /** Enables direct flights past walk nodes when they beat the planned approach. */
@@ -848,8 +850,6 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let pendingStop: PathStopReason | null = null
     /** pendingStop as the failed goto set it: the death handler clears pendingStop, a goal kept past death gets it back. */
     let failedStop: PathStopReason | null = null
-    /** What a volume function threw, for the stop it still owes in the air. */
-    let failedCause: unknown
     /** Each running goto's settle on a volume failure (it checks that it still owns the goal). */
     const volumeFailers = new Set<(cause: unknown) => void>()
     /** Last server correction; clicks from a rejected position must wait for the correction window. */
@@ -1937,22 +1937,36 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       return grid !== null ? { data: grid.data, meta: snapshot.meta } : null
     }
 
-    /** A soft replan's new grid: the kept prefix ends before its first move into a newly forbidden cell. A committed
-     * flight keeps its landing; a grounded body with nothing left stops until the new path. */
+    /** A soft replan's new grid: the kept prefix ends before its first move into a newly forbidden cell (feet to y + 2,
+     * a jump's headroom). A committed flight keeps its landing; with nothing left the body stops until the new path. */
     function keepPrefixOut (vol: VolumeView): void {
       if (deepHeld()) return
-      const airborne = (bot.entity as { onGround?: boolean }).onGround !== true
-      let from: { x: number, y: number, z: number } = airborne ? path[0] : bot.entity.position
-      let i = airborne ? 1 : 0
-      for (; i < path.length; i++) {
-        if (chordTouches(vol.data, vol.meta, from, path[i], 0.3, 1.8, true)) break
+      const touches = (a: { x: number, y: number, z: number }, b: { x: number, y: number, z: number }): boolean =>
+        chordTouches(vol.data, vol.meta, a, b, 0.3, PREFIX_HEADROOM, true)
+      const grounded = (bot.entity as { onGround?: boolean }).onGround === true
+      // As in handleDriveResult: a parkour flight or a fired program owns its landing.
+      const committed = !grounded && ((path[0] as { parkour?: boolean }).parkour === true ||
+        (progNode === path[0] && progPhase === 1 && progFired))
+      let from: { x: number, y: number, z: number } = committed ? path[0] : bot.entity.position
+      let i = committed ? 1 : 0
+      // An unfired skip puts its removed nodes back when it fails: those must be clear too.
+      let restoreBlocked = false
+      if (!committed && skip !== null && path[0] === skip.target && !progFired) {
+        let back: { x: number, y: number, z: number } = bot.entity.position
+        for (const n of skip.removed) {
+          if (touches(back, n)) restoreBlocked = true
+          back = n
+        }
+      }
+      for (; !restoreBlocked && i < path.length; i++) {
+        if (touches(from, path[i])) break
         from = path[i]
       }
       pathVol = vol
-      if (i >= path.length) return
-      path.length = i
+      if (!restoreBlocked && i >= path.length) return
+      path.length = restoreBlocked ? 0 : i
       if (cutTarget !== null && !path.includes(cutTarget)) cutTarget = null
-      if (i === 0) fullStop()
+      if (path.length === 0) fullStop()
     }
 
     /** A solve's setup and the main thread's first slice are search work: a callback of theirs opens no route. */
@@ -1990,7 +2004,6 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         if (!bodySupported()) {
           // In the air the goal ends once it lands, like any failed goto; no further search runs for it.
           pendingStop = failedStop = 'volumes_failed'
-          failedCause = error
           return
         }
         stopReason = 'volumes_failed'
@@ -2401,7 +2414,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         let k = minI
         while (k > 0 && chordTouches(vol.data, vol.meta, from, thePath[k])) k--
         minI = k
-        if (chordTouches(vol.data, vol.meta, from, thePath[0])) return false
+        if (k === 0 && chordTouches(vol.data, vol.meta, from, thePath[0])) return false
       }
       thePath.splice(0, minI)
       return true
@@ -2886,7 +2899,6 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const reason = stopReason
       const cause = stopCause
       stopCause = undefined
-      failedCause = undefined
       solveVol = null
       pathVol = null
       volCache = null
@@ -3773,8 +3785,9 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       // A corner-cut chord is intentionally off-node, so small corrections retain it.
       const nearCut = cutTarget !== null && prevTickPos !== null &&
         bot.entity.position.distanceTo(prevTickPos) <= CUT_LAG_NEAR
-      // A body that reaches no node without crossing a volume replans from where it is.
-      if (nearCut || (isPositionNearPath(at, path) && pathFromPlayer(path))) {
+      // A body that reaches no node without crossing a volume (a forbidden one, even from inside one) replans from there.
+      if (nearCut || (isPositionNearPath(at, path) && pathFromPlayer(path) &&
+          !(pathVol !== null && chordTouches(pathVol.data, pathVol.meta, bot.entity.position, path[0], 0.3, 1.8, true)))) {
         // Repeated corrections can mask a geometry wedge indefinitely.
         // Stop extending progress grace once the last actual arrival is too old.
         if (performance.now() - lastNodeArrival < FORCED_MOVE_GRACE_MS) {
@@ -4006,7 +4019,6 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     function checkPendingStop (): void {
       if (pendingStop === null || stopPathing || !bodySupported()) return
       stopReason = pendingStop
-      if (pendingStop === 'volumes_failed') stopCause = failedCause
       pendingStop = null
       failedStop = null
       stopPathing = true
@@ -4134,7 +4146,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         lastNodeTime = performance.now()
         if (stateGoal && stateMovements) {
           const fp = bot.entity.position.floored()
-          if (stateGoal.isEnd(fp) || (!dynamicGoal && liftedEnd(fp, stateGoal))) {
+          // A goal whose volumes failed in the air ends with that stop, not an arrival.
+          if (pendingStop !== 'volumes_failed' && (stateGoal.isEnd(fp) || (!dynamicGoal && liftedEnd(fp, stateGoal)))) {
             if (!dynamicGoal) {
               cancelActiveSolve()
               // Settle first: a listener may set the next goal, and that one must survive.
@@ -4471,7 +4484,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           if (execTraceFile !== null) takeoffNote = `pathend${(bot.entity as { onGround?: boolean }).onGround === true ? '' : ':air'}`
           /** An arrived goal's own profile: its stop brakes with it after the plan ended. */
           let stopWith: Movements | undefined
-          if (!dynamicGoal && stateGoal && (stateGoal.isEnd(p.floored()) || stateGoal.isEnd(p.floored().offset(0, 1, 0)))) {
+          if (!dynamicGoal && stateGoal && pendingStop !== 'volumes_failed' &&
+              (stateGoal.isEnd(p.floored()) || stateGoal.isEnd(p.floored().offset(0, 1, 0)))) {
             // Cancel the pending soft replan so its late result cannot install a path after the goal clears.
             cancelActiveSolve()
             const reached = stateGoal
@@ -6248,14 +6262,15 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         physics.gaitLandRetire = stateMovements.allowLandingRetire
         neoAhead()
         const drive = physics.gaitDrive(gatePath)
-        kernelLed = drive.kind !== 'none'
+        // A hop's body rises past the planned cells (head to y + 3.05): near a volume the plain gates drive instead,
+        // since the kernel hops only when no run schedule reaches.
+        kernelLed = drive.kind !== 'none' &&
+          !(drive.kind === 'hop' && pathVol !== null && hopTouches(pathVol.data, pathVol.meta, p, gatePath))
         if (kernelLed && (trySkip(drive, gatePath) || trySkipWalk(gatePath))) return
         if (kernelLed) {
-          // A hop's body rises past the planned cells (head to y + 3.05): near a volume the run schedule goes instead.
-          const hopRefused = drive.kind === 'hop' && pathVol !== null && hopTouches(pathVol.data, pathVol.meta, p, gatePath)
-          hopHold = drive.kind === 'hop' && !hopRefused
+          hopHold = drive.kind === 'hop'
           kernelHop = hopHold
-          if (drive.flight !== null && !hopRefused) {
+          if (drive.flight !== null) {
             khopFlight = drive.flight
             khopTick = 0
             khopStrafe = drive.strafe

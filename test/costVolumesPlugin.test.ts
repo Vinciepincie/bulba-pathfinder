@@ -17,7 +17,7 @@ import type { WorkerSolveHandle } from '../src/worker/host.js'
 import { VoxelWorld, STONE, AIR, applyProfile } from './helpers/voxelWorld.js'
 import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
 import type { DriveableBot } from './helpers/fakeBot.js'
-import { rasterizeVolumes, skipTouches } from '../src/volumes.js'
+import { rasterizeVolumes, skipTouches, hopTouches } from '../src/volumes.js'
 import type { CostVolume } from '../src/volumes.js'
 import type { InvalidCostVolumeError, Pathfinder, PathStoppedError } from '../src/api.js'
 import type { NoPathDump, PathfinderOptions, PhysicsLike } from '../src/types.js'
@@ -637,10 +637,14 @@ describe('cost volumes in the plugin', function () {
     const target = { position: new Vec3(9.5, -3, 0.5) }
     const boom = new Error('tracker down')
     let failing = false
+    let failedCalls = 0
     let err: PathStoppedError | null = null
     pf.goto(new GoalFollow(target as never, 1), {
       costVolumes: () => {
-        if (failing) throw boom
+        if (failing) {
+          failedCalls++
+          throw boom
+        }
         return []
       }
     }).catch((e: PathStoppedError) => { err = e })
@@ -662,8 +666,22 @@ describe('cost volumes in the plugin', function () {
     expect((err as PathStoppedError | null)?.cause).to.equal(boom)
     expect(rejectedInAir, 'rejected before landing').to.equal(true)
     expect(goalInAir, 'the goal ran on in the air').to.equal(true)
+    expect(failedCalls, 'no search after the failure').to.equal(1)
     expect(stops).to.deep.equal([{ reason: 'volumes_failed', onGround: true }])
     expect(pf.goal).to.equal(null)
+  })
+
+  it('a goal whose volumes failed in the air is not reached on the way down: it stops on landing', async () => {
+    const { bot, pf } = setup(floor(), { logger: { warn: () => {} } }, {}, new Vec3(0.5, 5, 0.5))
+    bot.entity.onGround = false
+    const events: string[] = []
+    bot.on('goal_reached', (() => { events.push('goal_reached') }) as never)
+    bot.on('path_stop', ((reason: string) => { events.push(`path_stop:${reason}:${String(bot.entity.onGround)}`) }) as never)
+    const r = await drive(bot, pf.goto(new GoalBlock(0, 2, 0), { costVolumes: () => { throw new Error('boom') } }))
+    expect((r.error as PathStoppedError).reason).to.equal('volumes_failed')
+    await ticks(bot, 40)
+    expect(bot.entity.position.y).to.equal(0)
+    expect(events).to.deep.equal(['path_stop:volumes_failed:true'])
   })
 
   it('a path_stop listener that installs a recovery goal leaves goto its volumes_failed', async () => {
@@ -675,6 +693,120 @@ describe('cost volumes in the plugin', function () {
     expect((r.error as PathStoppedError).reason).to.equal('volumes_failed')
     expect((r.error as PathStoppedError).cause).to.equal(boom)
     expect(pf.goal).to.equal(recovery)
+  })
+
+  it('a late path is trimmed to the nearest node the body reaches clear of the volumes, not rewound', async () => {
+    // The body moved off the line while the search ran; walking back to the first node would cross the cell.
+    const cell: Cells = { x0: 3, x1: 3, y0: 0, y1: 1, z0: 1, z1: 1 }
+    const worker = fakeWorker(6)
+    try {
+      const { bot, pf } = setup(floor(), { useWorkerThreads: true })
+      const run = pf.goto(new GoalBlock(9, 0, 0), { costVolumes: [forbidden(cell)] })
+      let entered = false
+      let moved = false
+      const out = await drive(bot, run, () => {
+        if (!moved) {
+          moved = true
+          bot.entity.position = new Vec3(4.5, 0, 1.6)
+        }
+        worker.tick()
+        if (centreIn(cell, bot.entity.position, DEPTH)) entered = true
+      })
+      expect(out.resolved, String(out.error)).to.equal(true)
+      expect(entered).to.equal(false)
+    } finally {
+      worker.restore()
+    }
+  })
+
+  it('a forced move that leaves the next node behind a forbidden cell replans from the body', async () => {
+    const { bot, pf } = setup(floor(), {}, shortcuts)
+    pf.enablePathShortcut = true
+    const resets: string[] = []
+    bot.on('path_reset', ((reason: string) => { resets.push(reason) }) as never)
+    const run = pf.goto(new GoalBlock(9, 0, 0), { costVolumes: [{ cost: 'forbidden', cells: [{ x: 9, y: 0, z: -1 }] }] })
+    let forced = false
+    const out = await drive(bot, run, () => {
+      if (!forced && bot.entity.position.x > 6) {
+        forced = true
+        bot.entity.position = new Vec3(8.6, 0, -0.9)
+        bot.emit('forcedMove' as never)
+      }
+    })
+    expect(out.resolved, String(out.error)).to.equal(true)
+    expect(forced).to.equal(true)
+    expect(resets).to.include('forced_move')
+  })
+
+  it('hopTouches: a long first leg counts up to the reach, not just the body\'s cell', () => {
+    const meta = { x0: -8, y0: -4, z0: -8, w: 24, h: 12, l: 24 }
+    const grid = (rasterizeVolumes(meta, [{ cost: 1, cells: [{ x: 2, y: 2, z: 0 }] }]) as { data: Uint16Array }).data
+    const body = { x: 0.5, y: 0, z: 0.5 }
+    expect(hopTouches(grid, meta, body, [{ x: 9.5, y: 0, z: 0.5 }])).to.equal(true)
+    expect(hopTouches(grid, meta, body, [{ x: 0.5, y: 0, z: 9.5 }]), 'another way').to.equal(false)
+    expect(hopTouches(grid, meta, { x: 8.5, y: 0, z: 0.5 }, [{ x: 9.5, y: 0, z: 0.5 }]), 'past it').to.equal(false)
+  })
+
+  it('a soft replan in the air: a hop toward a far shortcut node does not carry the walk into new forbidden cells', async () => {
+    const worker = fakeWorker(14)
+    try {
+      const { bot, pf } = setup(floor(), { useWorkerThreads: true }, { ...shortcuts, sprintHopBetter: () => true })
+      pf.enablePathShortcut = true
+      pf.movements.allowSprintHop = true
+      const target = { position: new Vec3(9.5, 0, 0.5) }
+      let walled = false
+      const run = pf.goto(new GoalFollow(target as never, 1), { costVolumes: () => walled ? [forbidden(WALL)] : [] })
+      run.catch(() => {})
+      let entered = false
+      let airborneReplan = false
+      await ticks(bot, 300, () => {
+        if (!walled && !bot.entity.onGround && bot.entity.position.x > 1) {
+          walled = true
+          airborneReplan = true
+          target.position = new Vec3(13.5, 0, 0.5)
+        }
+        worker.tick()
+        if (walled && centreIn(WALL, bot.entity.position, DEPTH)) entered = true
+      })
+      expect(airborneReplan, 'the replan came in the air').to.equal(true)
+      expect(entered).to.equal(false)
+      pf.stop()
+    } finally {
+      worker.restore()
+    }
+  })
+
+  it('a soft replan that forbids the headroom over the kept path (y + 2) stops the walk short of it', async () => {
+    const roof: Cells = { x0: 3, x1: 5, y0: 2, y1: 2, z0: -3, z1: 3 }
+    const worker = fakeWorker(14)
+    try {
+      const { bot, pf } = setup(floor(), { useWorkerThreads: true })
+      const target = { position: new Vec3(9.5, 0, 0.5) }
+      let walled = false
+      let walledAt = -1
+      let answeredAt = -1
+      const run = pf.goto(new GoalFollow(target as never, 1), { costVolumes: () => walled ? [forbidden(roof)] : [] })
+      run.catch(() => {})
+      const under: number[] = []
+      bot.on('path_update', ((r: ComputedPathResult) => { if (walled && answeredAt < 0 && r.status === 'success') answeredAt = tick }) as never)
+      let tick = 0
+      await ticks(bot, 60, i => {
+        tick = i
+        if (i === 18) {
+          walled = true
+          walledAt = i
+          target.position = new Vec3(13.5, 0, 0.5)
+        }
+        worker.tick()
+        const p = bot.entity.position
+        if (walled && answeredAt < 0 && p.x > roof.x0 - 0.3 + 1e-9) under.push(i)
+      })
+      expect(walledAt).to.equal(18)
+      expect(under, 'under the new roof before the new path').to.deep.equal([])
+      pf.stop()
+    } finally {
+      worker.restore()
+    }
   })
 
   describe('kernel gait gates beside a priced cell over the walk', () => {

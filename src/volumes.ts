@@ -396,7 +396,7 @@ export function skipTouches (grid: Uint16Array | null, meta: BoxMeta, body: XYZ,
 export const HOP_REACH = 5
 
 /**
- * Whether a non-zero cell lies near a hop along `nodes` from `body`: the box of the body's cell and the nodes within
+ * Whether a non-zero cell lies near a hop along `nodes` from `body`: the box of the body's cell and the path within
  * HOP_REACH, feet to two above (a hop's head reaches y + 3.05), grown by 1 aside. For the executor's hop gates.
  */
 export function hopTouches (grid: Uint16Array | null, meta: BoxMeta, body: XYZ, nodes: ReadonlyArray<XYZ>): boolean {
@@ -407,14 +407,26 @@ export function hopTouches (grid: Uint16Array | null, meta: BoxMeta, body: XYZ, 
   let x1 = x0
   let y1 = y0
   let z1 = z0
+  let prev: XYZ = body
   for (const n of nodes) {
-    if (Math.hypot(n.x - body.x, n.z - body.z) > HOP_REACH) break
-    x0 = Math.min(x0, Math.floor(n.x))
-    x1 = Math.max(x1, Math.floor(n.x))
-    y0 = Math.min(y0, Math.floor(n.y))
-    y1 = Math.max(y1, Math.floor(n.y))
-    z0 = Math.min(z0, Math.floor(n.z))
-    z1 = Math.max(z1, Math.floor(n.z))
+    // A node past the reach counts up to the reach along its segment (a long shortcut's first leg).
+    let q: XYZ = n
+    const far = Math.hypot(n.x - body.x, n.z - body.z) > HOP_REACH
+    if (far) {
+      const sx = n.x - prev.x
+      const sz = n.z - prev.z
+      const len = Math.hypot(sx, sz)
+      const t = len > 1e-9 ? Math.max(0, Math.min(1, (HOP_REACH - Math.hypot(prev.x - body.x, prev.z - body.z)) / len)) : 0
+      q = { x: prev.x + sx * t, y: prev.y + (n.y - prev.y) * t, z: prev.z + sz * t }
+    }
+    x0 = Math.min(x0, Math.floor(q.x))
+    x1 = Math.max(x1, Math.floor(q.x))
+    y0 = Math.min(y0, Math.floor(q.y))
+    y1 = Math.max(y1, Math.floor(q.y))
+    z0 = Math.min(z0, Math.floor(q.z))
+    z1 = Math.max(z1, Math.floor(q.z))
+    if (far) break
+    prev = n
   }
   return boxTouches(grid, meta, { x: x0 - 1, y: y0, z: z0 - 1 }, { x: x1 + 1, y: y1 + 2, z: z1 + 1 })
 }
