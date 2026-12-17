@@ -347,6 +347,26 @@ export function volumeCost (v: number): number {
   return v === VOL_FORBIDDEN ? Infinity : v / VOL_SCALE
 }
 
+/** Whether any cell from `min` to `max` (both included, floored) is non-zero. For executor skip gates. */
+export function boxTouches (grid: Uint16Array | null, meta: BoxMeta, min: XYZ, max: XYZ): boolean {
+  if (grid === null) return false
+  const ax = Math.max(Math.floor(Math.min(min.x, max.x)), meta.x0)
+  const bx = Math.min(Math.floor(Math.max(min.x, max.x)), meta.x0 + meta.w - 1)
+  const ay = Math.max(Math.floor(Math.min(min.y, max.y)), meta.y0)
+  const by = Math.min(Math.floor(Math.max(min.y, max.y)), meta.y0 + meta.h - 1)
+  const az = Math.max(Math.floor(Math.min(min.z, max.z)), meta.z0)
+  const bz = Math.min(Math.floor(Math.max(min.z, max.z)), meta.z0 + meta.l - 1)
+  for (let y = ay; y <= by; y++) {
+    for (let z = az; z <= bz; z++) {
+      const row = ((y - meta.y0) * meta.l + (z - meta.z0)) * meta.w - meta.x0
+      for (let x = ax; x <= bx; x++) {
+        if (grid[row + x] !== 0) return true
+      }
+    }
+  }
+  return false
+}
+
 /**
  * Whether a body (half-width, height) moving in a straight line from feet position `a` to `b`
  * touches any non-zero cell. For executor shortcuts and corner cuts.

@@ -1,6 +1,6 @@
 // Cost-volume rasterizer: shape cell sets, paint order, start softening, validation and keys.
 import { expect } from 'chai'
-import { rasterizeVolumes, normalizeVolumes, volumeAt, volumeCost, chordTouches, InvalidCostVolumeError } from '../src/volumes.js'
+import { rasterizeVolumes, normalizeVolumes, volumeAt, volumeCost, chordTouches, boxTouches, InvalidCostVolumeError } from '../src/volumes.js'
 import type { CostVolume, VolumeGrid } from '../src/volumes.js'
 import { VOL_FORBIDDEN, VOL_SCALE, VOL_MAX } from '../src/volumeGrid.js'
 
@@ -197,5 +197,18 @@ describe('cost volumes: rasterizer', () => {
     expect(chordTouches(g, META, { x: 0.5, y: -1, z: 2.5 }, { x: 4.5, y: -1, z: 2.5 })).to.equal(true)
     expect(chordTouches(g, META, { x: 0.5, y: 1, z: 2.5 }, { x: 4.5, y: 1, z: 2.5 })).to.equal(false)
     expect(chordTouches(null, META, { x: 0.5, y: 0, z: 0.5 }, { x: 4.5, y: 0, z: 4.5 })).to.equal(false)
+  })
+
+  it('boxTouches sees a non-zero cell inside inclusive, floored, clipped bounds', () => {
+    const g = rasterizeVolumes(META, [{ cost: 'forbidden', box: { min: { x: -3, y: 1, z: 2 }, max: { x: -3, y: 1, z: 2 } } }])!.data
+    expect(boxTouches(g, META, { x: -3, y: 1, z: 2 }, { x: -3, y: 1, z: 2 })).to.equal(true)
+    // Corners in either order, fractional coordinates floored.
+    expect(boxTouches(g, META, { x: -2.1, y: 1.9, z: 4 }, { x: -6, y: 0, z: 2.99 })).to.equal(true)
+    expect(boxTouches(g, META, { x: -2, y: 0, z: 0 }, { x: 4, y: 4, z: 4 })).to.equal(false)
+    expect(boxTouches(g, META, { x: -8, y: 2, z: -8 }, { x: 8, y: 4, z: 8 })).to.equal(false)
+    // Bounds past the snapshot box are clipped, not wrapped into other rows.
+    expect(boxTouches(g, META, { x: -100, y: -100, z: -100 }, { x: 100, y: 100, z: 100 })).to.equal(true)
+    expect(boxTouches(g, META, { x: 9, y: 1, z: 2 }, { x: 30, y: 1, z: 2 })).to.equal(false)
+    expect(boxTouches(null, META, { x: -8, y: -4, z: -8 }, { x: 8, y: 4, z: 8 })).to.equal(false)
   })
 })
