@@ -239,13 +239,17 @@ export interface GotoOptions {
   maxBestEffortLegs?: number
   /** Cancel the goal. `goto` rejects with the signal's reason and the bot stops. */
   signal?: AbortSignal
+  /** Plan and walk this goal with this profile, through replans, execution and fall recovery. The installed profile
+   * (`setMovements`) is left alone and drives again once the goal ends. A profile of another bot rejects with
+   * `InvalidMovements`. */
+  movements?: import('./movements.js').Movements
 }
 
 /** Options for `bot.pathfinder.computePath(goal, options)`. */
 export interface ComputePathOptions {
   /** Where the path starts (default: the bot's position). */
   from?: Vec3
-  /** The profile to plan with (default: the current one). */
+  /** The profile to plan with (default: the installed one, never a running goal's own). */
   movements?: import('./movements.js').Movements
   /** Search budget in ms (default: thinkTimeout). */
   timeout?: number

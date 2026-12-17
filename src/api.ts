@@ -71,6 +71,12 @@ export interface NoPathError extends Error {
   result: ComputedPathResult
 }
 
+/** `goto` was given a profile made for another bot, or something that is no profile. */
+export interface InvalidMovementsError extends TypeError {
+  name: 'InvalidMovements'
+  code: 'invalid_movements'
+}
+
 /** The step a route's program is on, read by pf on each route tick. */
 export interface RouteStepInfo {
   i: number
@@ -231,7 +237,10 @@ export interface MotionView {
 /** `bot.pathfinder`. */
 export interface Pathfinder {
   readonly goal: Goal | null
+  /** The installed default profile (`setMovements`). A goal's own profile from `goto` leaves it alone. */
   readonly movements: Movements
+  /** The profile in effect: the running goal's own (`goto(goal, { movements })`), else the default. */
+  readonly activeMovements: Movements
   readonly actions: ActionTable
   readonly motion: MotionView
 
@@ -259,10 +268,12 @@ export interface Pathfinder {
   /** Fall recovery: report unplanned falls, or also steer and use a breaker. Change its fields. */
   readonly fallRecovery: FallRecoveryOptions
 
-  /** Walk to a goal. Rejects with `NoPath`, `Timeout`, `GoalChanged` or `PathStopped`, or the signal's reason. */
+  /** Walk to a goal. Rejects with `NoPath`, `Timeout`, `GoalChanged`, `PathStopped` or `InvalidMovements`, or the
+   * signal's reason. */
   goto: (goal: Goal, options?: GotoOptions) => Promise<void>
   /** Set a goal without waiting for it. A dynamic goal is followed as it moves. */
   setGoal: (goal: Goal | null, dynamic?: boolean) => void
+  /** Install the default profile. During a goal with its own profile only the default changes, for later goals. */
   setMovements: (movements: Movements) => void
   /** Stop within a tick. A goal in flight lands first. With a route open, aborts the route instead (see followRoute). */
   stop: () => void
@@ -282,7 +293,8 @@ export interface Pathfinder {
    */
   followRoute: <T extends RouteRunResult>(host: RouteHost<T>, options?: FollowRouteOptions) => Promise<T>
 
-  /** Plan on the worker without moving the bot or touching the current goal. */
+  /** Plan on the worker without moving the bot or touching the current goal. Plans with the default profile unless
+   * `options.movements` is given, never with a running goal's own. */
   computePath: (goal: Goal, options?: ComputePathOptions) => Promise<ComputedPathResult>
   /** Plan synchronously on this thread. Prefer `computePath`, which searches on the worker when it can. */
   getPathTo: (movements: Movements, goal: Goal, timeout?: number) => ComputedPathResult
