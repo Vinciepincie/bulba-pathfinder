@@ -374,6 +374,36 @@ describe('cost volumes in the plugin', function () {
     expect((await drive(bot, b as unknown as Promise<void>)).resolved).to.equal(true)
   })
 
+  it('a volume function that sets a profile on every call: each search uses it, and searches still run', async () => {
+    const { bot, pf } = setup(floor())
+    const walled = applyProfile(new Movements(bot as never) as never) as unknown as Movements
+    walled.costVolumes = [forbidden(WALL)]
+    const r = await walk(bot, pf.goto(new GoalBlock(9, 0, 0), {
+      costVolumes: () => {
+        pf.setMovements(walled)
+        return []
+      }
+    }), WALL)
+    expect(r.resolved, String(r.error)).to.equal(true)
+    expect(r.entered).to.equal(false)
+  })
+
+  it('a profile whose costVolumes is null plans as with none', async () => {
+    const { bot, pf } = setup(floor())
+    ;(pf.movements as unknown as { costVolumes: null }).costVolumes = null
+    expect((await drive(bot, pf.goto(new GoalBlock(9, 0, 0)))).resolved).to.equal(true)
+    expect((await pf.computePath(new GoalBlock(0, 0, 6))).status).to.equal('success')
+  })
+
+  it('a bot starting inside a priced box walks on through it to its goal', async () => {
+    const { bot, pf } = setup(floor(), {}, shortcuts)
+    pf.enablePathShortcut = true
+    const around: Cells = { x0: -3, x1: 3, y0: 0, y1: 1, z0: -3, z1: 3 }
+    const r = await drive(bot, pf.goto(new GoalBlock(9, 0, 0), { costVolumes: [priced(around, 3)] }))
+    expect(r.resolved, String(r.error)).to.equal(true)
+    expect(bot.entity.position.floored().toString()).to.equal(new Vec3(9, 0, 0).toString())
+  })
+
   it('a volume function that swaps the profile: the search runs again with the new profile\'s volumes', async () => {
     const { bot, pf } = setup(floor())
     const walled = applyProfile(new Movements(bot as never) as never) as unknown as Movements

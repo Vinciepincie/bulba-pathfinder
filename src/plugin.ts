@@ -16,7 +16,7 @@ import type { RawSolveResult } from './solver.js'
 import { GoalAdapter } from './goalAdapter.js'
 import { checkMovements, makeGoalPlan } from './goalPlan.js'
 import type { GoalPlan } from './goalPlan.js'
-import { InvalidCostVolumeError, normalizeVolumes, rasterizeVolumes, chordTouches, skipTouches } from './volumes.js'
+import { InvalidCostVolumeError, normalizeVolumes, rasterizeVolumes, chordTouches, skipTouches, volumeAt } from './volumes.js'
 import type { CostVolume, CostVolumes, VolumeGrid } from './volumes.js'
 import { getLut } from './lut.js'
 import type { BlockLut } from './lut.js'
@@ -1880,10 +1880,12 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     function driveVolumeList (): CostVolume[] {
       const plan = activePlan
       const own = plan?.costVolumes
-      const profile = stateMovements.costVolumes as CostVolumes | undefined
-      if ((profile === undefined || profile.length === 0) && own === undefined && (plan === null || plan.avoid.length === 0)) return []
+      const goal = own !== undefined ? volumeArray(typeof own === 'function' ? own() : own) : []
+      // Read after the function: a profile it installed (setMovements) is the one this solve uses.
+      const profile = stateMovements.costVolumes as CostVolumes | null | undefined
+      if ((profile == null || profile.length === 0) && goal.length === 0 && (plan === null || plan.avoid.length === 0)) return []
       const list = normalizeVolumes(profile)
-      if (own !== undefined) list.push(...volumeArray(typeof own === 'function' ? own() : own))
+      list.push(...goal)
       if (plan !== null) list.push(...plan.avoid)
       return list
     }
@@ -1896,8 +1898,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
 
     /** Whether the running goal plans with any volume (a function counts, whatever it returns). */
     function goalHasVolumes (): boolean {
-      const profile = stateMovements.costVolumes as CostVolumes | undefined
-      if (profile !== undefined && profile.length > 0) return true
+      const profile = stateMovements.costVolumes as CostVolumes | null | undefined
+      if (profile != null && profile.length > 0) return true
       const plan = activePlan
       if (plan === null) return false
       const own = plan.costVolumes
@@ -1948,8 +1950,6 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       let volList: CostVolume[]
       const goalBefore = stateGoal
       const planBefore = activePlan
-      const genBefore = solveGeneration
-      const movementsBefore = stateMovements
       const stopBefore = stopPathing
       try {
         volList = driveVolumeList()
@@ -1963,9 +1963,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         internalStop()
         return
       }
-      // The function replaced, stopped or reset the goal, or changed the profile: the next tick searches afresh.
-      if (stateGoal !== goalBefore || activePlan !== planBefore || stateGoal === null || solveGeneration !== genBefore ||
-          stateMovements !== movementsBefore || (stopPathing && !stopBefore)) return
+      // The function replaced or stopped the goal: the next tick handles it. A reset or a new profile just solves now.
+      if (stateGoal !== goalBefore || activePlan !== planBefore || stateGoal === null || (stopPathing && !stopBefore)) return
 
       const generation = ++solveGeneration
       const startPos = bot.entity.position
@@ -2359,7 +2358,13 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         const d12 = n1.distanceSquared(n2)
         minI += d12 > d2 || reached ? 1 : 0
       }
-      while (vol !== null && minI > 0 && chordTouches(vol.data, vol.meta, from, thePath[minI])) minI--
+      if (vol !== null && minI > 0 && volumeAt(vol.data, vol.meta, Math.floor(from.x), Math.floor(from.y), Math.floor(from.z)) === 0 &&
+          volumeAt(vol.data, vol.meta, Math.floor(from.x), Math.floor(from.y) + 1, Math.floor(from.z)) === 0) {
+        // From outside every volume, the furthest node reachable without crossing one; none: as before.
+        let k = minI
+        while (k > 0 && chordTouches(vol.data, vol.meta, from, thePath[k])) k--
+        if (!chordTouches(vol.data, vol.meta, from, thePath[k])) minI = k
+      }
       thePath.splice(0, minI)
     }
 
