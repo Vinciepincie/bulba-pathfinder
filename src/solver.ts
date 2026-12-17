@@ -536,6 +536,13 @@ export class Solver {
       this.finalReach = r
       return r
     }
+    // Checked on entry as wasm's batch loop does: a short search must not outrun a cancel or a spent budget.
+    if (this.cancelFlag !== null && Atomics.load(this.cancelFlag, 0) !== 0) {
+      const r = this.reachResult(reach, 'timeout')
+      r.cancelled = true
+      return finish(r)
+    }
+    if (performance.now() - this.startTime > this.timeout) return finish(this.reachResult(reach, 'timeout'))
     if (this.startIdx < 0) return finish(this.reachResult(reach, 'complete'))
     const computeStart = performance.now()
     const heap = this.heap

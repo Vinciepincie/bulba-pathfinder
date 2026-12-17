@@ -295,4 +295,43 @@ describe('reachable cores', function () {
     expect([w.status, w.cancelled]).to.deep.equal(['timeout', true])
     expect(w.targets.every(t => !t.reached)).to.equal(true)
   })
+
+  it('a set cancel flag or a spent budget stops both cores before the first pop, a start target too', () => {
+    const world = genWorld(9901)
+    const s = setup(world)
+    const goals = [new GoalBlock(1, 1, 1), new GoalBlock(2, 1, 1)]
+    const start = { x: 1, y: 1, z: 1 }
+    for (const mode of ['cancel', 'timeout'] as const) {
+      const flag = new Int32Array(new SharedArrayBuffer(4))
+      if (mode === 'cancel') Atomics.store(flag, 0, 1)
+      const timeout = mode === 'cancel' ? 60000 : 0
+      const ev = new ReachEvaluator(goals.map(g => targetLeaves(g, serializeGoal(g), null)))
+      const js = new Solver(s.snap, s.movements.toConfig(), ev, start, { timeout, searchRadius: -1, cancelFlag: flag }).computeReach(1e9)
+      const w = wasm!.solveReach(wasmInput(s.snap), s.movements.toConfig(), goals.map(g => serializeGoal(g)!), start, null,
+        { timeout, exact: false, maxCost: -1, cancelFlag: flag })
+      for (const [name, r] of [['js', js], ['wasm', w]] as const) {
+        expect([r.status, r.cancelled, r.visitedNodes, r.targets.map(t => t.reached)], `${name} ${mode}`)
+          .to.deep.equal(['timeout', mode === 'cancel', 0, [false, false]])
+      }
+    }
+  })
+
+  it('a target sealed inside a closed room is unreached with no limit flag on either core', () => {
+    const world = new VoxelWorld({ x0: -4, y0: -2, z0: -4, x1: 22, y1: 10, z1: 14 })
+    world.fill(-4, -1, -4, 22, -1, 14, STONE)
+    // A room with walls and a roof well inside the box, and a sealed pen in it.
+    world.fill(-1, 0, -1, 19, 6, 11, STONE)
+    world.fill(0, 0, 0, 18, 5, 10, AIR)
+    world.fill(13, 0, 3, 17, 3, 7, STONE)
+    world.fill(14, 0, 4, 16, 2, 6, AIR)
+    const s = setup(world)
+    const goals = [new GoalBlock(15, 0, 5), new GoalBlock(8, 0, 8)]
+    for (const exact of [false, true]) {
+      const r = reachJs(s, goals, { x: 1, y: 0, z: 1 }, { exact })
+      expect([r.status, r.boundaryLimited, r.costLimited, r.targets.map(t => t.reached)]).to.deep.equal(['complete', false, false, [false, true]])
+      assertSame(r, reachWasm(wasm!, s, goals, { x: 1, y: 0, z: 1 }, { exact }), `exact ${String(exact)}`)
+    }
+    const probe = probeJs(s, goals[0], { x: 1, y: 0, z: 1 })
+    expect([probe.status, probe.boundaryLimited]).to.deep.equal(['noPath', false])
+  })
 })
