@@ -422,7 +422,7 @@ Set the movement flags of a preset, and return the `Movements`. Other settings a
 | `canDig` | `false` | Paths may break blocks, with the best tool. |
 | `allowSprinting` | `true` | Sprint where it is safe. |
 | `allowParkour` | `true` | Basic gap jumps. |
-| `canOpenDoors` | `false` | Paths may go through doors and fence gates, opening them. |
+| `canOpenDoors` | `false` | Paths may go through doors and fence gates, opening them. The profile's `doors` and `openable` hold every wooden and copper door and every fence gate the bot's Minecraft version has, so newer families such as cherry, bamboo and pale oak are included. Iron doors need redstone and stay walls. Trapdoors are never opened as a path step. |
 | `maxDropDown` | `4` | Longest drop a path may choose, unless it lands in water. As in mineflayer-pathfinder, a walk-off counts down to the block it lands on, so `4` means falling 3 blocks. A jump counts from feet to feet, so `4` allows landing 4 lower. Only the `parkour` preset's physics-checked jumps are bounded by fall damage instead. |
 | `infiniteLiquidDropdownDistance` | `true` | Any drop into water is fine. |
 | `maxClutchDropDown` | `0` | Deepest drop a path may plan with a water bucket, placed just before landing. Needs `fallRecovery.mode = 'recover'` and a usable bucket, and never in the Nether. See [Planned clutch drops](#planned-clutch-drops). |
@@ -490,7 +490,8 @@ What each checks:
 
 `place` prefers a support it can reach and see. For a shulker box it also skips supports whose opposite side is
 blocked, so the box can still open: `requireOpenable` turns this on or off for any block. Items that place a block of
-another name, such as a torch on a wall, redstone or seeds, are recognised.
+another name, such as a torch on a wall, redstone or seeds, are recognised. Against a block a click would open or use
+(a chest, a door, a trapdoor of any wood or copper, a lectern, a crafter) `place` sneaks, unless `sneak: false`.
 
 ### Action errors
 
