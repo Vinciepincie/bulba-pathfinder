@@ -1,5 +1,5 @@
 // Honest no-path results: boundaryLimited, unloadedLimited and radiusLimited on computePath results, path_update and
-// the NoPath error. All three false means the search covered everything reachable: the goal is unreachable.
+// the NoPath error. All three false means the search covered everything reachable: the goal is unreachable now.
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,6 +11,8 @@ import { Movements } from '../src/movements.js'
 import { GoalBlock, GoalNear } from '../src/goals.js'
 import { Solver } from '../src/solver.js'
 import type { RawSolveResult } from '../src/solver.js'
+import { SolverWorkerHost } from '../src/worker/host.js'
+import type { WorkerSolveHandle } from '../src/worker/host.js'
 import { VoxelWorld, STONE, AIR, applyProfile } from './helpers/voxelWorld.js'
 import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
 import type { DriveableBot } from './helpers/fakeBot.js'
@@ -187,27 +189,69 @@ describe('no-path flags', function () {
   })
 
   for (const core of ['wasm', 'js'] as const) {
-    it(`the worker's ${core} core gives the same flags as this thread`, async function () {
+    it(`the worker's ${core} core serves the query and gives the same flags as this thread`, async function () {
       if (!existsSync(workerEntry)) this.skip()
-      const cases: Array<{ world: () => VoxelWorld, goal: GoalBlock, options?: PathfinderOptions, unload?: boolean }> = [
-        { world: () => { const w = floor(-24, -24, 40, 24); pen(w, { x: 0, z: 0 }); return w }, goal: new GoalBlock(12, 0, 0) },
-        { world: () => { const w = floor(-8, -8, 24, 24); w.fill(5, 0, -8, 5, 8, 24, STONE); return w }, goal: new GoalBlock(9, 0, 0), options: { maxSnapshotCells: 20000 } },
-        { world: () => floor(-8, -8, 40, 24), goal: new GoalBlock(20, 0, 0), unload: true }
-      ]
-      for (const c of cases) {
-        const got: boolean[][] = []
-        for (const worker of [false, true]) {
-          const { bot, pf } = setup(c.world(), new Vec3(0.5, 0, 0.5), { ...c.options, ...(worker ? { useWorkerThreads: true, workerEntryPath: workerEntry, core } : {}) })
-          if (c.unload === true) {
-            const columns = bot.world as unknown as { getColumn: (cx: number, cz: number) => unknown }
-            const real = columns.getColumn.bind(columns)
-            columns.getColumn = (cx, cz) => cx === 1 ? null : real(cx, cz)
+      const hp = SolverWorkerHost.prototype as unknown as { solve: (req: unknown) => Promise<WorkerSolveHandle | null> }
+      const sp = Solver.prototype as unknown as { compute: (ms: number) => RawSolveResult }
+      const realSolve = hp.solve
+      const realCompute = sp.compute
+      const engines: string[] = []
+      let mainComputes = 0
+      hp.solve = async function (this: unknown, req: unknown) {
+        const handle = await realSolve.call(this, req)
+        if (handle !== null) handle.promise = handle.promise.then(r => { engines.push(r.engine ?? 'js'); return r })
+        return handle
+      }
+      sp.compute = function (this: Solver, ms: number) {
+        mainComputes++
+        return realCompute.call(this, ms)
+      }
+      try {
+        const onWorker = (world: VoxelWorld, options: PathfinderOptions = {}): { bot: DriveableBot, pf: Pathfinder } =>
+          setup(world, new Vec3(0.5, 0, 0.5), { ...options, useWorkerThreads: true, workerEntryPath: workerEntry, core })
+        // The worker answers with js while its wasm core loads: wait for wasm first.
+        if (core === 'wasm') {
+          for (let i = 0; i < 100 && engines.at(-1) !== 'wasm'; i++) {
+            await onWorker(floor(-8, -8, 8, 8)).pf.computePath(new GoalBlock(3, 0, 0))
+            if (engines.at(-1) !== 'wasm') await new Promise(resolve => setTimeout(resolve, 50))
           }
-          const r = await pf.computePath(c.goal)
-          expect(r.status).to.equal('noPath')
-          got.push(flags(r))
+          expect(engines.at(-1), 'the wasm core loaded').to.equal('wasm')
         }
-        expect(got[1]).to.deep.equal(got[0])
+        const cases: Array<{ world: () => VoxelWorld, goal: GoalBlock, want: boolean[], options?: PathfinderOptions, unload?: boolean }> = [
+          { world: () => { const w = floor(-24, -24, 40, 24); pen(w, { x: 0, z: 0 }); return w }, goal: new GoalBlock(12, 0, 0), want: [false, false, false] },
+          { world: () => { const w = floor(-8, -8, 24, 24); w.fill(5, 0, -8, 5, 8, 24, STONE); return w }, goal: new GoalBlock(9, 0, 0), options: { maxSnapshotCells: 20000 }, want: [true, false, false] },
+          { world: () => floor(-8, -8, 40, 24), goal: new GoalBlock(20, 0, 0), unload: true, want: [false, true, false] }
+        ]
+        for (const [i, c] of cases.entries()) {
+          const got: boolean[][] = []
+          for (const worker of [false, true]) {
+            const { bot, pf } = worker ? onWorker(c.world(), c.options) : setup(c.world(), new Vec3(0.5, 0, 0.5), c.options)
+            if (c.unload === true) {
+              const columns = bot.world as unknown as { getColumn: (cx: number, cz: number) => unknown }
+              const real = columns.getColumn.bind(columns)
+              columns.getColumn = (cx, cz) => cx === 1 ? null : real(cx, cz)
+            }
+            const served = engines.length
+            mainComputes = 0
+            const r = await pf.computePath(c.goal)
+            expect(r.status, `case ${i}`).to.equal('noPath')
+            if (worker) {
+              // Growth retries are more searches, all on the worker.
+              const used = engines.slice(served)
+              expect(used.length, `case ${i}: served by the worker`).to.be.greaterThan(0)
+              expect(new Set(used), `case ${i}: by its ${core} core`).to.deep.equal(new Set([core]))
+              expect(mainComputes, `case ${i}: no search on this thread`).to.equal(0)
+            } else {
+              expect(mainComputes, `case ${i}: searched on this thread`).to.be.greaterThan(0)
+            }
+            got.push(flags(r))
+          }
+          expect(got[0], `case ${i}`).to.deep.equal(c.want)
+          expect(got[1], `case ${i}`).to.deep.equal(got[0])
+        }
+      } finally {
+        hp.solve = realSolve
+        sp.compute = realCompute
       }
     })
   }
