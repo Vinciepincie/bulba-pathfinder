@@ -14,6 +14,8 @@ import type { Goal } from '../src/goals.js'
 import { computeDigData } from '../src/digData.js'
 import { applySnapshotBlockUpdate } from '../src/snapshot.js'
 import type { DigData } from '../src/types.js'
+import { rasterizeVolumes } from '../src/volumes.js'
+import type { CostVolume } from '../src/volumes.js'
 import {
   VoxelWorld, makeFakeBot, makeOurMovements, lutFor, snapshotFromWorld,
   AIR, STONE, DIRT, WATER, OAK_LEAVES, LADDER, LADDER_DRY, OAK_FENCE_DRY, SLIME, CREEPER_HEAD, STONE_SLAB_BOTTOM, MANGROVE_STAIRS,
@@ -218,7 +220,7 @@ describe('wasm ↔ JS solver differential', function () {
   })
 
   type Cell = { x: number, y: number, z: number }
-  function solveBoth (world: VoxelWorld, goal: Goal, opts: { canDig?: boolean, doors?: boolean, searchRadius?: number, parkourExtended?: boolean, momentum?: boolean, banned?: Array<[Cell, Cell]> } = {}, start: { x: number, y: number, z: number } = { x: 1, y: 1, z: 1 }): Pair {
+  function solveBoth (world: VoxelWorld, goal: Goal, opts: { canDig?: boolean, doors?: boolean, searchRadius?: number, parkourExtended?: boolean, momentum?: boolean, banned?: Array<[Cell, Cell]>, volumes?: CostVolume[], entities?: Array<[Cell, number]> } = {}, start: { x: number, y: number, z: number } = { x: 1, y: 1, z: 1 }): Pair {
     const bot = makeFakeBot(world)
     const overrides: Record<string, unknown> = {}
     if (opts.canDig) overrides.canDig = true
@@ -235,6 +237,14 @@ describe('wasm ↔ JS solver differential', function () {
     const snap = snapshotFromWorld(world, lut, needStates)
     const bannedEdges = opts.banned !== undefined ? Int32Array.from(opts.banned.flatMap(([a, b]) => [snap.index(a.x, a.y, a.z), snap.index(b.x, b.y, b.z)])) : null
     ;(snap as { bannedEdges?: Int32Array | null }).bannedEdges = bannedEdges
+    if (opts.entities !== undefined) {
+      // In list order, repeats included (applyBans appends a ban after an entity's weight).
+      snap.entityIdx = Int32Array.from(opts.entities.map(([c]) => snap.index(c.x, c.y, c.z)))
+      snap.entityWeight = Int32Array.from(opts.entities.map(([, w]) => w))
+    }
+    const grid = opts.volumes !== undefined ? rasterizeVolumes(snap.meta, opts.volumes, { start }) : null
+    snap.volume = grid?.data ?? null
+    snap.volumeKey = grid?.key ?? ''
     const digData = opts.canDig ? computeDigData(bot as never, movements, lut) : null
     const digCtx = opts.canDig
       ? { data: digData!, states: snap.allocStates(), breakExclusion: null }
@@ -261,7 +271,9 @@ describe('wasm ↔ JS solver differential', function () {
         thin: snap.thin,
         entityIdx: snap.entityIdx,
         entityWeight: snap.entityWeight,
-        bannedEdges
+        bannedEdges,
+        volume: snap.volume,
+        volumeKey: snap.volumeKey
       },
       movements.toConfig(),
       descriptor!,
@@ -278,8 +290,38 @@ describe('wasm ↔ JS solver differential', function () {
     expect(pathKey(p.wasm)).to.equal(pathKey(p.js), `${label}: path`)
     expect(p.wasm.visitedNodes).to.equal(p.js.visitedNodes, `${label}: visitedNodes`)
     expect(p.wasm.boundaryLimited).to.equal(p.js.boundaryLimited, `${label}: boundaryLimited`)
+    expect(p.wasm.radiusLimited).to.equal(p.js.radiusLimited, `${label}: radiusLimited`)
     const chunkSet = (r: RawSolveResult): string => r.touchedChunks.map(c => c.join(',')).sort().join(';')
     expect(chunkSet(p.wasm)).to.equal(chunkSet(p.js), `${label}: touchedChunks`)
+  }
+
+  /** Costs compared bit for bit, the whole path's and every edge's. */
+  function assertExact (p: Pair, label: string): void {
+    assertIdentical(p, label)
+    expect(Object.is(p.wasm.cost, p.js.cost)).to.equal(true, `${label}: cost bits js=${p.js.cost} wasm=${p.wasm.cost}`)
+    expect(p.wasm.path.map(n => n.cost)).to.deep.equal(p.js.path.map(n => n.cost), `${label}: edge costs`)
+  }
+
+  /** 1-4 random boxes, spheres and capsules over the fuzz world: costs, forbidden, now and then a clear. */
+  function randomVolumes (seed: number): CostVolume[] {
+    const rand = mulberry32(seed)
+    const p = (): { x: number, y: number, z: number } => ({ x: rand() * 23, y: rand() * 6, z: rand() * 23 })
+    const costs: Array<CostVolume['cost']> = [0.5, 3, 12.25, 'forbidden', 'forbidden', 1 / 3]
+    const out: CostVolume[] = []
+    const n = 1 + Math.floor(rand() * 4)
+    for (let i = 0; i < n; i++) {
+      const cost = rand() < 0.12 ? 'clear' : costs[Math.floor(rand() * costs.length)]
+      const r = rand()
+      if (r < 0.4) {
+        const a = p()
+        out.push({ cost, box: { min: a, max: { x: a.x + rand() * 6, y: a.y + rand() * 4, z: a.z + rand() * 6 } } })
+      } else if (r < 0.75) {
+        out.push({ cost, sphere: { center: p(), radius: 0.8 + rand() * 3 } })
+      } else {
+        out.push({ cost, capsule: { from: p(), to: p(), radius: 0.6 + rand() * 1.5 } })
+      }
+    }
+    return out
   }
 
   const CASES = Number(process.env.PF_WASM_FUZZ_CASES ?? 40)
@@ -488,6 +530,12 @@ describe('wasm ↔ JS solver differential', function () {
     expect(nodes).to.include('19,4,5')
     expect(nodes).to.include('20,5,4')
     assertIdentical(pair, 'advanced course')
+    // The bounce's slime stand, or the spiral transfer's only open corner column, forbidden: no route.
+    for (const cell of [bounce!.via!, { x: 18, y: 3, z: 3 }]) {
+      const blocked = solveBoth(world, new GoalBlock(19, 7, 4), { parkourExtended: true, volumes: [{ cost: 'forbidden', cells: [cell] }] })
+      assertExact(blocked, 'advanced ' + JSON.stringify(cell))
+      expect(blocked.js.status).to.equal('noPath')
+    }
     assertIdentical(solveBoth(world, new GoalBlock(19, 7, 4), { momentum: true }), 'advanced course momentum')
     assertIdentical(solveBoth(world, new GoalBlock(19, 7, 4)), 'advanced course flag off')
   })
@@ -563,6 +611,10 @@ describe('wasm ↔ JS solver differential', function () {
     expect(pair.js.status).to.equal('success')
     expect(pair.js.path.filter(n => n.chain === true).length).to.equal(2)
     assertIdentical(pair, 'momentum chain course')
+    // Every node of the route priced: each hop of a chain pays once.
+    const paid = solveBoth(world, new GoalBlock(13, -1, 0), { momentum: true, volumes: [{ cost: 1.25, cells: pair.js.path }] }, start)
+    assertExact(paid, 'momentum chain prices')
+    expect(paid.js.cost).to.equal(pair.js.cost + 3 * 1.25)
     const off = solveBoth(world, new GoalBlock(13, -1, 0), { parkourExtended: true }, start)
     expect(off.js.status).to.equal('noPath')
     assertIdentical(off, 'momentum chain course, compound only')
@@ -614,6 +666,35 @@ describe('wasm ↔ JS solver differential', function () {
     world.fill(20, 1, 20, 20, 2, 20, AIR)
     assertIdentical(solveBoth(world, new GoalBlock(20, 1, 20), { searchRadius: 10 }), 'slack10')
     assertIdentical(solveBoth(world, new GoalBlock(20, 1, 20), { searchRadius: 64 }), 'slack64')
+  })
+
+  it('radiusLimited: a searchRadius too tight for the detour says so, in both cores', () => {
+    // A wall across the straight line with one gap far to the side.
+    const world = new VoxelWorld({ x0: 0, y0: 0, z0: 0, x1: 24, y1: 8, z1: 24 })
+    world.fill(0, 0, 0, 24, 0, 24, STONE)
+    world.fill(10, 1, 0, 10, 4, 24, STONE)
+    world.fill(10, 1, 22, 10, 2, 22, AIR)
+    const goal = new GoalBlock(18, 1, 2)
+    const open = solveBoth(world, goal, { searchRadius: -1 }, { x: 2, y: 1, z: 2 })
+    expect(open.js.status).to.equal('success')
+    expect(open.js.radiusLimited).to.equal(false)
+    assertIdentical(open, 'unbounded')
+    const tight = solveBoth(world, goal, { searchRadius: 2 }, { x: 2, y: 1, z: 2 })
+    expect(tight.js.status).to.equal('noPath')
+    expect(tight.js.radiusLimited).to.equal(true)
+    assertIdentical(tight, 'radius 2')
+    const roomy = solveBoth(world, goal, { searchRadius: 200 }, { x: 2, y: 1, z: 2 })
+    expect(roomy.js.status).to.equal('success')
+    expect(roomy.js.radiusLimited).to.equal(false)
+    assertIdentical(roomy, 'radius 200')
+    // Sealed room, no radius: exhausted, no flag set.
+    const sealed = new VoxelWorld({ x0: 0, y0: 0, z0: 0, x1: 24, y1: 8, z1: 24 })
+    sealed.fill(0, 0, 0, 24, 0, 24, STONE)
+    sealed.fill(0, 1, 6, 24, 6, 6, STONE)
+    const none = solveBoth(sealed, new GoalBlock(4, 1, 12), {}, { x: 2, y: 1, z: 2 })
+    expect(none.js.status).to.equal('noPath')
+    expect(none.js.radiusLimited).to.equal(false)
+    assertIdentical(none, 'sealed')
   })
 
   it('GoalCompositeAny of coordinate goals identical (incl. nested)', () => {
@@ -754,6 +835,257 @@ describe('wasm ↔ JS solver differential', function () {
     expect(r3.cost).to.equal(r1.cost)
     expect(r3.visitedNodes).to.equal(r1.visitedNodes)
   })
+
+  for (let i = 0; i < CASES; i++) {
+    const seed = 5000 + i
+    it(`walk world ${i} (seed ${seed}) with cost volumes - identical, exact costs`, () => {
+      const world = genWorld(seed)
+      const rand = mulberry32(seed * 7 + 1)
+      const gx = 4 + Math.floor(rand() * 18)
+      const gz = 4 + Math.floor(rand() * 18)
+      world.set(gx, 0, gz, STONE)
+      world.fill(gx, 1, gz, gx, 2, gz, AIR)
+      assertExact(solveBoth(world, new GoalBlock(gx, 1, gz), { volumes: randomVolumes(seed * 3 + 11) }), `seed ${seed}`)
+    })
+  }
+
+  for (let i = 0; i < Math.max(10, CASES / 2); i++) {
+    const seed = 8000 + i
+    it(`ext world ${i} (seed ${seed}) with cost volumes - identical, exact costs`, () => {
+      const world = genWorld(seed)
+      const rand = mulberry32(seed * 11 + 3)
+      const gx = 4 + Math.floor(rand() * 18)
+      const gz = 4 + Math.floor(rand() * 18)
+      world.set(gx, 0, gz, STONE)
+      world.fill(gx, 1, gz, gx, 2, gz, AIR)
+      assertExact(solveBoth(world, new GoalBlock(gx, 1, gz), { parkourExtended: true, volumes: randomVolumes(seed * 5 + 7) }), `seed ${seed}`)
+    })
+  }
+
+  for (let i = 0; i < Math.max(10, CASES / 2); i++) {
+    const seed = 9100 + i
+    it(`momentum lid world ${i} (seed ${seed}) with cost volumes - identical, exact costs`, () => {
+      const world = lidWorld(seed)
+      const rand = mulberry32(seed * 13 + 5)
+      const gx = 4 + Math.floor(rand() * 18)
+      const gz = 4 + Math.floor(rand() * 18)
+      world.set(gx, 0, gz, STONE)
+      world.fill(gx, 1, gz, gx, 2, gz, AIR)
+      assertExact(solveBoth(world, new GoalBlock(gx, 1, gz), { momentum: true, volumes: randomVolumes(seed * 7 + 3) }), `seed ${seed}`)
+    })
+  }
+
+  // Digging (safeOrBreak never digs a forbidden cell) and momentum search state, with volumes.
+  for (let i = 0; i < Math.max(10, CASES / 4); i++) {
+    const seed = 6000 + i
+    it(`dig world ${i} (seed ${seed}) with cost volumes - identical, exact costs`, () => {
+      const world = genWorld(seed)
+      const rand = mulberry32(seed * 7 + 1)
+      const gx = 4 + Math.floor(rand() * 18)
+      const gz = 4 + Math.floor(rand() * 18)
+      world.set(gx, 0, gz, STONE)
+      world.fill(gx, 1, gz, gx, 2, gz, AIR)
+      assertExact(solveBoth(world, new GoalBlock(gx, 1, gz), { canDig: true, volumes: randomVolumes(seed * 3 + 5) }), `seed ${seed}`)
+    })
+  }
+
+  for (let i = 0; i < Math.max(10, CASES / 4); i++) {
+    const seed = 9000 + i
+    it(`momentum world ${i} (seed ${seed}) with cost volumes - identical, exact costs`, () => {
+      const world = genWorld(seed)
+      const rand = mulberry32(seed * 17 + 9)
+      const gx = 4 + Math.floor(rand() * 18)
+      const gz = 4 + Math.floor(rand() * 18)
+      world.set(gx, 0, gz, STONE)
+      world.fill(gx, 1, gz, gx, 2, gz, AIR)
+      assertExact(solveBoth(world, new GoalBlock(gx, 1, gz), { momentum: true, volumes: randomVolumes(seed * 9 + 1) }), `seed ${seed}`)
+    })
+  }
+
+  it('a node pays the larger of its feet and head prices; a forbidden goal is noPath', () => {
+    const w = new VoxelWorld({ x0: -3, y0: -3, z0: -3, x1: 8, y1: 7, z1: 7 })
+    w.fill(1, 0, 1, 5, 0, 1, STONE)
+    const goal = new GoalBlock(5, 1, 1)
+    const paid = solveBoth(w, goal, { volumes: [{ cost: 3, cells: [{ x: 5, y: 1, z: 1 }] }, { cost: 101.125, cells: [{ x: 5, y: 2, z: 1 }] }] })
+    assertExact(paid, 'price')
+    expect(paid.js.cost).to.equal(4 + 101.125)
+    const blocked = solveBoth(w, goal, { volumes: [{ cost: 'forbidden', cells: [{ x: 5, y: 1, z: 1 }] }] })
+    assertExact(blocked, 'blocked')
+    expect(blocked.js.status).to.equal('noPath')
+  })
+
+  it('review repairs: y + 2 flight cells, fence-top head, run-up, aimed lines, bounce head - identical', () => {
+    const fv = (...cs: Array<[number, number, number]>): CostVolume[] => [{ cost: 'forbidden', cells: cs.map(([x, y, z]) => ({ x, y, z })) }]
+    const gap = new VoxelWorld({ x0: -4, y0: -2, z0: -4, x1: 8, y1: 8, z1: 4 })
+    gap.set(0, 0, 0, STONE); gap.set(3, 0, 0, STONE)
+    const o = { x: 0, y: 1, z: 0 }
+    const g1 = solveBoth(gap, new GoalBlock(3, 1, 0), { volumes: fv([1, 3, 0]) }, o)
+    assertExact(g1, 'gap y+2'); expect(g1.js.status).to.equal('noPath')
+    assertExact(solveBoth(gap, new GoalBlock(3, 1, 0), { parkourExtended: true, volumes: fv([1, 3, 0]) }, o), 'gap y+2 ext')
+    assertExact(solveBoth(gap, new GoalBlock(3, 1, 0), { parkourExtended: true, volumes: fv([0, 3, 0]) }, o), 'take-off y+2 ext')
+    const fence = new VoxelWorld({ x0: -3, y0: -1, z0: -3, x1: 3, y1: 6, z1: 3 })
+    fence.set(0, 0, 0, STONE); fence.set(1, 0, 0, OAK_FENCE_DRY)
+    const f1 = solveBoth(fence, new GoalBlock(1, 1, 0), { parkourExtended: true, volumes: fv([1, 3, 0]) }, o)
+    assertExact(f1, 'fence head'); expect(f1.js.status).to.equal('noPath')
+    const run = new VoxelWorld({ x0: -3, y0: -1, z0: -3, x1: 7, y1: 6, z1: 5 })
+    run.set(0, 0, 0, STONE); run.set(-1, 0, 0, STONE); run.set(4, 1, 2, STONE)
+    const r0 = solveBoth(run, new GoalBlock(4, 2, 2), { momentum: true }, o)
+    expect(r0.js.status).to.equal('success')
+    const r1 = solveBoth(run, new GoalBlock(4, 2, 2), { momentum: true, volumes: fv([-1, 1, 0]) }, o)
+    assertExact(r1, 'run-up')
+    // Without the run-up only a dearer (tight) jump or none is left.
+    expect(r1.js.status === 'noPath' || r1.js.cost > r0.js.cost).to.equal(true)
+    const aim = new VoxelWorld({ x0: -4, y0: -1, z0: -2, x1: 3, y1: 6, z1: 6 })
+    aim.set(0, 0, 0, STONE); aim.set(-1, 0, 3, STONE)
+    const a1 = solveBoth(aim, new GoalBlock(-1, 1, 3), { parkourExtended: true, volumes: fv([-1, 1, 1], [-1, 2, 1]) }, o)
+    assertExact(a1, 'aimed'); expect(a1.js.status).to.equal('success')
+    const bounce = new VoxelWorld({ x0: -4, y0: -3, z0: -4, x1: 8, y1: 12, z1: 8 })
+    bounce.fill(0, 0, 0, 0, 5, 0, STONE); bounce.set(1, -1, 0, SLIME); bounce.set(2, 1, 0, STONE_SLAB_BOTTOM)
+    for (const y of [5, 6]) {
+      assertExact(solveBoth(bounce, new GoalBlock(2, 2, 0), { parkourExtended: true, volumes: fv([2, y, 0]) }, { x: 0, y: 6, z: 0 }), `bounce ${y}`)
+    }
+  })
+
+  it('cost volumes on the fixed courses: identical, exact costs, and they change the route', () => {
+    const world = genWorld(4242)
+    world.set(18, 0, 18, STONE)
+    world.fill(18, 1, 18, 18, 2, 18, AIR)
+    const plain = solveBoth(world, new GoalBlock(18, 1, 18))
+    expect(plain.js.status).to.equal('success')
+    // Price the plain route's middle node: the priced run pays for it or goes round.
+    const mid = plain.js.path[plain.js.path.length >> 1]
+    const priced = solveBoth(world, new GoalBlock(18, 1, 18), { volumes: [{ cost: 40, sphere: { center: { x: mid.x + 0.5, y: mid.y + 0.5, z: mid.z + 0.5 }, radius: 1.6 } }] })
+    assertExact(priced, 'priced middle')
+    expect(priced.js.cost).to.be.greaterThan(plain.js.cost)
+    expect(pathKey(priced.js)).to.not.equal(pathKey(plain.js))
+    const banned = solveBoth(world, new GoalBlock(18, 1, 18), { volumes: [{ cost: 'forbidden', sphere: { center: { x: mid.x + 0.5, y: mid.y + 0.5, z: mid.z + 0.5 }, radius: 1.6 } }] })
+    assertExact(banned, 'forbidden middle')
+    for (const n of banned.js.path) expect(Math.hypot(n.x - mid.x, n.y - mid.y, n.z - mid.z) > 1.6 || Math.hypot(n.x - mid.x, n.y + 1 - mid.y, n.z - mid.z) > 1.6).to.equal(true)
+    // Deterministic courses with volumes (extended, momentum, bounce).
+    const ext = new VoxelWorld({ x0: 0, y0: -2, z0: 0, x1: 12, y1: 8, z1: 12 })
+    ext.set(1, 0, 1, STONE); ext.set(3, 0, 2, STONE); ext.set(5, 0, 4, STONE); ext.set(7, 1, 5, STONE); ext.set(9, 0, 6, STONE)
+    ext.set(9, 1, 8, LADDER); ext.set(9, 2, 8, LADDER); ext.fill(9, 1, 9, 9, 2, 9, STONE)
+    for (const v of [[{ cost: 2.5, box: { min: { x: 3, y: 1, z: 2 }, max: { x: 5, y: 2, z: 4 } } }], [{ cost: 'forbidden', cells: [{ x: 4, y: 1, z: 3 }] }]] as CostVolume[][]) {
+      assertExact(solveBoth(ext, new GoalBlock(9, 2, 8), { parkourExtended: true, volumes: v }), `ext course ${JSON.stringify(v)}`)
+      assertExact(solveBoth(ext, new GoalBlock(9, 2, 8), { momentum: true, volumes: v }), `ext course momentum ${JSON.stringify(v)}`)
+    }
+  })
+
+  it('a start inside a forbidden volume walks out; every route forbidden is noPath with the same visited count', () => {
+    const world = new VoxelWorld({ x0: 0, y0: 0, z0: 0, x1: 24, y1: 10, z1: 24 })
+    world.fill(0, 0, 0, 24, 0, 24, STONE)
+    const inside = solveBoth(world, new GoalBlock(12, 1, 12), { volumes: [{ cost: 'forbidden', sphere: { center: { x: 1.5, y: 1.5, z: 1.5 }, radius: 3 } }] })
+    expect(inside.js.status).to.equal('success')
+    assertExact(inside, 'start inside')
+    const sealed = solveBoth(world, new GoalBlock(12, 1, 12), { volumes: [{ cost: 'forbidden', box: { min: { x: 6, y: 0, z: 0 }, max: { x: 6, y: 9, z: 24 } } }] })
+    expect(sealed.js.status).to.equal('noPath')
+    expect(sealed.js.visitedNodes).to.be.greaterThan(50)
+    assertIdentical(sealed, 'sealed')
+  })
+
+  it('volume residency: a same key reuses the upload, a new key re-uploads, no volume clears it', () => {
+    const world = genWorld(1234)
+    world.set(20, 0, 20, STONE)
+    world.fill(20, 1, 20, 20, 2, 20, AIR)
+    const bot = makeFakeBot(world)
+    const movements = makeOurMovements(bot)
+    const lut = lutFor(bot, movements)
+    const snap = snapshotFromWorld(world, lut)
+    const descriptor = serializeGoal(new GoalBlock(20, 1, 20))!
+    const start = { x: 1, y: 1, z: 1 }
+    const opts = { timeout: 30000, searchRadius: -1, sliceMs: 1e9, cancelFlag: null, onPartial: () => {} }
+    const solveWasm = (volume: Uint16Array | null, volumeKey: string): RawSolveResult => wasm!.solve(
+      { meta: snap.meta, flags: snap.flags, heights: snap.heights, states: null, entityIdx: snap.entityIdx, entityWeight: snap.entityWeight, volume, volumeKey },
+      movements.toConfig(), descriptor, start, null, opts
+    )
+    const solveJs = (volume: Uint16Array | null): RawSolveResult => {
+      snap.volume = volume
+      const solver = new Solver(snap, movements.toConfig(), fastEvaluator(descriptor)!, start, { timeout: 30000, searchRadius: -1 }, null, null)
+      let r = solver.compute(1e9)
+      while (r.status === 'partial') r = solver.compute(1e9)
+      snap.volume = null
+      return r
+    }
+    const plain = solveWasm(null, '')
+    const mid = plain.path[plain.path.length >> 1]
+    const wall = rasterizeVolumes(snap.meta, [{ cost: 'forbidden', sphere: { center: { x: mid.x + 0.5, y: mid.y + 0.5, z: mid.z + 0.5 }, radius: 2.2 } }], { start })!
+    const r1 = solveWasm(wall.data, wall.key)
+    assertExact({ js: solveJs(wall.data), wasm: r1 }, 'volume 1')
+    expect(pathKey(r1)).to.not.equal(pathKey(plain))
+    // Same key, grid changed behind it: the resident copy is used (proof of reuse).
+    const edited = wall.data.slice()
+    edited.fill(0)
+    const r2 = solveWasm(edited, wall.key)
+    expect(pathKey(r2)).to.equal(pathKey(r1))
+    // A new key uploads the edited (empty) grid.
+    const r3 = solveWasm(edited, wall.key + ':2')
+    expect(pathKey(r3)).to.equal(pathKey(plain))
+    // Back to the wall, then no volume: the plain path again.
+    expect(pathKey(solveWasm(wall.data, wall.key))).to.equal(pathKey(r1))
+    const r4 = solveWasm(null, '')
+    expect(pathKey(r4)).to.equal(pathKey(plain))
+    expect(r4.visitedNodes).to.equal(plain.visitedNodes)
+    // A keyless grid uploads every time.
+    expect(pathKey(solveWasm(wall.data, ''))).to.equal(pathKey(r1))
+    expect(pathKey(solveWasm(edited, ''))).to.equal(pathKey(plain))
+    expect(() => solveWasm(new Uint16Array(5), 'short')).to.throw(/volume grid has 5 cells/)
+    expect(pathKey(solveWasm(null, ''))).to.equal(pathKey(plain))
+  })
+
+  it('entities: a cell listed twice uses its last weight in both cores (a ban after an entity bans)', () => {
+    // A one-wide bridge: the cell (6,1,4) is the only way.
+    const world = new VoxelWorld({ x0: 0, y0: 0, z0: 0, x1: 16, y1: 6, z1: 8 })
+    world.fill(0, 0, 4, 16, 0, 4, STONE)
+    const goal = new GoalBlock(12, 1, 4)
+    const start = { x: 2, y: 1, z: 4 }
+    const cell = { x: 6, y: 1, z: 4 }
+    // Weight 1, then BAN_WEIGHT on the same cell: banned (last wins).
+    const pair = solveBoth(world, goal, { entities: [[cell, 1], [cell, 200]] }, start)
+    expect(pair.js.status).to.equal('noPath')
+    assertExact(pair, 'entity then ban')
+    // The other order: the ban is lifted to weight 1, both cores walk through and pay 1.
+    const plain = solveBoth(world, goal, {}, start)
+    const lifted = solveBoth(world, goal, { entities: [[cell, 200], [cell, 1]] }, start)
+    expect(lifted.js.status).to.equal('success')
+    expect(lifted.js.cost).to.equal(plain.js.cost + 1)
+    assertExact(lifted, 'ban then entity')
+  })
+
+  it('entities: boxes of changing size, with and without entities, keep the lookup exact', () => {
+    // The bitset grows only; a smaller box must not see a larger box's stale bits.
+    const goal = new GoalBlock(12, 1, 4)
+    const start = { x: 2, y: 1, z: 4 }
+    const cell = { x: 6, y: 1, z: 4 }
+    for (const [x1, ents] of [[40, true], [16, false], [80, true], [16, true], [24, false], [16, false]] as Array<[number, boolean]>) {
+      const world = new VoxelWorld({ x0: 0, y0: 0, z0: 0, x1, y1: 6, z1: 8 })
+      world.fill(0, 0, 4, x1, 0, 4, STONE)
+      const far = { x: x1 - 1, y: 1, z: 4 }
+      const pair = solveBoth(world, goal, ents ? { entities: [[far, 200], [cell, 3]] } : {}, start)
+      assertExact(pair, `x1 ${x1} entities ${String(ents)}`)
+      expect(pair.js.status).to.equal('success')
+    }
+  })
+
+  for (let i = 0; i < Math.max(10, CASES / 2); i++) {
+    const seed = 7100 + i
+    it(`entity world ${i} (seed ${seed}): random entity lists with repeats and bans identical`, () => {
+      const world = genWorld(seed)
+      const rand = mulberry32(seed * 19 + 7)
+      const gx = 4 + Math.floor(rand() * 18)
+      const gz = 4 + Math.floor(rand() * 18)
+      world.set(gx, 0, gz, STONE)
+      world.fill(gx, 1, gz, gx, 2, gz, AIR)
+      const entities: Array<[Cell, number]> = []
+      const n = 20 + Math.floor(rand() * 300)
+      for (let k = 0; k < n; k++) {
+        const c = entities.length > 0 && rand() < 0.3
+          ? entities[Math.floor(rand() * entities.length)][0]
+          : { x: Math.floor(rand() * 23), y: 1 + Math.floor(rand() * 3), z: Math.floor(rand() * 23) }
+        entities.push([c, rand() < 0.25 ? 200 : 1 + Math.floor(rand() * 3)])
+      }
+      assertExact(solveBoth(world, new GoalBlock(gx, 1, gz), { entities, parkourExtended: (seed & 1) === 1 }), `seed ${seed}`)
+    })
+  }
 
   it('walled goal noPath identical (boundary + visited parity)', () => {
     const world = new VoxelWorld({ x0: 0, y0: 0, z0: 0, x1: 24, y1: 10, z1: 24 })

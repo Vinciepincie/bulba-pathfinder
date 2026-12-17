@@ -13,6 +13,8 @@
 //!     snap_begin → write into snap_*_ptr() → snap_set_meta; the host skips
 //!     the upload entirely when its key matches.
 //!   - dig tables: dig_begin → dig_*_ptr(), re-uploaded per fingerprint.
+//!   - cost-volume grid: vol_begin(n) → write vol_ptr(), keyed by the host apart
+//!     from the snapshot (two goals share blocks, not volumes); vol_begin(0) clears.
 //!   - solver arena: grow-only and epoch-stamped to avoid per-solve clearing.
 //! Interface: plain `extern "C"` exports, zero dependencies, no bindgen.
 
@@ -131,6 +133,9 @@ const META_AIM: u8 = 32;
 const META_DEEP: u8 = 64;
 /// A drop past the fall budget landed with a water bucket (moveGen.ts META_CLUTCH): not inherited.
 const META_CLUTCH: u8 = 128;
+/// Cost-volume grid encoding (src/volumeGrid.ts): 0 free, VOL_FORBIDDEN, else v / VOL_SCALE.
+const VOL_FORBIDDEN: u16 = 0xFFFF;
+const VOL_SCALE: f64 = 256.0;
 /// A clutch drop only pays when the landing would hurt (moveGen.ts CLUTCH_MIN_DROP).
 const CLUTCH_MIN_DROP: i32 = 4;
 const CARRY_WIDE: u8 = 7;
@@ -595,8 +600,15 @@ struct SolverState {
     dig_flags: Vec<u8>,
 
     // per-solve inputs
-    entity_keys: Vec<i32>,
-    entity_weights: Vec<i32>,
+    /// Entity weights by cell: an open-addressed table (key -1 = empty), last listed weight wins
+    /// like moveGen.ts's Map. ent_count 0 = no entities.
+    ent_keys: Vec<i32>,
+    ent_vals: Vec<i32>,
+    ent_shift: u32,
+    ent_count: usize,
+    /// One bit per cell holding an entity, so most lookups end at one load; ent_list resets it.
+    ent_bits: Vec<u64>,
+    ent_list: Vec<i32>,
     cfg: Config,
     goal: MultiGoal,
     max_cost: f64,
@@ -686,6 +698,8 @@ struct SolverState {
     lid_here: bool,
     /// Moves never generated, (from cell, to cell) pairs (mirror of SnapshotView.bannedEdges).
     banned_edges: Vec<i32>,
+    /// Cost-volume grid, one u16 per cell (vol_begin); empty = no volumes. Resident across solves.
+    vol: Vec<u16>,
     /// hazard_near's answers by cell: 0 not asked, 1 clear, 2 beside a hazard (reset each solve).
     near_hazard: Vec<u8>,
     /// Only scan banned pairs for nodes with an outgoing ban; -1 skips the scan.
@@ -703,6 +717,8 @@ struct SolverState {
     visited: u32,
     open_count: u32,
     boundary_touched: bool,
+    /// A move was pruned by the search radius (max_cost).
+    radius_pruned: bool,
     chunk_set: Vec<u64>, // open-addressed set of packed (cx,cz), 0 = empty slot
     chunk_list: Vec<(i32, i32)>,
     done: bool,
@@ -728,8 +744,12 @@ impl SolverState {
             land_clutch: false,
             dig_labor: Vec::new(),
             dig_flags: Vec::new(),
-            entity_keys: Vec::new(),
-            entity_weights: Vec::new(),
+            ent_keys: Vec::new(),
+            ent_vals: Vec::new(),
+            ent_shift: 32,
+            ent_count: 0,
+            ent_bits: Vec::new(),
+            ent_list: Vec::new(),
             cfg: Config::default(),
             goal: MultiGoal { specs: Vec::new() },
             max_cost: -1.0,
@@ -798,6 +818,7 @@ impl SolverState {
             pending_aim: 0,
             lid_here: false,
             banned_edges: Vec::new(),
+            vol: Vec::new(),
             near_hazard: Vec::new(),
             banned_from: -1,
             pending_mom: MOM_NONE,
@@ -810,6 +831,7 @@ impl SolverState {
             visited: 0,
             open_count: 0,
             boundary_touched: false,
+            radius_pruned: false,
             chunk_set: vec![0; 4096],
             chunk_list: Vec::new(),
             done: false,
@@ -1118,6 +1140,23 @@ pub unsafe extern "C" fn snap_set_meta(x0: i32, y0: i32, z0: i32, w: i32, h: i32
     st.world_min_y = world_min_y;
 }
 
+// ── cost-volume residency exports ─────────────────────────────────────────
+/// Size the volume grid to `n` cells (0 turns volumes off); the host then writes vol_ptr().
+#[no_mangle]
+pub unsafe extern "C" fn vol_begin(n: u32) {
+    let st = state();
+    if n == 0 {
+        st.vol = Vec::new();
+    } else {
+        st.vol.resize(n as usize, 0);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn vol_ptr() -> *mut u8 {
+    state().vol.as_mut_ptr() as *mut u8
+}
+
 // ── dig residency exports ─────────────────────────────────────────────────
 #[no_mangle]
 pub unsafe extern "C" fn dig_begin(len: u32) {
@@ -1149,6 +1188,12 @@ pub unsafe extern "C" fn arena_reserve(n: u32, momentum: u32) {
     if momentum != 0 && st.mom_head.len() < n {
         st.mom_head.resize(n, -1);
     }
+}
+
+/// Fibonacci hash of a cell index into a table of 2^(32 - shift) slots.
+#[inline]
+fn ent_hash(key: i32, shift: u32) -> usize {
+    ((key as u32).wrapping_mul(0x9E37_79B9) >> shift) as usize
 }
 
 // ── solver impl ───────────────────────────────────────────────────────────
@@ -1184,6 +1229,62 @@ impl SolverState {
             return -1;
         }
         (ly * self.l + lz) * self.w + lx
+    }
+
+    /// Whether a cell is volume-forbidden; never marks the boundary (moveGen.ts volForbidden).
+    #[inline]
+    fn vol_forbidden(&self, x: i32, y: i32, z: i32) -> bool {
+        let idx = self.cell_index_quiet(x, y, z);
+        idx >= 0 && self.vol[idx as usize] == VOL_FORBIDDEN
+    }
+
+    /// Whether any cell of column (x, z) from y_bottom to y_top is volume-forbidden.
+    fn fall_forbidden(&self, x: i32, z: i32, y_top: i32, y_bottom: i32) -> bool {
+        let mut y = y_bottom;
+        while y <= y_top {
+            if self.vol_forbidden(x, y, z) {
+                return true;
+            }
+            y += 1;
+        }
+        false
+    }
+
+    /// An open (passable) cell that is volume-forbidden; a solid one caps the jump instead.
+    fn open_forbidden(&mut self, x: i32, y: i32, z: i32) -> bool {
+        if !self.vol_forbidden(x, y, z) {
+            return false;
+        }
+        let f = self.flags_at(x, y, z);
+        self.is_safe(f)
+    }
+
+    /// A forbidden cell a rising head can enter: open, or a thin or raised shape (moveGen.ts headroomForbidden).
+    fn headroom_forbidden(&mut self, x: i32, y: i32, z: i32) -> bool {
+        if !self.vol_forbidden(x, y, z) {
+            return false;
+        }
+        let f = self.flags_at(x, y, z);
+        self.is_safe(f) || self.thin_at(x, y, z) != 0
+    }
+
+    /// A node on a fence-class top stands 0.5 up, so its head reaches y + 2: forbidden there?
+    fn raised_head_forbidden(&self, idx: i32, y: i32) -> bool {
+        let wl = self.w * self.l;
+        let ly = y - self.y0;
+        ly >= 1
+            && ly + 2 < self.h
+            && self.vol[(idx + 2 * wl) as usize] == VOL_FORBIDDEN
+            && self.is_tall_stand(self.flags[(idx - wl) as usize], self.heights[(idx - wl) as usize])
+    }
+
+    /// Whether a bounce or chain via cell (feet or head) is volume-forbidden.
+    fn via_forbidden(&self, via: i32) -> bool {
+        if self.vol[via as usize] == VOL_FORBIDDEN {
+            return true;
+        }
+        let wl = self.w * self.l;
+        via / wl + 1 < self.h && self.vol[(via + wl) as usize] == VOL_FORBIDDEN
     }
 
     /// A hazard cell: no collision box, never entered (mirror of moveGen.ts hazardAt).
@@ -1287,20 +1388,68 @@ impl SolverState {
 
     #[inline]
     fn entities_at(&mut self, x: i32, y: i32, z: i32) -> f64 {
-        if self.entity_keys.is_empty() {
+        if self.ent_count == 0 {
             return 0.0;
         }
         let idx = self.cell_index(x, y, z);
         if idx < 0 {
             return 0.0;
         }
-        // Small entity lists do not need a separate lookup structure.
-        for (i, k) in self.entity_keys.iter().enumerate() {
-            if *k == idx {
-                return self.entity_weights[i] as f64;
-            }
+        if (self.ent_bits[(idx >> 6) as usize] >> (idx & 63)) & 1 == 0 {
+            return 0.0;
         }
-        0.0
+        let mask = self.ent_keys.len() - 1;
+        let mut h = ent_hash(idx, self.ent_shift);
+        loop {
+            let k = self.ent_keys[h];
+            if k == idx {
+                return self.ent_vals[h] as f64;
+            }
+            if k < 0 {
+                return 0.0;
+            }
+            h = (h + 1) & mask;
+        }
+    }
+
+    /// Build the entity table from (cell, weight) pairs; a repeated cell keeps its last weight.
+    fn ent_build(&mut self, ents: &[i32], n_cells: usize) {
+        // Grow-only bitset: clear the previous solve's words, never the whole box.
+        for &k in self.ent_list.iter() {
+            self.ent_bits[(k >> 6) as usize] = 0;
+        }
+        self.ent_list.clear();
+        let count = ents.len() / 2;
+        self.ent_count = count;
+        if count == 0 {
+            return;
+        }
+        let words = (n_cells + 63) >> 6;
+        if self.ent_bits.len() < words {
+            self.ent_bits.resize(words, 0);
+        }
+        let size = (count * 2).max(16).next_power_of_two();
+        self.ent_keys.clear();
+        self.ent_keys.resize(size, -1);
+        self.ent_vals.clear();
+        self.ent_vals.resize(size, 0);
+        self.ent_shift = 32 - size.trailing_zeros();
+        let mask = size - 1;
+        for i in 0..count {
+            let key = ents[i * 2];
+            // A cell outside the box never matches a lookup.
+            if key < 0 || key as usize >= n_cells {
+                continue;
+            }
+            self.ent_bits[(key >> 6) as usize] |= 1u64 << (key & 63);
+            self.ent_list.push(key);
+            let mut h = ent_hash(key, self.ent_shift);
+            while self.ent_keys[h] >= 0 && self.ent_keys[h] != key {
+                h = (h + 1) & mask;
+            }
+            self.ent_keys[h] = key;
+            self.ent_vals[h] = ents[i * 2 + 1];
+        }
     }
 
     fn safe_to_break(&mut self, x: i32, y: i32, z: i32, idx: i32) -> bool {
@@ -1335,6 +1484,10 @@ impl SolverState {
     fn safe_or_break(&mut self, x: i32, y: i32, z: i32) -> f64 {
         let mut cost = self.entities_at(x, y, z) * self.cfg.entity_cost;
         let idx = self.cell_index(x, y, z);
+        // A forbidden cell is a wall that is never dug.
+        if !self.vol.is_empty() && idx >= 0 && self.vol[idx as usize] == VOL_FORBIDDEN {
+            return 100.0;
+        }
         let f = if idx < 0 { 0 } else { self.flags[idx as usize] };
         if self.is_safe(f) {
             return cost;
@@ -1376,8 +1529,30 @@ impl SolverState {
             }
             return;
         }
+        let mut vc: u16 = 0;
+        if !self.vol.is_empty() {
+            let vf = self.vol[idx as usize];
+            let vh = if y - self.y0 + 1 < self.h { self.vol[(idx + self.w * self.l) as usize] } else { 0 };
+            if vf == VOL_FORBIDDEN
+                || vh == VOL_FORBIDDEN
+                || (self.pending_via >= 0 && self.via_forbidden(self.pending_via))
+                || self.raised_head_forbidden(idx, y)
+            {
+                // Discard like a banned edge.
+                self.pending_via = -1;
+                self.pending_aim = 0;
+                if !self.move_breaks.is_empty() {
+                    self.move_breaks = Vec::new();
+                }
+                return;
+            }
+            vc = if vf > vh { vf } else { vh };
+        }
         if self.ext_on() && self.hazard_near(x, y, z, idx) {
             cost += HAZARD_NEAR_COST;
+        }
+        if vc != 0 {
+            cost += vc as f64 / VOL_SCALE;
         }
         let i = self.out.count;
         self.out.count += 1;
@@ -1644,6 +1819,9 @@ impl SolverState {
         if (self.flags_at(x + dx, y, z + dz) & LIQUID) != 0 {
             return;
         }
+        if !self.vol.is_empty() && self.fall_forbidden(x + dx, z + dz, y - 2, land_y + 1) {
+            return;
+        }
 
         cost += self.entities_at(x + dx, land_y, z + dz) * self.cfg.entity_cost;
 
@@ -1684,6 +1862,9 @@ impl SolverState {
         }
 
         if (self.flags_at(x, y, z) & LIQUID) != 0 {
+            return;
+        }
+        if !self.vol.is_empty() && self.fall_forbidden(x, z, y - 2, land_y + 1) {
             return;
         }
 
@@ -1907,6 +2088,15 @@ impl SolverState {
         if (self.special_at(x, y, z) & BUBBLE_MASK) != 0 {
             return; // cant jump while floating in a column
         }
+        // The jumping head rises into an open y + 2 cell.
+        if !self.vol.is_empty()
+            && (self.vol_forbidden(x + dx, y, z + dz)
+                || self.vol_forbidden(x + dx, y + 1, z + dz)
+                || self.open_forbidden(x, y + 2, z)
+                || self.open_forbidden(x + dx, y + 2, z + dz))
+        {
+            return;
+        }
 
         let mut cost = 1.0;
         cost += self.entities_at(x + dx, y, z + dz) * self.cfg.entity_cost;
@@ -1926,6 +2116,14 @@ impl SolverState {
             let f_b = self.flags_at(x + dxx, y + 1, z + dzz);
             let f_cd = self.flags_at(x + dxx, y, z + dzz);
             let f_dd = self.flags_at(x + dxx, y - 1, z + dzz);
+            // The flight passes the open feet and head cells; no landing at or beyond a forbidden one.
+            if !self.vol.is_empty()
+                && ((self.is_safe(f_cd) && self.vol_forbidden(x + dxx, y, z + dzz))
+                    || (self.is_safe(f_b) && self.vol_forbidden(x + dxx, y + 1, z + dzz))
+                    || (self.is_safe(f_a) && self.vol_forbidden(x + dxx, y + 2, z + dzz)))
+            {
+                break;
+            }
 
             if self.is_safe(f_cd) {
                 cost += self.entities_at(x + dxx, y, z + dzz) * self.cfg.entity_cost;
@@ -2005,7 +2203,10 @@ impl SolverState {
                 if (fn0 & PHYSICAL) != 0 && self.catch_at(nx, by - 1, nz) == 0 {
                     let a0 = self.flags_at(nx, by, nz);
                     let a1 = self.flags_at(nx, by + 1, nz);
-                    if self.is_safe(a0) && self.is_safe(a1) {
+                    if self.is_safe(a0)
+                        && self.is_safe(a1)
+                        && !(!self.vol.is_empty() && (self.vol_forbidden(nx, by, nz) || self.vol_forbidden(nx, by + 1, nz)))
+                    {
                         let h_n = self.height_at(nx, by - 1, nz);
                         if h_n - h_b <= 0.2 && h_b - h_n <= 0.2 {
                             runnable = true;
@@ -2697,14 +2898,20 @@ impl SolverState {
         let rz = z + e.run_z * sz;
         let r0 = self.flags_at(rx, y, rz);
         let r1 = self.flags_at(rx, y + 1, rz);
-        if !off_panel && !ladder_top && self.is_safe(r0) && self.is_safe(r1) {
+        // The run-up body cells must be outside forbidden volumes too.
+        if !off_panel
+            && !ladder_top
+            && self.is_safe(r0)
+            && self.is_safe(r1)
+            && !(!self.vol.is_empty() && (self.vol_forbidden(rx, y, rz) || self.vol_forbidden(rx, y + 1, rz)))
+        {
             let f_r = self.flags_at(rx, y - 1, rz);
             if (f_r & PHYSICAL) != 0 && self.catch_at(rx, y - 1, rz) == 0 {
                 let h_r = self.height_at(rx, y - 1, rz);
                 if h_r - h_0 <= 0.2 && h_0 - h_r <= 0.6 {
                     run += 1.0;
                 }
-            } else if self.is_safe(f_r) {
+            } else if self.is_safe(f_r) && !(!self.vol.is_empty() && self.vol_forbidden(rx, y - 1, rz)) {
                 let f_r2 = self.flags_at(rx, y - 2, rz);
                 if (f_r2 & PHYSICAL) != 0 && self.catch_at(rx, y - 2, rz) == 0 {
                     let h_r = self.height_at(rx, y - 2, rz);
@@ -3044,6 +3251,26 @@ impl SolverState {
             }
         }
 
+        if !self.vol.is_empty() {
+            // Every swept cell at feet and head height, and y + 2 where the rising head can enter it,
+            // then the fall into a lower landing. A forbidden swept cell is a wall: aimed lines may pass it.
+            if self.headroom_forbidden(x, y + 2, z) {
+                return;
+            }
+            for k in 0..e.n_cells {
+                let cx = x + self.ext_cells[cbase + k * 2] * sx;
+                let cz = z + self.ext_cells[cbase + k * 2 + 1] * sz;
+                if self.vol_forbidden(cx, y, cz) || self.vol_forbidden(cx, y + 1, cz) || self.headroom_forbidden(cx, y + 2, cz) {
+                    if land_catch == 0 {
+                        self.ext_try_mask = self.ext_avoid[e.cells_off + k];
+                    }
+                    return;
+                }
+            }
+            if node_y < y && self.fall_forbidden(tx, tz, if land_lid1 { y } else { y + 1 }, node_y + 1) {
+                return;
+            }
+        }
         for k in 0..e.n_line {
             let c_ax = self.ext_cells[cbase + k * 2];
             let c_az = self.ext_cells[cbase + k * 2 + 1];
@@ -3160,7 +3387,7 @@ impl SolverState {
                 }
                 if dy == 1 {
                     let above = self.flags_at(x, y + 2, z);
-                    if !self.is_safe(above) {
+                    if !self.is_safe(above) || (!self.vol.is_empty() && self.vol_forbidden(x, y + 2, z)) {
                         dy -= 1;
                         continue;
                     }
@@ -3182,6 +3409,12 @@ impl SolverState {
     }
 
     fn corner_open(&mut self, cx: i32, cz: i32, y: i32, dy: i32) -> bool {
+        // The body sweeps the corner column: a forbidden cell there closes it (moveGen.ts cornerOpen).
+        if !self.vol.is_empty()
+            && self.fall_forbidden(cx, cz, (if dy > 0 { y + dy } else { y }) + 1, if dy < 0 { y + dy } else { y })
+        {
+            return false;
+        }
         let a = self.flags_at(cx, y, cz);
         let b = self.flags_at(cx, y + 1, cz);
         if !self.is_safe(a) || !self.is_safe(b) {
@@ -3268,6 +3501,15 @@ impl SolverState {
             let n0 = self.flags_at(cx, node_y, cz);
             let n1 = self.flags_at(cx, node_y + 1, cz);
             if !self.is_safe(n0) || !self.is_safe(n1) {
+                continue;
+            }
+            // The rebound rises through the slime column, the ring-2 middle and the target column;
+            // feet up to lid put the head into lid + 2.
+            if !self.vol.is_empty()
+                && (self.fall_forbidden(sx, sz, lid + 2, sy)
+                    || (i >= BOUNCE_RING1 && self.fall_forbidden(sx + (ox >> 1), sz + (oz >> 1), lid + 2, sy + 1))
+                    || self.fall_forbidden(cx, cz, lid + 2, node_y))
+            {
                 continue;
             }
             self.begin_move();
@@ -3526,6 +3768,7 @@ impl SolverState {
                 let g2 = g + self.out.cost[i];
                 let h = self.goal.heuristic(self.out.x[i], self.out.y[i], self.out.z[i]);
                 if self.max_cost > 0.0 && g2 + h > self.max_cost {
+                    self.radius_pruned = true;
                     continue;
                 }
 
@@ -3578,7 +3821,8 @@ impl SolverState {
     fn serialize_result(&mut self, status: u8) {
         let mut out = Vec::with_capacity(4096);
         out.push(status);
-        out.push(self.boundary_touched as u8);
+        // Limit bits (wasmSolver.ts readResult): 1 boundary touched, 2 radius pruned.
+        out.push(self.boundary_touched as u8 | (self.radius_pruned as u8) << 1);
 
         let mut nodes: Vec<i32> = Vec::new();
         if self.best_idx >= 0 {
@@ -3760,14 +4004,12 @@ pub unsafe extern "C" fn solve_init(params: *const u8) -> i32 {
         st.banned_edges.extend_from_slice(pairs);
     }
 
-    st.entity_keys.clear();
-    st.entity_weights.clear();
     if entity_count > 0 {
         let ents = core::slice::from_raw_parts(entity_ptr as *const i32, entity_count * 2);
-        for i in 0..entity_count {
-            st.entity_keys.push(ents[i * 2]);
-            st.entity_weights.push(ents[i * 2 + 1]);
-        }
+        let n_cells = (st.w * st.h * st.l) as usize;
+        st.ent_build(ents, n_cells);
+    } else {
+        st.ent_count = 0;
     }
 
     // Reuse the resident table unless the host supplies one in the solve parameters
@@ -3794,6 +4036,7 @@ pub unsafe extern "C" fn solve_init(params: *const u8) -> i32 {
     st.visited = 0;
     st.open_count = 0;
     st.boundary_touched = false;
+    st.radius_pruned = false;
     st.done = false;
     st.done_status = 2;
     st.result.clear();

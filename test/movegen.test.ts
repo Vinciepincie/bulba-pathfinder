@@ -27,6 +27,13 @@ import {
 } from './helpers/voxelWorld.js'
 import { MoveGen, META_PARKOUR, META_BOUNCE, META_CHAIN, META_RUN, META_AIM, MOM_NONE, momentumOf, momentumDx, momentumDz } from '../src/moveGen.js'
 import { Snapshot } from '../src/snapshot.js'
+import { rasterizeVolumes } from '../src/volumes.js'
+import type { CostVolume } from '../src/volumes.js'
+import { Solver } from '../src/solver.js'
+import { fastEvaluator } from '../src/fastEvaluator.js'
+import { serializeGoal } from '../src/goalSerde.js'
+import { GoalBlock } from '../src/goals.js'
+import { computeDigData } from '../src/digData.js'
 
 interface GenMove {
   x: number
@@ -50,13 +57,19 @@ interface GenCtx {
 // margin): the zero-margin fallback (allowParkourTight) is off unless a test
 // turns it on, or every "this jump is out of reach" assertion would meet the
 // dearer tight edge that is offered in its place.
-function makeGen (world: VoxelWorld, overrides: Record<string, unknown> = {}): GenCtx {
+function makeGen (world: VoxelWorld, overrides: Record<string, unknown> = {}, volumes: CostVolume[] = []): GenCtx {
   const bot = makeFakeBot(world)
   const movements = makeOurMovements(bot, { allowParkourTight: false, ...overrides })
   const lut = lutFor(bot, movements)
   const snap = snapshotFromWorld(world, lut)
+  snap.volume = rasterizeVolumes(snap.meta, volumes)?.data ?? null
   const gen = new MoveGen(snap, movements.toConfig(), null)
   return { gen, snap }
+}
+
+/** One forbidden cell, as a volume list. */
+function forbid (x: number, y: number, z: number): CostVolume[] {
+  return [{ cost: 'forbidden', cells: [{ x, y, z }] }]
 }
 
 /** Same but with sparse entity weights injected before MoveGen construction. */
@@ -615,6 +628,18 @@ describe('MoveGen', () => {
       expect(drop).to.have.length(1)
       expect(drop[0].cost).to.be.closeTo(KNIGHT, 1e-12)
       expect(drop[0].meta).to.equal(META_PARKOUR)
+      // A forbidden flight cell (feet or head) removes the centre line; only aimed lines beside it
+      // remain, as beside a solid cell. A forbidden landing-column cell removes every line.
+      for (const fy of [4, 5]) {
+        const left = at(movesOf(makeGen(world, FLAG, forbid(1, fy, 0)), 0, 4, 0), 2, 1, 1)
+        expect(left.filter(mv => (mv.meta & META_AIM) === 0)).to.have.length(0)
+        const solid = new VoxelWorld({ x0: -3, y0: -2, z0: -3, x1: 5, y1: 9, z1: 5 })
+        solid.fill(0, 0, 0, 0, 3, 0, STONE)
+        solid.set(2, 0, 1, STONE)
+        solid.set(1, fy, 0, STONE)
+        expect(left.map(mv => mv.aim)).to.deep.equal(at(movesOf(makeGen(solid, FLAG), 0, 4, 0), 2, 1, 1).map(mv => mv.aim))
+      }
+      expect(at(movesOf(makeGen(world, FLAG, forbid(2, 3, 1)), 0, 4, 0), 2, 1, 1)).to.have.length(0)
 
       const capped = movesOf(makeGen(world, { ...FLAG, maxDropDown: 2 }), 0, 4, 0)
       expect(at(capped, 2, 1, 1)).to.have.length(0)
@@ -717,6 +742,9 @@ describe('MoveGen', () => {
       const enter = at(moves, -1, 1, -1)
       expect(enter).to.have.length(1)
       expect(enter[0].cost).to.be.closeTo(Math.SQRT2, 1e-9)
+      // A forbidden head cell in the only open corner column closes it.
+      const blocked = makeGen(cornerWorld([1, 2]), FLAG, forbid(0, 2, -1))
+      expect(at(movesOf(blocked, 0, 1, 0), -1, 1, -1)).to.have.length(0)
     })
 
     it('no diagonal hop up into a ladder: its along-wall speed slides off the column (the hop layer verifies those)', () => {
@@ -970,6 +998,11 @@ describe('MoveGen', () => {
       expect(at(movesOf(gen, 0, 3, 1), 1, 4, 0)).to.have.length(1)
       // Flag off: no transfer.
       expect(at(movesOf(makeGen(world), 0, 1, -1), -1, 2, 0)).to.have.length(0)
+      // A forbidden cell in the open corner column, or over the head while climbing out: no transfer.
+      for (const v of [forbid(-1, 3, -1), forbid(-1, 1, -1), forbid(0, 3, -1)]) {
+        expect(at(movesOf(makeGen(world, FLAG, v), 0, 1, -1), -1, 2, 0), JSON.stringify(v)).to.have.length(0)
+      }
+      expect(at(movesOf(makeGen(world, FLAG, forbid(1, 3, -1)), 0, 1, -1), -1, 2, 0)).to.have.length(1)
       // Both corner columns blocked: no way round.
       world.fill(-1, 1, -1, -1, 3, -1, STONE)
       expect(at(movesOf(makeGen(world, FLAG), 0, 1, -1), -1, 2, 0)).to.have.length(0)
@@ -991,6 +1024,10 @@ describe('MoveGen', () => {
       expect(chain[0].meta).to.equal(META_PARKOUR | META_CHAIN | META_RUN)
       expect(chain[0].via).to.equal(ctx.snap.index(3, 1, 0))
       expect(chain[0].cost).to.be.closeTo(3.5 + Math.hypot(5, 2) + 0.5, 1e-12)
+      // The stone is the via: forbidding it removes the chain; prices on stone and landing add once each.
+      expect(at(movesOf(makeGen(world, FLAG, forbid(3, 1, 0)), 0, 1, 0), 8, 0, 2)).to.have.length(0)
+      const paid = makeGen(world, FLAG, [{ cost: 2, cells: [{ x: 3, y: 1, z: 0 }] }, { cost: 4, cells: [{ x: 8, y: 1, z: 2 }] }])
+      expect(at(movesOf(paid, 0, 1, 0), 8, 0, 2)[0].cost).to.equal(chain[0].cost + 6)
       // B itself is a plain parkour landing, and its own expansion cannot reach C.
       expect(at(moves, 3, 1, 0)[0].meta).to.equal(META_PARKOUR)
       expect(at(movesOf(ctx, 3, 1, 0), 8, 0, 2)).to.have.length(0)
@@ -1024,6 +1061,10 @@ describe('MoveGen', () => {
       const bounces = (ms: GenMove[]): GenMove[] => ms.filter(mv => (mv.meta & META_BOUNCE) !== 0)
       const bounce = bounces(at(moves, 2, 2, 0))
       expect(bounce).to.have.length(1)
+      // A forbidden slime stand removes the bounce, not the plain drop-jump.
+      const blocked = movesOf(makeGen(world, FLAG, forbid(1, 0, 0)), 0, 3, 0)
+      expect(bounces(blocked)).to.have.length(0)
+      expect(at(blocked, 2, 2, 0)).to.have.length(1)
       expect(bounce[0].meta).to.equal(META_PARKOUR | META_BOUNCE)
       expect(bounce[0].cost).to.be.closeTo(2 + 1 + 1, 1e-12) // octile(2,0) + |dy| + 1
       expect(bounce[0].via).to.equal(ctx.snap.index(1, 0, 0))
@@ -1221,5 +1262,299 @@ describe('momentum search state (allowParkourMomentum)', () => {
     expect(withFlag).to.have.length(1)
     expect(withFlag[0].cost).to.equal(plain[0].cost)
     expect(withFlag[0].meta).to.equal(plain[0].meta)
+  })
+})
+
+describe('MoveGen: cost volumes', () => {
+  const EXT = { allowParkourExtended: true }
+  /** makeGen with a rasterized volume list on the snapshot. */
+  function makeGenV (world: VoxelWorld, list: CostVolume[], overrides: Record<string, unknown> = {}): GenCtx {
+    const bot = makeFakeBot(world)
+    const movements = makeOurMovements(bot, { allowParkourTight: false, ...overrides })
+    const lut = lutFor(bot, movements)
+    const snap = snapshotFromWorld(world, lut, overrides.canDig === true)
+    const grid = rasterizeVolumes(snap.meta, list)
+    snap.volume = grid?.data ?? null
+    const dig = overrides.canDig === true
+      ? { data: computeDigData(bot as never, movements, lut), states: snap.allocStates(), breakExclusion: null }
+      : null
+    const gen = new MoveGen(snap, movements.toConfig(), null, dig)
+    return { gen, snap }
+  }
+  const cell = (x: number, y: number, z: number, cost: CostVolume['cost'] = 'forbidden'): CostVolume => ({ cost, cells: [{ x, y, z }] })
+  const key = (m: GenMove): string => `${m.x},${m.y},${m.z},${m.meta},${m.via}`
+  const keys = (ms: GenMove[]): string[] => ms.map(key).sort()
+  function flat (): VoxelWorld {
+    const world = new VoxelWorld({ x0: -3, y0: 0, z0: -3, x1: 3, y1: 6, z1: 3 })
+    world.fill(-3, 0, -3, 3, 0, 3, STONE)
+    return world
+  }
+
+  it('an empty or all-zero list leaves every move as it was', () => {
+    const base = movesOf(makeGen(flat()), 0, 1, 0)
+    const zero = makeGenV(flat(), [{ cost: 0, box: { min: { x: -3, y: 0, z: -3 }, max: { x: 3, y: 6, z: 3 } } }])
+    expect(zero.snap.volume).to.equal(null)
+    expect(movesOf(zero, 0, 1, 0)).to.deep.equal(base)
+  })
+
+  it('a cost adds max(feet, head) / once per node, never their sum', () => {
+    const base = movesOf(makeGen(flat()), 0, 1, 0)
+    const ctx = makeGenV(flat(), [cell(1, 1, 0, 3), cell(1, 2, 0, 2), cell(0, 2, 1, 1.25), cell(-1, 1, 0, 0.5), cell(-1, 1, 0, 0.25)])
+    const moves = movesOf(ctx, 0, 1, 0)
+    expect(keys(moves)).to.deep.equal(keys(base))
+    expect(at(moves, 1, 1, 0)[0].cost).to.equal(1 + 3)
+    expect(at(moves, 0, 1, 1)[0].cost).to.equal(1 + 1.25) // head only
+    expect(at(moves, -1, 1, 0)[0].cost).to.equal(1 + 0.75) // overlapping volumes add
+    expect(at(moves, 1, 1, 1)[0].cost).to.equal(Math.SQRT2)
+  })
+
+  it('a forbidden feet or head cell removes exactly the walk into it', () => {
+    const base = keys(movesOf(makeGen(flat()), 0, 1, 0))
+    for (const y of [1, 2]) {
+      const moves = movesOf(makeGenV(flat(), [cell(1, y, 0)]), 0, 1, 0)
+      expect(keys(moves), `forbidden at y ${y}`).to.deep.equal(base.filter(k => !k.startsWith('1,1,0,')))
+    }
+    // A cell under the floor or above the head changes nothing.
+    expect(keys(movesOf(makeGenV(flat(), [cell(1, 0, 0), cell(1, 3, 0)]), 0, 1, 0))).to.deep.equal(base)
+  })
+
+  it('jump-up: a forbidden cell over the take-off head removes the jump, not the walk', () => {
+    const world = flat()
+    world.set(1, 1, 0, STONE)
+    expect(at(movesOf(makeGen(world), 0, 1, 0), 1, 2, 0)).to.have.length(1)
+    const moves = movesOf(makeGenV(world, [cell(0, 3, 0)]), 0, 1, 0)
+    expect(at(moves, 1, 2, 0)).to.have.length(0)
+    expect(at(moves, -1, 1, 0)).to.have.length(1)
+    expect(at(movesOf(makeGenV(world, [cell(1, 3, 0)]), 0, 1, 0), 1, 2, 0)).to.have.length(0)
+  })
+
+  it('diagonal: one forbidden corner is brushed past, two remove the step', () => {
+    const one = movesOf(makeGenV(flat(), [cell(1, 1, 0)]), 0, 1, 0)
+    expect(at(one, 1, 1, 1)).to.have.length(1)
+    const two = movesOf(makeGenV(flat(), [cell(1, 1, 0), cell(0, 2, 1)]), 0, 1, 0)
+    expect(at(two, 1, 1, 1)).to.have.length(0)
+  })
+
+  it('a drop never falls through a forbidden cell of its column (depth 2..4)', () => {
+    for (const d of [2, 3, 4]) {
+      const world = new VoxelWorld({ x0: -2, y0: 0, z0: -2, x1: 3, y1: d + 6, z1: 2 })
+      world.fill(1, 1, -2, 3, 1, 2, STONE) // landing, stand y 2
+      world.fill(-2, 1 + d, -2, 0, 1 + d, 2, STONE) // stand y 2 + d
+      const top = 2 + d
+      expect(at(movesOf(makeGen(world, { maxDropDown: 5 }), 0, top, 0), 1, 2, 0)).to.have.length(1)
+      for (let y = 2; y <= top + 1; y++) {
+        const moves = movesOf(makeGenV(world, [cell(1, y, 0)], { maxDropDown: 5 }), 0, top, 0)
+        expect(at(moves, 1, 2, 0), `depth ${d}, forbidden at y ${y}`).to.have.length(0)
+      }
+      // Beside the column: still dropped.
+      expect(at(movesOf(makeGenV(world, [cell(1, 3, 1)], { maxDropDown: 5 }), 0, top, 0), 1, 2, 0)).to.have.length(1)
+    }
+    // Straight down (moveDown) through a shaft.
+    const shaft = new VoxelWorld({ x0: -2, y0: 0, z0: -2, x1: 2, y1: 9, z1: 2 })
+    shaft.fill(-2, 1, -2, 2, 1, 2, STONE)
+    expect(at(movesOf(makeGen(shaft), 0, 5, 0), 0, 2, 0)).to.have.length(1)
+    for (const y of [2, 3, 4]) {
+      expect(at(movesOf(makeGenV(shaft, [cell(0, y, 0)]), 0, 5, 0), 0, 2, 0), `shaft y ${y}`).to.have.length(0)
+    }
+  })
+
+  it('cardinal parkour: a forbidden gap cell at feet or head removes the jump over it', () => {
+    function gapWorld (gap: number): VoxelWorld {
+      const far = gap + 1
+      const world = new VoxelWorld({ x0: -2, y0: 0, z0: -2, x1: far + 2, y1: 6, z1: 2 })
+      world.fill(-2, 0, -2, 0, 0, 2, STONE)
+      world.fill(far, 0, -2, far + 2, 0, 2, STONE)
+      return world
+    }
+    const jumps = (ctx: GenCtx): GenMove[] => movesOf(ctx, 0, 1, 0).filter(mv => (mv.meta & META_PARKOUR) !== 0)
+    expect(jumps(makeGen(gapWorld(2)))).to.have.length(1)
+    for (const c of [[1, 1], [1, 2], [2, 1], [2, 2]]) {
+      expect(jumps(makeGenV(gapWorld(2), [cell(c[0], c[1], 0)])), `gap cell ${c}`).to.have.length(0)
+    }
+    expect(jumps(makeGenV(gapWorld(2), [cell(1, 0, 0), cell(2, 4, 0)]))).to.have.length(1)
+  })
+
+  it('extended parkour: a forbidden swept cell removes the jump; the landing column too', () => {
+    const world = new VoxelWorld({ x0: -3, y0: -2, z0: -3, x1: 5, y1: 7, z1: 5 })
+    world.set(0, 0, 0, STONE)
+    world.set(2, 0, 2, STONE) // full (2,2)
+    expect(at(movesOf(makeGen(world, EXT), 0, 1, 0), 2, 1, 2)).to.have.length(1)
+    for (const y of [1, 2]) {
+      expect(at(movesOf(makeGenV(world, [cell(1, y, 1)], EXT), 0, 1, 0), 2, 1, 2), `centre cell y ${y}`).to.have.length(0)
+    }
+    expect(at(movesOf(makeGenV(world, [cell(1, 0, 1), cell(-2, 1, -2)], EXT), 0, 1, 0), 2, 1, 2)).to.have.length(1)
+    // A drop-jump falls through its landing column from flight level.
+    const drop = new VoxelWorld({ x0: -3, y0: -2, z0: -3, x1: 5, y1: 9, z1: 5 })
+    drop.fill(0, 0, 0, 0, 3, 0, STONE) // stand y 4
+    drop.set(2, 0, 1, STONE) // stand y 1
+    expect(at(movesOf(makeGen(drop, EXT), 0, 4, 0), 2, 1, 1)).to.have.length(1)
+    for (const y of [3, 4, 5]) {
+      expect(at(movesOf(makeGenV(drop, [cell(2, y, 1)], EXT), 0, 4, 0), 2, 1, 1), `column y ${y}`).to.have.length(0)
+    }
+  })
+
+  it('slime bounce: a forbidden slime stand removes the bounce, not the drop-jump to the same ledge', () => {
+    const slime = mcData.blocksByName.slime_block.minStateId as number
+    const world = new VoxelWorld({ x0: -4, y0: -3, z0: -4, x1: 8, y1: 9, z1: 8 })
+    world.fill(0, 0, 0, 0, 2, 0, STONE) // stand (0,3,0)
+    world.set(1, -1, 0, slime) // stand (1,0,0)
+    world.set(2, 1, 0, STONE_SLAB_BOTTOM) // ledge stand (2,2,0)
+    const bounces = (ms: GenMove[]): GenMove[] => ms.filter(mv => (mv.meta & META_BOUNCE) !== 0)
+    expect(bounces(movesOf(makeGen(world, EXT), 0, 3, 0))).to.have.length(1)
+    const moves = movesOf(makeGenV(world, [cell(1, 0, 0)], EXT), 0, 3, 0)
+    expect(bounces(moves)).to.have.length(0)
+    expect(at(moves, 2, 2, 0).filter(mv => (mv.meta & META_BOUNCE) === 0)).to.have.length(1)
+    // Its rebound column: the slime stand's head cell.
+    expect(bounces(movesOf(makeGenV(world, [cell(1, 1, 0)], EXT), 0, 3, 0))).to.have.length(0)
+  })
+
+  it('momentum chain: costs the stone once and the landing once; a forbidden stone removes the chain', () => {
+    const world = new VoxelWorld({ x0: -3, y0: -3, z0: -4, x1: 12, y1: 7, z1: 6 })
+    world.set(0, 0, 0, STONE)
+    world.set(3, 0, 0, OAK_FENCE_DRY) // stone, stand (3,1,0)
+    world.set(8, -1, 2, STONE) // stand (8,0,2)
+    const plain = movesOf(makeGen(world, EXT), 0, 1, 0)
+    const chain0 = at(plain, 8, 0, 2).filter(mv => (mv.meta & META_CHAIN) !== 0)[0]
+    const stone0 = at(plain, 3, 1, 0)[0]
+    const priced = movesOf(makeGenV(world, [cell(3, 1, 0, 2), cell(8, 1, 2, 1)], EXT), 0, 1, 0)
+    expect(at(priced, 3, 1, 0)[0].cost).to.equal(stone0.cost + 2)
+    const chain = at(priced, 8, 0, 2).filter(mv => (mv.meta & META_CHAIN) !== 0)
+    expect(chain).to.have.length(1)
+    expect(chain[0].cost).to.equal(chain0.cost + 2 + 1)
+    const banned = movesOf(makeGenV(world, [cell(3, 2, 0)], EXT), 0, 1, 0)
+    expect(at(banned, 3, 1, 0)).to.have.length(0)
+    expect(banned.filter(mv => (mv.meta & META_CHAIN) !== 0)).to.have.length(0)
+  })
+
+  it('a forbidden cell is never dug', () => {
+    const world = flat()
+    world.fill(1, 1, 0, 1, 2, 0, STONE)
+    const dig = at(movesOf(makeGenV(world, [], { canDig: true }), 0, 1, 0), 1, 1, 0)
+    expect(dig).to.have.length(1)
+    const ctx = makeGenV(world, [cell(1, 2, 0)], { canDig: true })
+    expect(at(movesOf(ctx, 0, 1, 0), 1, 1, 0)).to.have.length(0)
+  })
+
+  it('oracle: a forbidden box keeps every node out, a 1000-cost step callback still drops into it', () => {
+    // A platform (stand y 4) over a floor (stand y 1); the strip x = 1 under its edge is the box.
+    // A staircase at z -3 goes round it.
+    const world = new VoxelWorld({ x0: -3, y0: -1, z0: -4, x1: 8, y1: 8, z1: 4 })
+    world.fill(-3, 0, -4, 8, 0, 4, STONE)
+    world.fill(-3, 1, -4, 0, 3, 4, STONE)
+    world.set(1, 1, -3, STONE); world.set(1, 2, -3, STONE)
+
+    const inBox = (x: number, y: number, z: number): boolean => x === 1 && y >= 1 && y <= 2 && z >= -2 && z <= 4
+    const box: CostVolume = { cost: 'forbidden', box: { min: { x: 1, y: 1, z: -2 }, max: { x: 1, y: 2, z: 4 } } }
+    const bot = makeFakeBot(world)
+    const movements = makeOurMovements(bot)
+    const lut = lutFor(bot, movements)
+    const goal = new GoalBlock(6, 1, 0)
+    const run = (volume: boolean): Array<{ x: number, y: number, z: number }> => {
+      const snap = snapshotFromWorld(world, lut)
+      if (volume) snap.volume = rasterizeVolumes(snap.meta, [box])!.data
+      const step = volume ? null : (x: number, y: number, z: number): number => inBox(x, y, z) ? 1000 : 0
+      const solver = new Solver(snap, movements.toConfig(), fastEvaluator(serializeGoal(goal)!)!, { x: 0, y: 4, z: 0 }, { timeout: 10000, searchRadius: -1 }, step)
+      let r = solver.compute(1e9)
+      while (r.status === 'partial') r = solver.compute(1e9)
+      expect(r.status).to.equal('success')
+      return r.path
+    }
+    const viaVolume = run(true)
+    expect(viaVolume.some(n => inBox(n.x, n.y, n.z) || inBox(n.x, n.y + 1, n.z))).to.equal(false)
+    const viaCallback = run(false)
+    expect(viaCallback.some(n => inBox(n.x, n.y, n.z)), 'the callback lets a drop land in the box').to.equal(true)
+  })
+
+  // Review repairs (flex-u1 repair.md): each case failed before its fix.
+  it('parkour: a forbidden cell the jumping head rises into (y + 2) removes the jump', () => {
+    const world = new VoxelWorld({ x0: -4, y0: -2, z0: -4, x1: 8, y1: 8, z1: 4 })
+    world.set(0, 0, 0, STONE)
+    world.set(3, 0, 0, STONE)
+    for (const prof of [{}, EXT]) {
+      const name = JSON.stringify(prof)
+      expect(at(movesOf(makeGen(world, prof), 0, 1, 0), 3, 1, 0), name).to.have.length.greaterThan(0)
+      expect(at(movesOf(makeGenV(world, [cell(0, 3, 0)], prof), 0, 1, 0), 3, 1, 0), `${name} take-off`).to.have.length(0)
+      for (const gx of [1, 2]) {
+        // Only aimed lines that pass beside the column survive, as beside a solid pillar there.
+        const left = at(movesOf(makeGenV(world, [cell(gx, 3, 0)], prof), 0, 1, 0), 3, 1, 0)
+        expect(left.filter(mv => (mv.meta & META_AIM) === 0), `${name} gap ${gx}`).to.have.length(0)
+        const pillar = new VoxelWorld({ x0: -4, y0: -2, z0: -4, x1: 8, y1: 8, z1: 4 })
+        pillar.set(0, 0, 0, STONE)
+        pillar.set(3, 0, 0, STONE)
+        pillar.fill(gx, 1, 0, gx, 2, 0, STONE)
+        expect(left.map(mv => mv.aim), `${name} gap ${gx}`).to.deep.equal(at(movesOf(makeGen(pillar, prof), 0, 1, 0), 3, 1, 0).map(mv => mv.aim))
+      }
+      // Two cells above the head is out of reach.
+      expect(at(movesOf(makeGenV(world, [cell(1, 4, 0), cell(2, 4, 0)], prof), 0, 1, 0), 3, 1, 0), name).to.have.length.greaterThan(0)
+    }
+    // Extended diagonal: the swept cell's y + 2 and the take-off's y + 2.
+    const diag = new VoxelWorld({ x0: -3, y0: -2, z0: -3, x1: 5, y1: 7, z1: 5 })
+    diag.set(0, 0, 0, STONE)
+    diag.set(2, 0, 2, STONE)
+    expect(at(movesOf(makeGen(diag, EXT), 0, 1, 0), 2, 1, 2)).to.have.length(1)
+    expect(at(movesOf(makeGenV(diag, [cell(1, 3, 1)], EXT), 0, 1, 0), 2, 1, 2)).to.have.length(0)
+    expect(at(movesOf(makeGenV(diag, [cell(0, 3, 0)], EXT), 0, 1, 0), 2, 1, 2)).to.have.length(0)
+    expect(at(movesOf(makeGenV(diag, [cell(1, 4, 1)], EXT), 0, 1, 0), 2, 1, 2)).to.have.length(1)
+  })
+
+  it('a node on a fence top keeps its raised head (y + 2) out of a forbidden cell', () => {
+    const world = new VoxelWorld({ x0: -3, y0: -1, z0: -3, x1: 3, y1: 6, z1: 3 })
+    world.set(0, 0, 0, STONE)
+    world.set(1, 0, 0, OAK_FENCE_DRY)
+    expect(at(movesOf(makeGen(world, EXT), 0, 1, 0), 1, 1, 0)).to.have.length(1)
+    expect(at(movesOf(makeGenV(world, [cell(1, 3, 0)], EXT), 0, 1, 0), 1, 1, 0)).to.have.length(0)
+    expect(at(movesOf(makeGenV(world, [cell(1, 4, 0)], EXT), 0, 1, 0), 1, 1, 0)).to.have.length(1)
+  })
+
+  it('extended parkour: a forbidden run-up cell gives no run-up reach', () => {
+    const prof = { ...EXT, allowParkourMomentum: true }
+    const world = new VoxelWorld({ x0: -3, y0: -1, z0: -3, x1: 7, y1: 6, z1: 5 })
+    world.set(0, 0, 0, STONE)
+    world.set(-1, 0, 0, STONE)
+    world.set(4, 1, 2, STONE)
+    const bare = new VoxelWorld({ x0: -3, y0: -1, z0: -3, x1: 7, y1: 6, z1: 5 })
+    bare.set(0, 0, 0, STONE)
+    bare.set(4, 1, 2, STONE)
+    expect(at(movesOf(makeGen(bare, prof), 0, 1, 0), 4, 2, 2), 'out of standing reach').to.have.length(0)
+    expect(at(movesOf(makeGen(world, prof), 0, 1, 0), 4, 2, 2), 'in running reach').to.have.length.greaterThan(0)
+    for (const y of [1, 2]) {
+      expect(at(movesOf(makeGenV(world, [cell(-1, y, 0)], prof), 0, 1, 0), 4, 2, 2), `run-up y ${y}`).to.have.length(0)
+    }
+  })
+
+  it('extended parkour: a forbidden corridor cell lets an aimed line pass beside it, like a solid one', () => {
+    const world = new VoxelWorld({ x0: -4, y0: -1, z0: -2, x1: 3, y1: 6, z1: 6 })
+    world.set(0, 0, 0, STONE)
+    world.set(-1, 0, 3, STONE)
+    const solid = new VoxelWorld({ x0: -4, y0: -1, z0: -2, x1: 3, y1: 6, z1: 6 })
+    solid.set(0, 0, 0, STONE)
+    solid.set(-1, 0, 3, STONE)
+    solid.set(-1, 1, 1, STONE)
+    solid.set(-1, 2, 1, STONE)
+    const aimed = (ms: GenMove[]): GenMove[] => at(ms, -1, 1, 3).filter(mv => (mv.meta & META_AIM) !== 0)
+    expect(aimed(movesOf(makeGen(solid, EXT), 0, 1, 0)), 'beside a solid').to.have.length.greaterThan(0)
+    expect(aimed(movesOf(makeGenV(world, [cell(-1, 1, 1), cell(-1, 2, 1)], EXT), 0, 1, 0)), 'beside a forbidden').to.have.length.greaterThan(0)
+  })
+
+  it('slime bounce: the rebound head (lid + 2) stays out of a forbidden target column cell', () => {
+    const slime = mcData.blocksByName.slime_block.minStateId as number
+    const world = new VoxelWorld({ x0: -4, y0: -3, z0: -4, x1: 8, y1: 12, z1: 8 })
+    world.fill(0, 0, 0, 0, 5, 0, STONE) // stand (0,6,0)
+    world.set(1, -1, 0, slime) // stand (1,0,0), drop 6: lid 3
+    world.set(2, 1, 0, STONE_SLAB_BOTTOM) // ledge stand (2,2,0)
+    const bounces = (ms: GenMove[]): GenMove[] => at(ms, 2, 2, 0).filter(mv => (mv.meta & META_BOUNCE) !== 0)
+    const prof = { ...EXT, maxDropDown: 8 }
+    expect(bounces(movesOf(makeGen(world, prof), 0, 6, 0))).to.have.length(1)
+    expect(bounces(movesOf(makeGenV(world, [cell(2, 5, 0)], prof), 0, 6, 0))).to.have.length(0)
+    expect(bounces(movesOf(makeGenV(world, [cell(2, 6, 0)], prof), 0, 6, 0))).to.have.length(1)
+  })
+
+  it('a solid forbidden cell seen only by safeOrBreak is never broken (jump-up take-off head)', () => {
+    const world = flat()
+    world.set(1, 1, 0, STONE) // step: jump-up to (1,2,0)
+    world.set(0, 3, 0, STONE) // breakable take-off ceiling
+    const up = (ctx: GenCtx): GenMove[] => at(movesOf(ctx, 0, 1, 0), 1, 2, 0)
+    expect(up(makeGenV(world, [], { canDig: true })), 'breaks the ceiling').to.have.length(1)
+    expect(up(makeGenV(world, [cell(0, 3, 0)], { canDig: true }))).to.have.length(0)
   })
 })

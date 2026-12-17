@@ -13,6 +13,7 @@ import { bakeEntityIndex } from '../src/snapshot.js'
 import { computeDigData } from '../src/digData.js'
 import type { DigData } from '../src/types.js'
 import type { RawSolveResult } from '../src/solver.js'
+import { rasterizeVolumes } from '../src/volumes.js'
 
 const pkgRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 const workerEntry = join(pkgRoot, 'dist', 'esm', 'worker', 'entry.js')
@@ -227,6 +228,119 @@ describe('worker round-trip', function () {
       expect(r.status).to.be.oneOf(['noPath', 'timeout'])
       expect(partials).to.be.greaterThan(0)
     } finally {
+      await host.terminate()
+    }
+  })
+
+  it('cost volumes cross to the worker: both cores take the same detour (wasm after prewarm), then the plain path returns', async () => {
+    const world = new VoxelWorld({ x0: -4, y0: -2, z0: -4, x1: 40, y1: 8, z1: 40 })
+    world.fill(-4, -1, -4, 40, -1, 40, STONE)
+    const bot = makeFakeBot(world)
+    const movements = makeOurMovements(bot)
+    const lut = lutFor(bot, movements)
+    const snapshot = snapshotFromWorld(world, lut)
+    bakeEntityIndex(snapshot, movements)
+    const host = new SolverWorkerHost()
+    host.setEntryPath(workerEntry)
+    host.prewarm(200_000)
+    const descriptor = serializeGoal(new GoalBlock(30, 0, 30))!
+    const solve = async (core?: 'wasm' | 'js'): Promise<RawSolveResult> => {
+      const handle = await host.solve({
+        snapshot, lut, cfg: movements.toConfig(), goal: descriptor, start: { x: 0, y: 0, z: 0 },
+        timeout: 5000, searchRadius: -1, sliceMs: 1e9, core, onPartial: () => {}
+      })
+      if (!handle) throw new Error('worker unavailable')
+      return await handle.promise
+    }
+    try {
+      // The core loads after the worker starts; wait until solves run on it.
+      let plain = await solve()
+      for (let i = 0; i < 100 && plain.engine !== 'wasm'; i++) {
+        await new Promise(resolve => setTimeout(resolve, 50))
+        plain = await solve()
+      }
+      expect(plain.engine).to.equal('wasm')
+      const inWall = (n: { x: number, z: number }): boolean => n.x >= 8 && n.x <= 22 && n.z >= -4 && n.z <= 26
+      expect(plain.path.some(inWall)).to.equal(true)
+      const grid = rasterizeVolumes(snapshot.meta, [{ cost: 'forbidden', box: { min: { x: 8, y: -2, z: -4 }, max: { x: 22, y: 8, z: 26 } } }], { start: { x: 0, y: 0, z: 0 } })!
+      snapshot.volume = grid.data
+      snapshot.volumeKey = grid.key
+      const wasm = await solve()
+      const js = await solve('js')
+      expect(wasm.engine).to.equal('wasm')
+      expect(js.engine).to.equal('js')
+      expect(wasm.status).to.equal('success')
+      expect(wasm.path.some(inWall)).to.equal(false)
+      expect(js.path).to.deep.equal(wasm.path)
+      expect(js.cost).to.equal(wasm.cost)
+      expect(js.visitedNodes).to.equal(wasm.visitedNodes)
+      expect(wasm.cost).to.be.greaterThan(plain.cost)
+      // A priced (not forbidden) grid under a new key: re-uploaded, same answer from both cores.
+      const priced = rasterizeVolumes(snapshot.meta, [{ cost: 10, box: { min: { x: 8, y: -2, z: -4 }, max: { x: 22, y: 8, z: 26 } } }])!
+      snapshot.volume = priced.data
+      snapshot.volumeKey = priced.key
+      const pw = await solve()
+      const pj = await solve('js')
+      expect(pw.engine).to.equal('wasm')
+      expect(pw.status).to.equal('success')
+      expect(pj.path).to.deep.equal(pw.path)
+      expect(pj.cost).to.equal(pw.cost)
+      expect(pw.cost).to.be.greaterThan(plain.cost)
+      // The next solve without a grid is the plain one again, on both cores.
+      snapshot.volume = null
+      snapshot.volumeKey = ''
+      const again = await solve()
+      expect(again.engine).to.equal('wasm')
+      expect(again.path).to.deep.equal(plain.path)
+      expect((await solve('js')).path).to.deep.equal(plain.path)
+    } finally {
+      await host.terminate()
+    }
+  })
+
+  it('two solves started together on one snapshot keep their own volume grids', async () => {
+    const world = new VoxelWorld({ x0: -4, y0: -2, z0: -4, x1: 40, y1: 8, z1: 40 })
+    world.fill(-4, -1, -4, 40, -1, 40, STONE)
+    const bot = makeFakeBot(world)
+    const movements = makeOurMovements(bot)
+    const lut = lutFor(bot, movements)
+    const snapshot = snapshotFromWorld(world, lut)
+    bakeEntityIndex(snapshot, movements)
+    const host = new SolverWorkerHost()
+    host.setEntryPath(workerEntry)
+    host.prewarm(200_000)
+    const descriptor = serializeGoal(new GoalBlock(30, 0, 30))!
+    // Not awaited before the caller moves on, as two concurrent goals would.
+    const start = (): Promise<RawSolveResult> => host.solve({
+      snapshot, lut, cfg: movements.toConfig(), goal: descriptor, start: { x: 0, y: 0, z: 0 },
+      timeout: 5000, searchRadius: -1, sliceMs: 1e9, onPartial: () => {}
+    }).then(async h => { if (!h) throw new Error('worker unavailable'); return await h.promise })
+    const inWall = (n: { x: number, z: number }): boolean => n.x >= 8 && n.x <= 22 && n.z >= -4 && n.z <= 26
+    const grid = rasterizeVolumes(snapshot.meta, [{ cost: 'forbidden', box: { min: { x: 8, y: -2, z: -4 }, max: { x: 22, y: 8, z: 26 } } }])!
+    const setVolume = (on: boolean): void => {
+      snapshot.volume = on ? grid.data : null
+      snapshot.volumeKey = on ? grid.key : ''
+    }
+    try {
+      let plain = await start()
+      for (let i = 0; i < 100 && plain.engine !== 'wasm'; i++) {
+        await new Promise(resolve => setTimeout(resolve, 50))
+        plain = await start()
+      }
+      expect(plain.engine).to.equal('wasm')
+      expect(plain.path.some(inWall)).to.equal(true)
+      for (const firstOn of [true, false]) {
+        setVolume(firstOn)
+        const a = start()
+        setVolume(!firstOn)
+        const b = start()
+        const [ra, rb] = await Promise.all([a, b])
+        const [withVol, without] = firstOn ? [ra, rb] : [rb, ra]
+        expect(withVol.path.some(inWall), `grid solve, first ${String(firstOn)}`).to.equal(false)
+        expect(without.path, `plain solve, first ${String(firstOn)}`).to.deep.equal(plain.path)
+      }
+    } finally {
+      setVolume(false)
       await host.terminate()
     }
   })

@@ -64,21 +64,6 @@ export interface SnapshotMeta {
   patchCount: number
 }
 
-export interface SnapshotBuffers {
-  meta: SnapshotMeta
-  /** LutFlags byte per cell, backed by SharedArrayBuffer. */
-  flags: Uint8Array
-  /** Packed height byte per cell: low six bits are collision height in 1/32 blocks. */
-  heights: Uint8Array
-  /** Sparse entity-intersection pairs (cellIdx, weight), matching Movements.entityIntersections.
-   * Empty when allowEntityDetection is disabled. */
-  entityIdx: Int32Array
-  entityWeight: Int32Array
-  /** Sparse exclusion-step weights (cellIdx, weight); empty unless exclusionAreasStep set. */
-  exclusionIdx: Int32Array
-  exclusionWeight: Int32Array
-}
-
 /** Serializable movement profile used by the solver. */
 export interface MovementsConfig {
   /** Touchdown damage a hop search refuses, set under a health floor. Not read by the core search. */

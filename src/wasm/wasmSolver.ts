@@ -29,6 +29,8 @@ interface WasmExports {
   result_ptr (): number
   arena_reserve (n: number, momentum: number): void
   node_reached? (x: number, y: number, z: number): number
+  vol_begin? (n: number): void
+  vol_ptr? (): number
 }
 
 const GOAL_KINDS: Record<string, number> = {
@@ -97,6 +99,10 @@ export interface WasmSnapshotInput {
   entityWeight: Int32Array
   /** Banned (from cell, to cell) move pairs (SnapshotView.bannedEdges). */
   bannedEdges?: Int32Array | null
+  /** Cost-volume grid (SnapshotView.volume), one u16 per cell; null or absent without volumes. */
+  volume?: Uint16Array | null
+  /** Content key of `volume` for residency; absent means upload every solve. */
+  volumeKey?: string
 }
 
 export interface WasmSolveOptions {
@@ -115,6 +121,8 @@ export class WasmSolver {
   private lastDigKey: string | null = null
   /** Whether the extended-parkour table is resident in the core (ext_begin / ext_commit). */
   private extResident = false
+  /** Residency key of the volume grid in the core: '' none, null unknown (after a failure). */
+  private lastVolKey: string | null = ''
 
   private constructor (exports: WasmExports) {
     this.exports = exports
@@ -161,6 +169,7 @@ export class WasmSolver {
       this.lastSnapKey = null
       this.lastDigKey = null
       this.extResident = false
+      this.lastVolKey = null
       throw error
     }
   }
@@ -211,6 +220,25 @@ export class WasmSolver {
       ex.snap_set_meta(m.x0, m.y0, m.z0, m.w, m.h, m.l, m.worldMinY)
       this.lastSnapKey = snapKey
       if (timing) uploadMs = performance.now() - startTime
+    }
+
+    // Volume residency is independent of the snapshot: two goals share blocks, not volumes.
+    const vol = snap.volume ?? null
+    if (vol !== null) {
+      if (vol.length !== n) throw new RangeError(`volume grid has ${vol.length} cells, the snapshot ${n}`)
+      if (ex.vol_begin === undefined || ex.vol_ptr === undefined) throw new Error('wasm core has no cost-volume support')
+      const volKey = snap.volumeKey !== undefined && snap.volumeKey !== '' ? `${n}:${snap.volumeKey}` : null
+      if (volKey === null || this.lastVolKey !== volKey) {
+        this.lastVolKey = null
+        ex.vol_begin(n)
+        const volPtr = ex.vol_ptr()
+        // vol_begin can grow memory: take the view after it.
+        new Uint8Array(ex.memory.buffer).set(new Uint8Array(vol.buffer, vol.byteOffset, n * 2), volPtr)
+        this.lastVolKey = volKey
+      }
+    } else if (this.lastVolKey !== '') {
+      if (ex.vol_begin !== undefined) ex.vol_begin(0)
+      this.lastVolKey = ''
     }
 
     if (cfg.canDig && dig) {
@@ -361,7 +389,9 @@ export class WasmSolver {
     const view = new DataView(ex.memory.buffer, ptr, len)
     let off = 0
     const statusByte = view.getUint8(off); off += 1
-    const boundaryLimited = view.getUint8(off) !== 0; off += 1
+    const limits = view.getUint8(off); off += 1
+    const boundaryLimited = (limits & 1) !== 0
+    const radiusLimited = (limits & 2) !== 0
     const cost = view.getFloat64(off, true); off += 8
     const visitedNodes = view.getUint32(off, true); off += 4
     const generatedNodes = view.getUint32(off, true); off += 4
@@ -428,7 +458,8 @@ export class WasmSolver {
       generatedNodes,
       path,
       touchedChunks,
-      boundaryLimited
+      boundaryLimited,
+      radiusLimited
     }
   }
 }

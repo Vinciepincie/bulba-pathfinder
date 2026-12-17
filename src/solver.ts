@@ -30,6 +30,8 @@ export interface RawSolveResult {
   path: RawPathNode[]
   touchedChunks: Array<[number, number]>
   boundaryLimited: boolean
+  /** Moves were pruned by searchRadius, so a noPath is not proof. Set by both cores. */
+  radiusLimited?: boolean
   /** Which engine produced this result ('js' when absent). */
   engine?: 'js' | 'wasm'
   /** Physics-verified hops stitched into the path (hopPipeline.ts, allowParkourPhysics). */
@@ -153,6 +155,8 @@ export class Solver {
   private readonly chunkSet = new Set<number>()
   private readonly chunkList: Array<[number, number]> = []
   private done = false
+  /** A move was pruned by the search radius (maxCost). */
+  private radiusPruned = false
   /** Saved terminal result; compute() must not read an array pool released to another solve. */
   private finalResult: RawSolveResult | null = null
   /** Per-node toBreak (cell indices) for canDig solves; lazily created. */
@@ -370,7 +374,8 @@ export class Solver {
       generatedNodes: this.visited + this.openCount,
       path,
       touchedChunks: this.chunkList.slice(),
-      boundaryLimited: this.moveGen.boundaryTouched
+      boundaryLimited: this.moveGen.boundaryTouched,
+      radiusLimited: this.radiusPruned
     }
   }
 
@@ -457,7 +462,10 @@ export class Solver {
 
         const g2 = g + outCost[i]
         const h = goal.heuristic(outX[i], outY[i], outZ[i])
-        if (maxCost > 0 && g2 + h > maxCost) continue
+        if (maxCost > 0 && g2 + h > maxCost) {
+          this.radiusPruned = true
+          continue
+        }
 
         if (touched) {
           if (closedAll[nIdx] !== 0) {
@@ -519,7 +527,8 @@ export class Solver {
       generatedNodes: this.visited + this.openCount,
       path: [],
       touchedChunks: this.chunkList.slice(),
-      boundaryLimited: this.moveGen.boundaryTouched
+      boundaryLimited: this.moveGen.boundaryTouched,
+      radiusLimited: this.radiusPruned
     }
   }
 }

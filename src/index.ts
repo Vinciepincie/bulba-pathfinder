@@ -19,6 +19,7 @@ export type {
   RouteStartEvent, RouteStepEvent, RouteStepInfo
 } from './api.js'
 
+export type { CostVolume, CostVolumes, CostVolumeShape, XYZ } from './volumes.js'
 export type { InterruptHandle, InterruptOptions, MotionPhase } from './interrupt.js'
 export { ActionError, ActionErrors, DEFAULT_ACTION_CONFIG } from './actions/types.js'
 export type {
