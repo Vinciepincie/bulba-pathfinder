@@ -56,6 +56,18 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   `computePath` with no `movements` plans with the installed profile, never a running goal's own. A goal object that
   is installed again with another profile counts as a new goal: the earlier `goto` rejects with `GoalChanged`. Two
   `goto` calls without the option still share one goal object as before.
+- Cost volumes: shapes (box, sphere, cylinder, capsule, a list of cells) the planner prices or keeps out of, given
+  on a profile (`movements.costVolumes`), per goal (`goto(goal, { costVolumes })`, a list or a function called before
+  every search of the goal) or per query (`computePath`, `getPathFromTo`). A number is added once per path node in the
+  volume, `'forbidden'` keeps every node and move out (walks, jumps, drops and falls), and `'clear'` frees the cells
+  of earlier volumes, for a passage through a forbidden room. A bot standing in a forbidden volume walks out at its
+  `whenInside` price. Volumes are data, so the search stays on the worker and in wasm, unlike `exclusionAreasStep`.
+  The path shortcut and the corner cut never take a line across a priced or forbidden cell, jump skips are not tried
+  next to one, and free motion to an entity is off while the goal has volumes. The worker's physics hop search is off
+  while a volume reaches into the search's box. A bad list rejects with `InvalidCostVolume` (a `RangeError`, `code`
+  `'invalid_cost_volume'`, with `index` and `id`) before the goal changes; a volume function that throws stops the
+  goal with `PathStopped`, reason `volumes_failed`, and the thrown value as `cause`. Types `CostVolume`,
+  `CostVolumes`, `CostVolumeShape`, `XYZ` and `InvalidCostVolumeError`. Without volumes nothing changes.
 
 ### Changed
 
