@@ -168,14 +168,20 @@ interface Prepared {
 
 export async function runReachable (host: ReachHost, targets: ReadonlyArray<Goal | XYZ>, options: ReachableOptions = {}): Promise<ReachableResult> {
   const startedAt = performance.now()
-  const prep = host.searchWork(() => prepare(host, targets, options, startedAt))
+  // Options read once, as search work: a getter of theirs can open no route after the last epoch check.
+  let opts: ReachableOptions = {}
+  const prep = host.searchWork(() => {
+    opts = { ...options }
+    return prepare(host, targets, opts, startedAt)
+  })
   if (prep === null) {
     return { targets: [], status: 'complete', time: performance.now() - startedAt, visitedNodes: 0, generatedNodes: 0, boundaryLimited: false, unloadedLimited: false, engine: 'js' }
   }
-  const raw = prep.live.length > 0 ? await search(host, prep, options.signal) : noSearch()
+  const signal = opts.signal
+  const raw = prep.live.length > 0 ? await search(host, prep, signal) : noSearch()
   host.refuseInRoute('reachable', prep.epoch)
   // A goal callback of the last slice may have aborted it.
-  if (options.signal?.aborted === true) throw host.abortReason(options.signal)
+  if (signal?.aborted === true) throw host.abortReason(signal)
   return verdicts(host, prep, raw, startedAt)
 }
 
@@ -211,12 +217,12 @@ function prepare (host: ReachHost, targets: ReadonlyArray<Goal | XYZ>, options: 
   const ownList: unknown = options.costVolumes
   if (ownList !== undefined && !Array.isArray(ownList)) throw new InvalidCostVolumeError('cost volumes must be an array', 0, undefined)
   const own = normalizeVolumes(ownList as CostVolumes | undefined)
+  const movements = options.movements ?? host.baseMovements()
+  if (goals.length > 0) movements.assertSupported(host.warn)
+  // The profile's list first, validated as computePath and goto do (an empty call too).
+  const volumes: CostVolume[] = [...normalizeVolumes(movements.costVolumes as CostVolumes | undefined), ...own]
   if (goals.length === 0) return null
 
-  const movements = options.movements ?? host.baseMovements()
-  movements.assertSupported(host.warn)
-  // The profile's list first, validated as computePath and goto do.
-  const volumes: CostVolume[] = [...normalizeVolumes(movements.costVolumes as CostVolumes | undefined), ...own]
   const from = (options.from ?? host.bot.entity.position).clone()
   const start = host.computeStartMove(from, host.baseMovements())
   if (movements.allowEntityDetection) {

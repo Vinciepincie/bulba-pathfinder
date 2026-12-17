@@ -356,7 +356,7 @@ to stop: a goal, a path, a solve or one of the leftovers below. On versions that
 among them) the pathfinder replaces mineflayer's scaling of a self velocity packet with the server's value. In a route it
 does not, so the route owner applies that packet itself if it needs to.
 
-While it is open, `setGoal` (`null` too), `goto`, `setMovements`, `computePath`, `reachable`, `getPathTo`,
+While it is open, `setGoal` (`null` too), `goto`, `setMovements`, `replan`, `computePath`, `reachable`, `getPathTo`,
 `getPathFromTo`, `settle`, `unstick`, `centreInCell` and `jumpOnce` do nothing and fail with a `RouteRefused` error, code
 `route_active`. Those that return a promise reject, the others throw, `getPathFromTo` when its generator is advanced.
 A `computePath`, `reachable` or `getPathFromTo` search already under way fails the same way instead of going on, also when a

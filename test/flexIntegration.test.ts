@@ -103,9 +103,37 @@ describe('flex features together', function () {
     expect(await both()).to.deep.equal([['InvalidCostVolume', 0], ['InvalidCostVolume', 0]])
     pf.movements.costVolumes = [forbid(9, 0, 9), { cost: -1, box: cell(0, 0, 0) }]
     expect(await both()).to.deep.equal([['InvalidCostVolume', 1], ['InvalidCostVolume', 1]])
+    // An empty call checks the lists too.
+    expect((await rejection(pf.reachable([]))).name).to.equal('InvalidCostVolume')
     // No list on the profile is none.
     ;(pf.movements as unknown as { costVolumes: unknown }).costVolumes = null
     expect((await pf.reachable([target])).targets[0].state).to.equal('reached')
+    expect((await pf.reachable([])).targets).to.deep.equal([])
+  })
+
+  it('reachable reads each option once, as search work: a signal getter cannot open a route', async () => {
+    const world = floor()
+    const bot = makeDriveableBot(world, new Vec3(0.5, 0, 0.5))
+    bot.loadPlugin(createPathfinder({ useWorkerThreads: false, routeHosting: true, hitboxPrecisionFix: false, physicsFactory: () => makeFakePhysics(world, bot) }) as unknown as (b: unknown) => void)
+    const pf = (bot as unknown as { pathfinder: Pathfinder }).pathfinder
+    pf.setMovements(profile(bot))
+    let reads = 0
+    let routeError: Error | null = null
+    const options = {
+      exact: true,
+      get signal () {
+        // From the second read on, try to open a route that never ends.
+        if (reads++ > 0) {
+          pf.followRoute({ run: async () => await new Promise<never>(() => {}) } as never).catch((e: Error) => { routeError = e })
+        }
+        return undefined
+      }
+    }
+    const r = await pf.reachable([new GoalBlock(2, 0, 0)], options)
+    expect(r.targets[0].state).to.equal('reached')
+    expect(reads).to.equal(1)
+    expect(routeError).to.equal(null)
+    expect(pf.openRoute).to.equal(null)
   })
 
   it('a goal\'s volumes and its check\'s avoids never reach computePath or reachable', async () => {
