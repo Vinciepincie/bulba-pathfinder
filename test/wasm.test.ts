@@ -1051,6 +1051,21 @@ describe('wasm ↔ JS solver differential', function () {
     assertExact(lifted, 'ban then entity')
   })
 
+  it('entities: boxes of changing size, with and without entities, keep the lookup exact', () => {
+    // The bitset grows only; a smaller box must not see a larger box's stale bits.
+    const goal = new GoalBlock(12, 1, 4)
+    const start = { x: 2, y: 1, z: 4 }
+    const cell = { x: 6, y: 1, z: 4 }
+    for (const [x1, ents] of [[40, true], [16, false], [80, true], [16, true], [24, false], [16, false]] as Array<[number, boolean]>) {
+      const world = new VoxelWorld({ x0: 0, y0: 0, z0: 0, x1, y1: 6, z1: 8 })
+      world.fill(0, 0, 4, x1, 0, 4, STONE)
+      const far = { x: x1 - 1, y: 1, z: 4 }
+      const pair = solveBoth(world, goal, ents ? { entities: [[far, 200], [cell, 3]] } : {}, start)
+      assertExact(pair, `x1 ${x1} entities ${String(ents)}`)
+      expect(pair.js.status).to.equal('success')
+    }
+  })
+
   for (let i = 0; i < Math.max(10, CASES / 2); i++) {
     const seed = 7100 + i
     it(`entity world ${i} (seed ${seed}): random entity lists with repeats and bans identical`, () => {

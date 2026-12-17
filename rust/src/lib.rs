@@ -1414,19 +1414,19 @@ impl SolverState {
 
     /// Build the entity table from (cell, weight) pairs; a repeated cell keeps its last weight.
     fn ent_build(&mut self, ents: &[i32], n_cells: usize) {
-        let words = (n_cells + 63) >> 6;
-        if self.ent_bits.len() != words {
-            self.ent_bits = vec![0; words];
-        } else {
-            for &k in self.ent_list.iter() {
-                self.ent_bits[(k >> 6) as usize] = 0;
-            }
+        // Grow-only bitset: clear the previous solve's words, never the whole box.
+        for &k in self.ent_list.iter() {
+            self.ent_bits[(k >> 6) as usize] = 0;
         }
         self.ent_list.clear();
         let count = ents.len() / 2;
         self.ent_count = count;
         if count == 0 {
             return;
+        }
+        let words = (n_cells + 63) >> 6;
+        if self.ent_bits.len() < words {
+            self.ent_bits.resize(words, 0);
         }
         let size = (count * 2).max(16).next_power_of_two();
         self.ent_keys.clear();
