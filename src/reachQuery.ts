@@ -2,7 +2,7 @@
 // Verdicts per target from the search's flags; the plugin supplies its state through ReachHost.
 import { Vec3 } from 'vec3'
 import type { Bot } from 'mineflayer'
-import { Goal, GoalBlock } from './goals.js'
+import { Goal, GoalBlock, GoalCompositeAny } from './goals.js'
 import { Solver } from './solver.js'
 import { ReachEvaluator, targetLeaves } from './reachEval.js'
 import type { RawReachResult } from './reachEval.js'
@@ -10,6 +10,7 @@ import { serializeGoal, goalNeedsRaycast, descriptorTargets } from './goalSerde.
 import { buildSnapshot, computeBox, bakeEntityIndex, nextSnapshotGeneration } from './snapshot.js'
 import type { Snapshot } from './snapshot.js'
 import { getLut } from './lut.js'
+import type { BlockLut } from './lut.js'
 import { normalizeVolumes, rasterizeVolumes } from './volumes.js'
 import type { CostVolume, CostVolumes } from './volumes.js'
 import type { Movements } from './movements.js'
@@ -85,16 +86,20 @@ function outsideBox (d: GoalDescriptor | null, m: SnapshotMeta): boolean {
       return !(inX(n('x'), r) && inZ(n('z'), r))
     }
     case 'y': return !inY(n('y'), 0)
+    // A raycast goal sees only the box's blocks.
+    case 'lookAt':
+    case 'placeBlock': return !(inX(Math.floor(n('x')), 0) && inY(Math.floor(n('y')), 0) && inZ(Math.floor(n('z')), 0))
     case 'compositeAny': return (d.goals as GoalDescriptor[]).every(c => outsideBox(c, m))
+    case 'compositeAll': return (d.goals as GoalDescriptor[]).some(c => outsideBox(c, m))
     default: return false
   }
 }
 
-/** Goals a target counts toward MAX_REACH_GOALS: every child of a GoalCompositeAny. */
-function leafCount (d: GoalDescriptor): number {
-  if (d.type !== 'compositeAny' || !Array.isArray(d.goals)) return 1
+/** Goals a target counts toward MAX_REACH_GOALS: every child of a GoalCompositeAny, serializable or not. */
+function leafCount (goal: Goal): number {
+  if (!(goal instanceof GoalCompositeAny)) return 1
   let n = 0
-  for (const c of d.goals as GoalDescriptor[]) n += leafCount(c)
+  for (const c of goal.goals) n += leafCount(c)
   return Math.max(1, n)
 }
 
@@ -102,6 +107,9 @@ interface Prepared {
   goals: Goal[]
   descriptors: Array<GoalDescriptor | null>
   movements: Movements
+  cfg: MovementsConfig
+  dig: DigData | null
+  lut: BlockLut
   snapshot: Snapshot
   start: XYZ
   maxCost: number
@@ -118,6 +126,8 @@ export async function runReachable (host: ReachHost, targets: ReadonlyArray<Goal
   }
   const raw = await search(host, prep, options.signal)
   host.refuseInRoute('reachable', prep.epoch)
+  // A goal callback of the last slice may have aborted it.
+  if (options.signal?.aborted === true) throw host.abortReason(options.signal)
   return verdicts(host, prep, raw, startedAt)
 }
 
@@ -137,7 +147,7 @@ function prepare (host: ReachHost, targets: ReadonlyArray<Goal | XYZ>, options: 
   for (let i = 0; i < targets.length; i++) {
     const goal = toGoal(targets[i], i)
     const d = serializeGoal(goal)
-    leaves += d !== null ? leafCount(d) : 1
+    leaves += leafCount(goal)
     if (leaves > MAX_REACH_GOALS) throw invalidReachability('invalid_target', `reachable takes at most ${MAX_REACH_GOALS} goals`, i)
     goals.push(goal)
     descriptors.push(d)
@@ -173,20 +183,21 @@ function prepare (host: ReachHost, targets: ReadonlyArray<Goal | XYZ>, options: 
   snapshot.volume = grid?.data ?? null
   snapshot.volumeKey = grid?.key ?? ''
   const timeout = options.timeout ?? host.thinkTimeout()
-  return { goals, descriptors, movements, snapshot, start, maxCost: maxCost ?? -1, exact: options.exact === true, deadline: startedAt + timeout, epoch }
+  // Config and dig tables too: a callback of the profile's runs as search work.
+  const cfg = host.solveConfig(movements)
+  const dig = movements.canDig ? host.digData(movements) : null
+  return { goals, descriptors, movements, cfg, dig, lut, snapshot, start, maxCost: maxCost ?? -1, exact: options.exact === true, deadline: startedAt + timeout, epoch }
 }
 
 async function search (host: ReachHost, p: Prepared, signal: AbortSignal | undefined): Promise<RawReachResult> {
-  const { movements, snapshot } = p
-  const cfg = host.solveConfig(movements)
-  const dig = movements.canDig ? host.digData(movements) : null
+  const { movements, snapshot, cfg, dig } = p
   const descriptors = p.descriptors
   const useWorker = host.useWorkerThreads && descriptors.every(d => d !== null) && movements.exclusionAreasStep.length === 0 &&
     (!movements.canDig || movements.exclusionAreasBreak.length === 0) && !host.workerHost.unavailable
   if (useWorker) {
     const handle = await host.workerHost.reach({
       snapshot,
-      lut: getLut(host.bot, movements),
+      lut: p.lut,
       cfg,
       targets: descriptors as GoalDescriptor[],
       start: p.start,

@@ -243,6 +243,8 @@ export class WasmSolver {
       ex.wasm_free(ptr, size)
     }
     const run = ex.reach_run as (n: number) => number
+    // Every expansion evaluates each open spec: keep a batch near 2048 single-spec expansions of work.
+    const batch = Math.max(32, Math.min(2048, Math.floor(65536 / specTarget.length)))
     // Checks come first: a query cancelled during the upload does no search.
     for (;;) {
       if (opts.cancelFlag !== null && Atomics.load(opts.cancelFlag, 0) !== 0) {
@@ -251,7 +253,7 @@ export class WasmSolver {
         return r
       }
       if (performance.now() - startTime > opts.timeout) return this.readReach(2, startTime)
-      if (run(2048) === 1) return this.readReach(0, startTime)
+      if (run(batch) === 1) return this.readReach(0, startTime)
     }
   }
 

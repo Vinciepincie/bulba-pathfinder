@@ -556,8 +556,9 @@ export class Solver {
           r.cancelled = true
           return finish(r)
         }
-        if (now - computeStart > sliceMs) return this.reachResult(reach, 'partial')
+        // The total budget first: slices shorter than one check interval must not hide it.
         if (now - this.startTime > this.timeout) return finish(this.reachResult(reach, 'timeout'))
+        if (now - computeStart > sliceMs) return this.reachResult(reach, 'partial')
       }
 
       const idx = heap.pop()

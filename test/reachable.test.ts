@@ -7,7 +7,7 @@ import { expect } from 'chai'
 import { Vec3 } from 'vec3'
 import { createPathfinder } from '../src/plugin.js'
 import { Movements } from '../src/movements.js'
-import { GoalBlock, GoalNear, GoalY, GoalXZ, GoalCompositeAny } from '../src/goals.js'
+import { GoalBlock, GoalNear, GoalY, GoalXZ, GoalCompositeAny, GoalLookAtBlock } from '../src/goals.js'
 import type { Goal } from '../src/goals.js'
 import { Solver } from '../src/solver.js'
 import { SolverWorkerHost } from '../src/worker/host.js'
@@ -137,11 +137,14 @@ describe('pathfinder.reachable', function () {
   it('a box too small for the floor: unknown (boundary); a target the box leaves out: unknown (outside)', async () => {
     const world = floor(-60, -8, 60, 8)
     world.fill(4, 0, -8, 4, 3, 8, STONE)
-    const { pf } = setup(world, { maxSnapshotCells: 20000 })
+    const { bot, pf } = setup(world, { maxSnapshotCells: 20000 })
     // A hull too large even without margins: the box is a window around the start.
     const r = await pf.reachable([new GoalBlock(8, 0, 0), new GoalBlock(300, 0, 300), new GoalBlock(-2, 0, 0)])
     expect(r.boundaryLimited).to.equal(true)
     expect(states(r)).to.deep.equal(['unknown:boundary', 'unknown:outside', 'reached'])
+    // A raycast goal sees only the box's blocks: one left out is never unreachable.
+    const look = await pf.reachable([new GoalLookAtBlock(new Vec3(300, 0, 300), bot.world as never)])
+    expect(states(look)).to.deep.equal(['unknown:outside'])
   })
 
   it('a target behind an unloaded column: unknown (unloaded)', async () => {
@@ -161,6 +164,10 @@ describe('pathfinder.reachable', function () {
     expect(r.status).to.equal('timeout')
     expect(r.targets[1]).to.deep.equal({ state: 'unknown', why: 'timeout' })
     for (const t of r.targets) if (t.state !== 'reached') expect(t.why).to.equal('timeout')
+    // Slices shorter than a check interval do not hide the total budget.
+    pf.tickTimeout = 0
+    const sliced = await pf.reachable([new GoalBlock(-200, 0, 0)], { timeout: 3 })
+    expect(sliced.status).to.equal('timeout')
   })
 
   it('costVolumes: a forbidden target is unreachable, a priced one costs more', async () => {
@@ -183,6 +190,9 @@ describe('pathfinder.reachable', function () {
     expect([e2.code, e2.index]).to.deep.equal(['invalid_target', 4096])
     const wide = new GoalCompositeAny(Array.from({ length: 4097 }, (_, i) => new GoalBlock(i % 10, 0, 0)))
     expect([(await bad(pf.reachable([wide]))).index]).to.deep.equal([0])
+    class Custom extends GoalBlock {}
+    const mixed = new GoalCompositeAny([...Array.from({ length: 4096 }, (_, i) => new GoalBlock(i % 10, 0, 0)), new Custom(1, 0, 0)])
+    expect((await bad(pf.reachable([mixed]))).code).to.equal('invalid_target')
     const e3 = await bad(pf.reachable([new GoalBlock(1, 0, 0)], { maxCost: -1 }))
     expect(e3.code).to.equal('invalid_max_cost')
     expect((await bad(pf.reachable([new GoalBlock(1, 0, 0)], { maxCost: Number.NaN }))).code).to.equal('invalid_max_cost')
@@ -210,6 +220,12 @@ describe('pathfinder.reachable', function () {
     } finally {
       sp.computeReach = real
     }
+    // A goal callback that aborts during the last slice still rejects.
+    const late = new AbortController()
+    class Aborting extends GoalBlock {
+      isEnd (p: { x: number, y: number, z: number }): boolean { late.abort(reason); return super.isEnd(p as never) }
+    }
+    expect(await rejection(pf.reachable([new Aborting(1, 0, 0)], { signal: late.signal }))).to.equal(reason)
   })
 
   for (const core of ['wasm', 'js'] as const) {
@@ -243,6 +259,10 @@ describe('pathfinder.reachable', function () {
           expect([remote.visitedNodes, remote.generatedNodes, remote.boundaryLimited]).to.deep.equal([local.visitedNodes, local.generatedNodes, local.boundaryLimited])
         }
         expect([reaches, solves]).to.deep.equal([2, 0])
+        // A spent budget times out on the worker too (it gets an absolute deadline).
+        const late = await onWorker().reachable(YARD_TARGETS(), { timeout: 0 })
+        expect(late.status).to.equal('timeout')
+        reaches--
         // Raycast-free custom goals stay on this thread.
         class Custom extends GoalBlock {}
         const custom = await onWorker().reachable([new Custom(2, 0, 0)])

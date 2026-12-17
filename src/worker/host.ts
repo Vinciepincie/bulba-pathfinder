@@ -284,6 +284,7 @@ export class SolverWorkerHost {
       timeout: req.timeout,
       exact: req.exact,
       maxCost: req.maxCost,
+      deadline: performance.timeOrigin + performance.now() + req.timeout,
       cancelBuf,
       digFingerprint: req.dig ? req.dig.fingerprint : null,
       core: req.core,

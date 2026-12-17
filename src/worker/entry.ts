@@ -103,6 +103,8 @@ interface ReachMessage {
   timeout: number
   exact: boolean
   maxCost: number
+  /** Absolute end of the budget (performance.timeOrigin + now), so time queued behind another search counts. */
+  deadline?: number
   cancelBuf: SharedArrayBuffer
   digFingerprint: string | null
   core?: 'wasm' | 'js'
@@ -140,12 +142,13 @@ function runReach (msg: ReachMessage): RawReachResult {
   const states = msg.statesBuf ? new Uint16Array(msg.statesBuf) : null
   const cancelFlag = new Int32Array(msg.cancelBuf)
   const dig = digFor(msg)
+  const timeout = msg.deadline !== undefined ? Math.max(0, msg.deadline - (performance.timeOrigin + performance.now())) : msg.timeout
   if (wasmSolver && msg.core !== 'js' && msg.targets.every(wasmSupportsGoal)) {
     try {
       const r = wasmSolver.solveReach(
         { ...snap, states, volumeKey: msg.volumeKey },
         msg.cfg, msg.targets, msg.start, dig ? dig.data : null,
-        { timeout: msg.timeout, exact: msg.exact, maxCost: msg.maxCost, cancelFlag })
+        { timeout, exact: msg.exact, maxCost: msg.maxCost, cancelFlag })
       r.engine = 'wasm'
       return r
     } catch (error) {
@@ -158,7 +161,7 @@ function runReach (msg: ReachMessage): RawReachResult {
     world = new SnapshotRaycastWorld(msg.meta, states, lut)
   }
   const reach = new ReachEvaluator(msg.targets.map(d => targetLeaves(null, d, world)), { exact: msg.exact, maxCost: msg.maxCost })
-  const solver = new Solver(snap, msg.cfg, reach, msg.start, { timeout: msg.timeout, searchRadius: -1, cancelFlag }, null, dig)
+  const solver = new Solver(snap, msg.cfg, reach, msg.start, { timeout, searchRadius: -1, cancelFlag }, null, dig)
   let r = solver.computeReach(1e9)
   while (r.status === 'partial') r = solver.computeReach(1e9)
   r.engine = 'js'
