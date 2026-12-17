@@ -1806,6 +1806,13 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         results.path.unshift(n0)
       } else {
         pathFromPlayer(results.path)
+        // The body left the search's start, across a forbidden cell from the path: search again from the body.
+        if (!flying && solveVol !== null && results.path.length > 0 && lastSolveFrom !== null && movedSinceLastSolve() &&
+            chordTouches(solveVol.data, solveVol.meta, bot.entity.position, results.path[0], 0.3, 1.8, true)) {
+          pathVol = walkedVol
+          resetPath('forced_move', false)
+          return
+        }
         if (flying) results.path.unshift(path[0])
       }
       // A keep verdict: the path ends at its last kept node (the trims above only removed nodes from the front).

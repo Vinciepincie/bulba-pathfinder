@@ -769,6 +769,30 @@ describe('cost volumes in the plugin', function () {
     }
   })
 
+  it('a correction across a forbidden wall while the search runs: the late path is searched again from the body', async () => {
+    const wall: Cells = { x0: -4, x1: 12, y0: 0, y1: 1, z0: 1, z1: 1 }
+    const worker = fakeWorker(6)
+    try {
+      const { bot, pf } = setup(floor(), { useWorkerThreads: true })
+      const run = pf.goto(new GoalBlock(0, 0, 5), { costVolumes: [forbidden(wall)] })
+      let entered = false
+      let moved = false
+      const out = await drive(bot, run, () => {
+        if (!moved) {
+          moved = true
+          bot.entity.position = new Vec3(0.5, 0, 2.4)
+          bot.emit('forcedMove' as never)
+        }
+        worker.tick()
+        if (centreIn(wall, bot.entity.position, DEPTH)) entered = true
+      })
+      expect(out.resolved, String(out.error)).to.equal(true)
+      expect(entered).to.equal(false)
+    } finally {
+      worker.restore()
+    }
+  })
+
   it('a forced move that leaves the next node behind a forbidden cell replans from the body', async () => {
     const { bot, pf } = setup(floor(), {}, shortcuts)
     pf.enablePathShortcut = true
