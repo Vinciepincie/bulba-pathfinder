@@ -231,6 +231,12 @@ export interface GotoOptions {
   /** Cost volumes of this goal, painted after the profile's. A function is called before every search of the goal; a
    * throw stops the goal (`PathStopped`, reason `volumes_failed`). An invalid list rejects with `InvalidCostVolume`. */
   costVolumes?: import('./volumes.js').CostVolumes | (() => import('./volumes.js').CostVolumes)
+  /** Synchronous. Sees every path of this goal before the bot walks it: the first, each replacement, each streamed
+   * part. Its verdict accepts, rejects (optionally keeping the first nodes) or asks for a replan with volumes to avoid.
+   * Anything else, a throw or a promise ends the goal (`PathRejected`). */
+  checkPath?: import('./pathCheck.js').PathCheck
+  /** Replans with `avoid` the check may ask for before the goal fails with `path_replan_limit`. Default 3. */
+  maxPathReplans?: number
 }
 
 /** Options for `bot.pathfinder.computePath(goal, options)`. */

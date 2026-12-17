@@ -38,10 +38,16 @@ export type PathStopReason =
   | 'timeout'
   /** A `goto`'s cost-volume function threw or returned an invalid list; the error's `cause` is what it threw. */
   | 'volumes_failed'
+  /** A `goto`'s `checkPath` ended the goal; `goto` rejects with `PathRejected`. */
+  | 'path_rejected'
 
 /** Why the current path was thrown away. The goal stays, and a new path follows. */
 export type PathResetReason =
   | 'goal_updated' | 'movements_updated' | 'block_updated' | 'chunk_loaded' | 'goal_moved'
+  /** A `goto`'s `checkPath` asked for a replan with volumes to avoid. */
+  | 'path_rejected'
+  /** `pathfinder.replan()`. */
+  | 'replan'
   | 'dig_error' | 'place_error' | 'stuck' | 'forced_move' | 'respawn' | 'basin'
   /** A fall recovery moved the body off the path. */
   | 'fall'
@@ -284,8 +290,8 @@ export interface Pathfinder {
   /** Fall recovery: report unplanned falls, or also steer and use a breaker. Change its fields. */
   readonly fallRecovery: FallRecoveryOptions
 
-  /** Walk to a goal. Rejects with `NoPath`, `Timeout`, `GoalChanged`, `PathStopped` or `InvalidMovements`, or the
-   * signal's reason. */
+  /** Walk to a goal. Rejects with `NoPath`, `Timeout`, `GoalChanged`, `PathStopped`, `PathRejected` or
+   * `InvalidMovements`, or the signal's reason. */
   goto: (goal: Goal, options?: GotoOptions) => Promise<void>
   /** Set a goal without waiting for it. A dynamic goal is followed as it moves. */
   setGoal: (goal: Goal | null, dynamic?: boolean) => void
@@ -293,6 +299,9 @@ export interface Pathfinder {
   setMovements: (movements: Movements) => void
   /** Stop within a tick. A goal in flight lands first. With a route open, aborts the route instead (see followRoute). */
   stop: () => void
+  /** Search again for the running goal. The old path is walked meanwhile (with `keepPathDuringRecompute`); `hold`:
+   * drop it and wait for the new one instead. Does nothing without a goal; refused (`RouteRefused`) while a route is open. */
+  replan: (options?: { hold?: boolean }) => void
   isMoving: () => boolean
   isMining: () => boolean
   isBuilding: () => boolean

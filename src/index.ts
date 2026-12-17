@@ -20,6 +20,7 @@ export type {
 } from './api.js'
 
 export type { CostVolume, CostVolumes, CostVolumeShape, XYZ } from './volumes.js'
+export type { PathCheck, PathCheckInfo, PathRejectedCode, PathRejectedError, PathVerdict } from './pathCheck.js'
 export type { InterruptHandle, InterruptOptions, MotionPhase } from './interrupt.js'
 export { ActionError, ActionErrors, DEFAULT_ACTION_CONFIG } from './actions/types.js'
 export type {
