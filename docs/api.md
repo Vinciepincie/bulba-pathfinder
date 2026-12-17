@@ -599,7 +599,7 @@ Verdicts:
   reached. A kept path that reaches the goal is a plain arrival. No search runs while it is walked; if the path is
   dropped or replanned on the way (a block change, a correction, `replan()`), the goal searches again and the check
   decides anew. On a streamed part `keep` is a plain reject. A flight under way is not cut: if its landing lies past
-  the kept nodes, the bot lands first and the goal ends there.
+  the kept nodes, the bot lands first and goes on from there as with any new path that leaves out its landing.
 - `{ action: 'replan', avoid, reason, detail? }`: search again with the [cost volumes](#cost-volumes) in `avoid`
   added to the goal's, after its own, for the rest of the goal. The bot walks the path it already has meanwhile (with
   `keepPathDuringRecompute`), stopping short of cells the new volumes forbid, or waits if it has none. `avoid` must be a
