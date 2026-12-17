@@ -16,7 +16,7 @@ import type { RawSolveResult } from './solver.js'
 import { GoalAdapter } from './goalAdapter.js'
 import { checkMovements, makeGoalPlan } from './goalPlan.js'
 import type { GoalPlan } from './goalPlan.js'
-import { checkPathOptions, pathRejectedError, runPathCheck } from './pathCheck.js'
+import { checkPathOptions, pathRejectedError, runPathCheck, snapshotMove } from './pathCheck.js'
 import type { PathCheckInfo, PathRejectedError } from './pathCheck.js'
 import { InvalidCostVolumeError, normalizeVolumes, rasterizeVolumes, chordTouches, skipTouches, hopTouches, stepEnters, volumeAt, overlayGrid } from './volumes.js'
 import type { CostVolume, CostVolumes, VolumeGrid } from './volumes.js'
@@ -3520,8 +3520,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           err.boundaryLimited = results.boundaryLimited === true
           err.unloadedLimited = results.unloadedLimited === true
           err.radiusLimited = results.radiusLimited === true
-          // A copy: the executor keeps walking (and shifting) the adopted path until the pending stop.
-          err.result = { ...results, path: results.path.slice() }
+          // Copies down to each node's actions: the executor keeps walking (and consuming) the adopted path.
+          err.result = { ...results, path: results.path.map(snapshotMove) }
           return err
         }
 

@@ -417,6 +417,30 @@ describe('goto with its own movements', function () {
       expect(err.result.path.map(n => [n.x, n.y, n.z])).to.deep.equal(before)
     })
 
+    it('err.result.path holds its own moves: the executor consuming a node\'s actions leaves them', async () => {
+      const world = flat()
+      world.fill(5, 0, -8, 5, 8, 24, STONE)
+      const { bot, pf } = setup(world)
+      const adopted: ComputedPathResult[] = []
+      bot.on('path_update', (r: ComputedPathResult) => {
+        if (r.status !== 'noPath') return
+        adopted.push(r)
+        r.path[0].toPlace.push({ x: 1, y: 0, z: 0, dx: 0, dy: -1, dz: 0, useOne: true } as never)
+        r.path[0].toBreak.push(new Vec3(1, 1, 0) as never)
+        bot.frozen = true
+        bot.entity.onGround = false
+      })
+      const err = (await settle(bot, pf.goto(new GoalBlock(9, 0, 0), { movements: profile(bot) }))).error as NoPathError
+      expect(err.name).to.equal('NoPath')
+      const walked = adopted[0].path[0]
+      // What the executor does with a node it walks: it takes the actions off.
+      walked.toPlace.length = 0
+      walked.toBreak.length = 0
+      expect(err.result.path[0]).to.not.equal(walked)
+      expect(err.result.path[0].toPlace.length).to.equal(1)
+      expect(err.result.path[0].toBreak.length).to.equal(1)
+    })
+
     it('a goto started from the onNoPath hook is not failed by the old search\'s result', async () => {
       const world = flat()
       world.fill(-2, 0, -2, 2, 1, 2, STONE)

@@ -119,7 +119,7 @@ export function pathRejectedError (code: PathRejectedCode, reason: string, path:
 }
 
 /** A copy of `m` the executor does not touch: it consumes a walked node's toBreak and toPlace. */
-function snapshotMove (m: Move): Move {
+export function snapshotMove (m: Move): Move {
   const copy = Object.assign(Object.create(Object.getPrototypeOf(m) as object) as Move, m)
   copy.toBreak = m.toBreak.slice()
   copy.toPlace = m.toPlace.map(e => ({ ...e }))
