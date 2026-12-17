@@ -1250,6 +1250,34 @@ impl SolverState {
         false
     }
 
+    /// An open (passable) cell that is volume-forbidden; a solid one caps the jump instead.
+    fn open_forbidden(&mut self, x: i32, y: i32, z: i32) -> bool {
+        if !self.vol_forbidden(x, y, z) {
+            return false;
+        }
+        let f = self.flags_at(x, y, z);
+        self.is_safe(f)
+    }
+
+    /// A forbidden cell a rising head can enter: open, or a thin or raised shape (moveGen.ts headroomForbidden).
+    fn headroom_forbidden(&mut self, x: i32, y: i32, z: i32) -> bool {
+        if !self.vol_forbidden(x, y, z) {
+            return false;
+        }
+        let f = self.flags_at(x, y, z);
+        self.is_safe(f) || self.thin_at(x, y, z) != 0
+    }
+
+    /// A node on a fence-class top stands 0.5 up, so its head reaches y + 2: forbidden there?
+    fn raised_head_forbidden(&self, idx: i32, y: i32) -> bool {
+        let wl = self.w * self.l;
+        let ly = y - self.y0;
+        ly >= 1
+            && ly + 2 < self.h
+            && self.vol[(idx + 2 * wl) as usize] == VOL_FORBIDDEN
+            && self.is_tall_stand(self.flags[(idx - wl) as usize], self.heights[(idx - wl) as usize])
+    }
+
     /// Whether a bounce or chain via cell (feet or head) is volume-forbidden.
     fn via_forbidden(&self, via: i32) -> bool {
         if self.vol[via as usize] == VOL_FORBIDDEN {
@@ -1505,7 +1533,11 @@ impl SolverState {
         if !self.vol.is_empty() {
             let vf = self.vol[idx as usize];
             let vh = if y - self.y0 + 1 < self.h { self.vol[(idx + self.w * self.l) as usize] } else { 0 };
-            if vf == VOL_FORBIDDEN || vh == VOL_FORBIDDEN || (self.pending_via >= 0 && self.via_forbidden(self.pending_via)) {
+            if vf == VOL_FORBIDDEN
+                || vh == VOL_FORBIDDEN
+                || (self.pending_via >= 0 && self.via_forbidden(self.pending_via))
+                || self.raised_head_forbidden(idx, y)
+            {
                 // Discard like a banned edge.
                 self.pending_via = -1;
                 self.pending_aim = 0;
@@ -2056,7 +2088,13 @@ impl SolverState {
         if (self.special_at(x, y, z) & BUBBLE_MASK) != 0 {
             return; // cant jump while floating in a column
         }
-        if !self.vol.is_empty() && (self.vol_forbidden(x + dx, y, z + dz) || self.vol_forbidden(x + dx, y + 1, z + dz)) {
+        // The jumping head rises into an open y + 2 cell.
+        if !self.vol.is_empty()
+            && (self.vol_forbidden(x + dx, y, z + dz)
+                || self.vol_forbidden(x + dx, y + 1, z + dz)
+                || self.open_forbidden(x, y + 2, z)
+                || self.open_forbidden(x + dx, y + 2, z + dz))
+        {
             return;
         }
 
@@ -2081,7 +2119,8 @@ impl SolverState {
             // The flight passes the open feet and head cells; no landing at or beyond a forbidden one.
             if !self.vol.is_empty()
                 && ((self.is_safe(f_cd) && self.vol_forbidden(x + dxx, y, z + dzz))
-                    || (self.is_safe(f_b) && self.vol_forbidden(x + dxx, y + 1, z + dzz)))
+                    || (self.is_safe(f_b) && self.vol_forbidden(x + dxx, y + 1, z + dzz))
+                    || (self.is_safe(f_a) && self.vol_forbidden(x + dxx, y + 2, z + dzz)))
             {
                 break;
             }
@@ -2164,7 +2203,10 @@ impl SolverState {
                 if (fn0 & PHYSICAL) != 0 && self.catch_at(nx, by - 1, nz) == 0 {
                     let a0 = self.flags_at(nx, by, nz);
                     let a1 = self.flags_at(nx, by + 1, nz);
-                    if self.is_safe(a0) && self.is_safe(a1) {
+                    if self.is_safe(a0)
+                        && self.is_safe(a1)
+                        && !(!self.vol.is_empty() && (self.vol_forbidden(nx, by, nz) || self.vol_forbidden(nx, by + 1, nz)))
+                    {
                         let h_n = self.height_at(nx, by - 1, nz);
                         if h_n - h_b <= 0.2 && h_b - h_n <= 0.2 {
                             runnable = true;
@@ -2856,14 +2898,20 @@ impl SolverState {
         let rz = z + e.run_z * sz;
         let r0 = self.flags_at(rx, y, rz);
         let r1 = self.flags_at(rx, y + 1, rz);
-        if !off_panel && !ladder_top && self.is_safe(r0) && self.is_safe(r1) {
+        // The run-up body cells must be outside forbidden volumes too.
+        if !off_panel
+            && !ladder_top
+            && self.is_safe(r0)
+            && self.is_safe(r1)
+            && !(!self.vol.is_empty() && (self.vol_forbidden(rx, y, rz) || self.vol_forbidden(rx, y + 1, rz)))
+        {
             let f_r = self.flags_at(rx, y - 1, rz);
             if (f_r & PHYSICAL) != 0 && self.catch_at(rx, y - 1, rz) == 0 {
                 let h_r = self.height_at(rx, y - 1, rz);
                 if h_r - h_0 <= 0.2 && h_0 - h_r <= 0.6 {
                     run += 1.0;
                 }
-            } else if self.is_safe(f_r) {
+            } else if self.is_safe(f_r) && !(!self.vol.is_empty() && self.vol_forbidden(rx, y - 1, rz)) {
                 let f_r2 = self.flags_at(rx, y - 2, rz);
                 if (f_r2 & PHYSICAL) != 0 && self.catch_at(rx, y - 2, rz) == 0 {
                     let h_r = self.height_at(rx, y - 2, rz);
@@ -3204,11 +3252,18 @@ impl SolverState {
         }
 
         if !self.vol.is_empty() {
-            // Every swept cell at feet and head height, then the fall into a lower landing.
+            // Every swept cell at feet and head height, and y + 2 where the rising head can enter it,
+            // then the fall into a lower landing. A forbidden swept cell is a wall: aimed lines may pass it.
+            if self.headroom_forbidden(x, y + 2, z) {
+                return;
+            }
             for k in 0..e.n_cells {
                 let cx = x + self.ext_cells[cbase + k * 2] * sx;
                 let cz = z + self.ext_cells[cbase + k * 2 + 1] * sz;
-                if self.vol_forbidden(cx, y, cz) || self.vol_forbidden(cx, y + 1, cz) {
+                if self.vol_forbidden(cx, y, cz) || self.vol_forbidden(cx, y + 1, cz) || self.headroom_forbidden(cx, y + 2, cz) {
+                    if land_catch == 0 {
+                        self.ext_try_mask = self.ext_avoid[e.cells_off + k];
+                    }
                     return;
                 }
             }
@@ -3448,11 +3503,12 @@ impl SolverState {
             if !self.is_safe(n0) || !self.is_safe(n1) {
                 continue;
             }
-            // The rebound rises through the slime column, the ring-2 middle and the target column.
+            // The rebound rises through the slime column, the ring-2 middle and the target column;
+            // feet up to lid put the head into lid + 2.
             if !self.vol.is_empty()
-                && (self.fall_forbidden(sx, sz, lid + 1, sy)
-                    || (i >= BOUNCE_RING1 && self.fall_forbidden(sx + (ox >> 1), sz + (oz >> 1), lid + 1, sy + 1))
-                    || self.fall_forbidden(cx, cz, lid + 1, node_y))
+                && (self.fall_forbidden(sx, sz, lid + 2, sy)
+                    || (i >= BOUNCE_RING1 && self.fall_forbidden(sx + (ox >> 1), sz + (oz >> 1), lid + 2, sy + 1))
+                    || self.fall_forbidden(cx, cz, lid + 2, node_y))
             {
                 continue;
             }

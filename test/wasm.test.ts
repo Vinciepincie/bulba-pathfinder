@@ -914,6 +914,38 @@ describe('wasm ↔ JS solver differential', function () {
     expect(blocked.js.status).to.equal('noPath')
   })
 
+  it('review repairs: y + 2 flight cells, fence-top head, run-up, aimed lines, bounce head - identical', () => {
+    const fv = (...cs: Array<[number, number, number]>): CostVolume[] => [{ cost: 'forbidden', cells: cs.map(([x, y, z]) => ({ x, y, z })) }]
+    const gap = new VoxelWorld({ x0: -4, y0: -2, z0: -4, x1: 8, y1: 8, z1: 4 })
+    gap.set(0, 0, 0, STONE); gap.set(3, 0, 0, STONE)
+    const o = { x: 0, y: 1, z: 0 }
+    const g1 = solveBoth(gap, new GoalBlock(3, 1, 0), { volumes: fv([1, 3, 0]) }, o)
+    assertExact(g1, 'gap y+2'); expect(g1.js.status).to.equal('noPath')
+    assertExact(solveBoth(gap, new GoalBlock(3, 1, 0), { parkourExtended: true, volumes: fv([1, 3, 0]) }, o), 'gap y+2 ext')
+    assertExact(solveBoth(gap, new GoalBlock(3, 1, 0), { parkourExtended: true, volumes: fv([0, 3, 0]) }, o), 'take-off y+2 ext')
+    const fence = new VoxelWorld({ x0: -3, y0: -1, z0: -3, x1: 3, y1: 6, z1: 3 })
+    fence.set(0, 0, 0, STONE); fence.set(1, 0, 0, OAK_FENCE_DRY)
+    const f1 = solveBoth(fence, new GoalBlock(1, 1, 0), { parkourExtended: true, volumes: fv([1, 3, 0]) }, o)
+    assertExact(f1, 'fence head'); expect(f1.js.status).to.equal('noPath')
+    const run = new VoxelWorld({ x0: -3, y0: -1, z0: -3, x1: 7, y1: 6, z1: 5 })
+    run.set(0, 0, 0, STONE); run.set(-1, 0, 0, STONE); run.set(4, 1, 2, STONE)
+    const r0 = solveBoth(run, new GoalBlock(4, 2, 2), { momentum: true }, o)
+    expect(r0.js.status).to.equal('success')
+    const r1 = solveBoth(run, new GoalBlock(4, 2, 2), { momentum: true, volumes: fv([-1, 1, 0]) }, o)
+    assertExact(r1, 'run-up')
+    // Without the run-up only a dearer (tight) jump or none is left.
+    expect(r1.js.status === 'noPath' || r1.js.cost > r0.js.cost).to.equal(true)
+    const aim = new VoxelWorld({ x0: -4, y0: -1, z0: -2, x1: 3, y1: 6, z1: 6 })
+    aim.set(0, 0, 0, STONE); aim.set(-1, 0, 3, STONE)
+    const a1 = solveBoth(aim, new GoalBlock(-1, 1, 3), { parkourExtended: true, volumes: fv([-1, 1, 1], [-1, 2, 1]) }, o)
+    assertExact(a1, 'aimed'); expect(a1.js.status).to.equal('success')
+    const bounce = new VoxelWorld({ x0: -4, y0: -3, z0: -4, x1: 8, y1: 12, z1: 8 })
+    bounce.fill(0, 0, 0, 0, 5, 0, STONE); bounce.set(1, -1, 0, SLIME); bounce.set(2, 1, 0, STONE_SLAB_BOTTOM)
+    for (const y of [5, 6]) {
+      assertExact(solveBoth(bounce, new GoalBlock(2, 2, 0), { parkourExtended: true, volumes: fv([2, y, 0]) }, { x: 0, y: 6, z: 0 }), `bounce ${y}`)
+    }
+  })
+
   it('cost volumes on the fixed courses: identical, exact costs, and they change the route', () => {
     const world = genWorld(4242)
     world.set(18, 0, 18, STONE)

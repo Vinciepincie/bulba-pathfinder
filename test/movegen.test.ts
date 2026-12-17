@@ -628,10 +628,18 @@ describe('MoveGen', () => {
       expect(drop).to.have.length(1)
       expect(drop[0].cost).to.be.closeTo(KNIGHT, 1e-12)
       expect(drop[0].meta).to.equal(META_PARKOUR)
-      // A forbidden flight cell (feet or head) or landing-column cell removes the jump.
-      for (const v of [forbid(1, 4, 0), forbid(1, 5, 0), forbid(2, 3, 1)]) {
-        expect(at(movesOf(makeGen(world, FLAG, v), 0, 4, 0), 2, 1, 1)).to.have.length(0)
+      // A forbidden flight cell (feet or head) removes the centre line; only aimed lines beside it
+      // remain, as beside a solid cell. A forbidden landing-column cell removes every line.
+      for (const fy of [4, 5]) {
+        const left = at(movesOf(makeGen(world, FLAG, forbid(1, fy, 0)), 0, 4, 0), 2, 1, 1)
+        expect(left.filter(mv => (mv.meta & META_AIM) === 0)).to.have.length(0)
+        const solid = new VoxelWorld({ x0: -3, y0: -2, z0: -3, x1: 5, y1: 9, z1: 5 })
+        solid.fill(0, 0, 0, 0, 3, 0, STONE)
+        solid.set(2, 0, 1, STONE)
+        solid.set(1, fy, 0, STONE)
+        expect(left.map(mv => mv.aim)).to.deep.equal(at(movesOf(makeGen(solid, FLAG), 0, 4, 0), 2, 1, 1).map(mv => mv.aim))
       }
+      expect(at(movesOf(makeGen(world, FLAG, forbid(2, 3, 1)), 0, 4, 0), 2, 1, 1)).to.have.length(0)
 
       const capped = movesOf(makeGen(world, { ...FLAG, maxDropDown: 2 }), 0, 4, 0)
       expect(at(capped, 2, 1, 1)).to.have.length(0)
@@ -1363,7 +1371,7 @@ describe('MoveGen: cost volumes', () => {
     for (const c of [[1, 1], [1, 2], [2, 1], [2, 2]]) {
       expect(jumps(makeGenV(gapWorld(2), [cell(c[0], c[1], 0)])), `gap cell ${c}`).to.have.length(0)
     }
-    expect(jumps(makeGenV(gapWorld(2), [cell(1, 0, 0), cell(2, 3, 0)]))).to.have.length(1)
+    expect(jumps(makeGenV(gapWorld(2), [cell(1, 0, 0), cell(2, 4, 0)]))).to.have.length(1)
   })
 
   it('extended parkour: a forbidden swept cell removes the jump; the landing column too', () => {
@@ -1455,5 +1463,98 @@ describe('MoveGen: cost volumes', () => {
     expect(viaVolume.some(n => inBox(n.x, n.y, n.z) || inBox(n.x, n.y + 1, n.z))).to.equal(false)
     const viaCallback = run(false)
     expect(viaCallback.some(n => inBox(n.x, n.y, n.z)), 'the callback lets a drop land in the box').to.equal(true)
+  })
+
+  // Review repairs (flex-u1 repair.md): each case failed before its fix.
+  it('parkour: a forbidden cell the jumping head rises into (y + 2) removes the jump', () => {
+    const world = new VoxelWorld({ x0: -4, y0: -2, z0: -4, x1: 8, y1: 8, z1: 4 })
+    world.set(0, 0, 0, STONE)
+    world.set(3, 0, 0, STONE)
+    for (const prof of [{}, EXT]) {
+      const name = JSON.stringify(prof)
+      expect(at(movesOf(makeGen(world, prof), 0, 1, 0), 3, 1, 0), name).to.have.length.greaterThan(0)
+      expect(at(movesOf(makeGenV(world, [cell(0, 3, 0)], prof), 0, 1, 0), 3, 1, 0), `${name} take-off`).to.have.length(0)
+      for (const gx of [1, 2]) {
+        // Only aimed lines that pass beside the column survive, as beside a solid pillar there.
+        const left = at(movesOf(makeGenV(world, [cell(gx, 3, 0)], prof), 0, 1, 0), 3, 1, 0)
+        expect(left.filter(mv => (mv.meta & META_AIM) === 0), `${name} gap ${gx}`).to.have.length(0)
+        const pillar = new VoxelWorld({ x0: -4, y0: -2, z0: -4, x1: 8, y1: 8, z1: 4 })
+        pillar.set(0, 0, 0, STONE)
+        pillar.set(3, 0, 0, STONE)
+        pillar.fill(gx, 1, 0, gx, 2, 0, STONE)
+        expect(left.map(mv => mv.aim), `${name} gap ${gx}`).to.deep.equal(at(movesOf(makeGen(pillar, prof), 0, 1, 0), 3, 1, 0).map(mv => mv.aim))
+      }
+      // Two cells above the head is out of reach.
+      expect(at(movesOf(makeGenV(world, [cell(1, 4, 0), cell(2, 4, 0)], prof), 0, 1, 0), 3, 1, 0), name).to.have.length.greaterThan(0)
+    }
+    // Extended diagonal: the swept cell's y + 2 and the take-off's y + 2.
+    const diag = new VoxelWorld({ x0: -3, y0: -2, z0: -3, x1: 5, y1: 7, z1: 5 })
+    diag.set(0, 0, 0, STONE)
+    diag.set(2, 0, 2, STONE)
+    expect(at(movesOf(makeGen(diag, EXT), 0, 1, 0), 2, 1, 2)).to.have.length(1)
+    expect(at(movesOf(makeGenV(diag, [cell(1, 3, 1)], EXT), 0, 1, 0), 2, 1, 2)).to.have.length(0)
+    expect(at(movesOf(makeGenV(diag, [cell(0, 3, 0)], EXT), 0, 1, 0), 2, 1, 2)).to.have.length(0)
+    expect(at(movesOf(makeGenV(diag, [cell(1, 4, 1)], EXT), 0, 1, 0), 2, 1, 2)).to.have.length(1)
+  })
+
+  it('a node on a fence top keeps its raised head (y + 2) out of a forbidden cell', () => {
+    const world = new VoxelWorld({ x0: -3, y0: -1, z0: -3, x1: 3, y1: 6, z1: 3 })
+    world.set(0, 0, 0, STONE)
+    world.set(1, 0, 0, OAK_FENCE_DRY)
+    expect(at(movesOf(makeGen(world, EXT), 0, 1, 0), 1, 1, 0)).to.have.length(1)
+    expect(at(movesOf(makeGenV(world, [cell(1, 3, 0)], EXT), 0, 1, 0), 1, 1, 0)).to.have.length(0)
+    expect(at(movesOf(makeGenV(world, [cell(1, 4, 0)], EXT), 0, 1, 0), 1, 1, 0)).to.have.length(1)
+  })
+
+  it('extended parkour: a forbidden run-up cell gives no run-up reach', () => {
+    const prof = { ...EXT, allowParkourMomentum: true }
+    const world = new VoxelWorld({ x0: -3, y0: -1, z0: -3, x1: 7, y1: 6, z1: 5 })
+    world.set(0, 0, 0, STONE)
+    world.set(-1, 0, 0, STONE)
+    world.set(4, 1, 2, STONE)
+    const bare = new VoxelWorld({ x0: -3, y0: -1, z0: -3, x1: 7, y1: 6, z1: 5 })
+    bare.set(0, 0, 0, STONE)
+    bare.set(4, 1, 2, STONE)
+    expect(at(movesOf(makeGen(bare, prof), 0, 1, 0), 4, 2, 2), 'out of standing reach').to.have.length(0)
+    expect(at(movesOf(makeGen(world, prof), 0, 1, 0), 4, 2, 2), 'in running reach').to.have.length.greaterThan(0)
+    for (const y of [1, 2]) {
+      expect(at(movesOf(makeGenV(world, [cell(-1, y, 0)], prof), 0, 1, 0), 4, 2, 2), `run-up y ${y}`).to.have.length(0)
+    }
+  })
+
+  it('extended parkour: a forbidden corridor cell lets an aimed line pass beside it, like a solid one', () => {
+    const world = new VoxelWorld({ x0: -4, y0: -1, z0: -2, x1: 3, y1: 6, z1: 6 })
+    world.set(0, 0, 0, STONE)
+    world.set(-1, 0, 3, STONE)
+    const solid = new VoxelWorld({ x0: -4, y0: -1, z0: -2, x1: 3, y1: 6, z1: 6 })
+    solid.set(0, 0, 0, STONE)
+    solid.set(-1, 0, 3, STONE)
+    solid.set(-1, 1, 1, STONE)
+    solid.set(-1, 2, 1, STONE)
+    const aimed = (ms: GenMove[]): GenMove[] => at(ms, -1, 1, 3).filter(mv => (mv.meta & META_AIM) !== 0)
+    expect(aimed(movesOf(makeGen(solid, EXT), 0, 1, 0)), 'beside a solid').to.have.length.greaterThan(0)
+    expect(aimed(movesOf(makeGenV(world, [cell(-1, 1, 1), cell(-1, 2, 1)], EXT), 0, 1, 0)), 'beside a forbidden').to.have.length.greaterThan(0)
+  })
+
+  it('slime bounce: the rebound head (lid + 2) stays out of a forbidden target column cell', () => {
+    const slime = mcData.blocksByName.slime_block.minStateId as number
+    const world = new VoxelWorld({ x0: -4, y0: -3, z0: -4, x1: 8, y1: 12, z1: 8 })
+    world.fill(0, 0, 0, 0, 5, 0, STONE) // stand (0,6,0)
+    world.set(1, -1, 0, slime) // stand (1,0,0), drop 6: lid 3
+    world.set(2, 1, 0, STONE_SLAB_BOTTOM) // ledge stand (2,2,0)
+    const bounces = (ms: GenMove[]): GenMove[] => at(ms, 2, 2, 0).filter(mv => (mv.meta & META_BOUNCE) !== 0)
+    const prof = { ...EXT, maxDropDown: 8 }
+    expect(bounces(movesOf(makeGen(world, prof), 0, 6, 0))).to.have.length(1)
+    expect(bounces(movesOf(makeGenV(world, [cell(2, 5, 0)], prof), 0, 6, 0))).to.have.length(0)
+    expect(bounces(movesOf(makeGenV(world, [cell(2, 6, 0)], prof), 0, 6, 0))).to.have.length(1)
+  })
+
+  it('a solid forbidden cell seen only by safeOrBreak is never broken (jump-up take-off head)', () => {
+    const world = flat()
+    world.set(1, 1, 0, STONE) // step: jump-up to (1,2,0)
+    world.set(0, 3, 0, STONE) // breakable take-off ceiling
+    const up = (ctx: GenCtx): GenMove[] => at(movesOf(ctx, 0, 1, 0), 1, 2, 0)
+    expect(up(makeGenV(world, [], { canDig: true })), 'breaks the ceiling').to.have.length(1)
+    expect(up(makeGenV(world, [cell(0, 3, 0)], { canDig: true }))).to.have.length(0)
   })
 })
