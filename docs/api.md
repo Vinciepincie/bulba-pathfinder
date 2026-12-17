@@ -216,6 +216,44 @@ route once they move or expire. Otherwise a route may exist. The same flags are 
 - `searchRadius`: default `searchRadius`.
 - `signal`: cancels the search.
 
+#### bot.pathfinder.reachable(targets, [options])
+
+Answer for many goals with one snapshot and one search, without moving or touching the current goal. `targets` is an
+array of goals or positions; a position stands for `GoalBlock` of its cell. Returns a promise of:
+
+- `targets`: one answer per target, in input order, with `state`:
+  - `'reached'`: a path exists. `cost` is its cost and `end` the cell where the target was met.
+  - `'unreachable'`: no path with this profile at that moment. This is a proof: the search hit no box edge, no
+    unloaded chunk and no cost limit. As with `computePath`, entities in the way and take-offs failed in the last two
+    minutes count as walls.
+  - `'unknown'`: the search could not tell. `why` is `'timeout'`, `'outside'` (the target lies outside the box),
+    `'boundary'`, `'unloaded'` or `'cost'` (`maxCost` cut paths short).
+- `status`: `'complete'` or `'timeout'`; `time` (ms, snapshot build included), `visitedNodes`, `generatedNodes`,
+  `boundaryLimited`, `unloadedLimited` and `engine` (`'wasm'` or `'js'`).
+
+The search plans from one start over one box around the start and every target. The box never grows, so a far
+target can come back `'unknown'` with `why: 'boundary'` where `computePath`, which grows its box, would find a path.
+It covers the planner's moves only: a physics hop that `goto` might find is not considered. It returns no paths: call
+`computePath` toward the chosen target, or toward `GoalBlock` of its `end`. By default the search goes to the nearest
+open target first (A*) and its costs are those of the paths it found; with `exact` it runs Dijkstra and every cost
+is the cheapest. A target met by the start costs 0. Coordinate goals (`GoalBlock`, `GoalNear`, `GoalXZ`, `GoalNearXZ`,
+`GoalY`, `GoalGetToBlock`, `GoalFollow` and `GoalCompositeAny` of them) run on the worker's wasm core, the other
+built-in goals on the worker's JavaScript core, and custom goal classes or exclusion callbacks on this thread, in
+slices of `tickTimeout`.
+
+- `from`: where the search starts. Default: the bot's position.
+- `movements`: default the installed profile, never a running goal's own.
+- `costVolumes`: `CostVolume` shapes this query prices or keeps out of, painted after the profile's own.
+- `timeout`: budget in ms, snapshot build included. Default: `thinkTimeout`.
+- `maxCost`: paths dearer than this are not searched.
+- `exact`: Dijkstra instead of nearest-first A*. Slower, as it settles every cell cheaper than the dearest target.
+- `signal`: cancels the query; the promise rejects with the signal's reason.
+
+An empty list resolves at once without a search. It rejects with `InvalidReachability` (a `RangeError`) for a target
+that is no goal or position (`code` `'invalid_target'`, `index`), more than 4,096 goals counting each child of a
+`GoalCompositeAny` (`'invalid_target'`), or a `maxCost` that is not a finite number of at least 0
+(`'invalid_max_cost'`); with `InvalidCostVolume` for a bad volume; and with `RouteRefused` while a route is open.
+
 #### bot.pathfinder.getPathTo(movements, goal, [timeout]), bot.pathfinder.getPathFromTo(movements, startPos, goal, [options])
 
 The mineflayer-pathfinder ways to plan without moving. They search on the main thread and block it. Prefer
@@ -289,10 +327,10 @@ to stop: a goal, a path, a solve or one of the leftovers below. On versions that
 among them) the pathfinder replaces mineflayer's scaling of a self velocity packet with the server's value. In a route it
 does not, so the route owner applies that packet itself if it needs to.
 
-While it is open, `setGoal` (`null` too), `goto`, `setMovements`, `computePath`, `getPathTo`, `getPathFromTo`,
-`settle`, `unstick`, `centreInCell` and `jumpOnce` do nothing and fail with a `RouteRefused` error, code
+While it is open, `setGoal` (`null` too), `goto`, `setMovements`, `computePath`, `reachable`, `getPathTo`,
+`getPathFromTo`, `settle`, `unstick`, `centreInCell` and `jumpOnce` do nothing and fail with a `RouteRefused` error, code
 `route_active`. Those that return a promise reject, the others throw, `getPathFromTo` when its generator is advanced.
-A `computePath` or a `getPathFromTo` search already under way fails the same way instead of going on, also when a
+A `computePath`, `reachable` or `getPathFromTo` search already under way fails the same way instead of going on, also when a
 whole route opened and ended between two of its slices. To end a route, call `stop()`.
 
 `dig`, `place`, `open` and `activate` are not refused: like `interrupt()` they wait for the route to end, so one that

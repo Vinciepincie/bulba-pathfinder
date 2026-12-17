@@ -56,6 +56,16 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   `computePath` with no `movements` plans with the installed profile, never a running goal's own. A goal object that
   is installed again with another profile counts as a new goal: the earlier `goto` rejects with `GoalChanged`. Two
   `goto` calls without the option still share one goal object as before.
+- `bot.pathfinder.reachable(targets, options)`: one snapshot and one search answer for many goals or positions. Each
+  target comes back `'reached'` (with `cost` and the `end` cell), `'unreachable'` (a proof for that profile at that
+  moment: no box edge, unloaded chunk or cost limit in the way) or `'unknown'` with `why` (`'timeout'`, `'outside'`,
+  `'boundary'`, `'unloaded'`, `'cost'`). The default search goes to the nearest open target first; `exact: true`
+  runs Dijkstra for the cheapest costs. Options `from`, `movements` (default the installed profile), `costVolumes`,
+  `timeout` (snapshot build included), `maxCost` and `signal`. The box covers the start and all targets and never
+  grows; no paths are returned and physics hops are not searched. Coordinate goals run on the worker's wasm core
+  (new exports `reach_init`, `reach_run`, `reach_finalize`; the solve path is unchanged). Bad input rejects with
+  `InvalidReachability` (`invalid_target`, `invalid_max_cost`). Types `ReachableOptions`, `ReachableResult`,
+  `ReachTarget`, `InvalidReachabilityError`.
 
 ### Changed
 
