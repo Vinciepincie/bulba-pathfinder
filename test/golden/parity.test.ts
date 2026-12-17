@@ -35,6 +35,8 @@ const WRITES = [
 const TIMED = /^(time|.*Ms|.*At|elapsed|duration|deadline|since)$/
 /** Event arguments that are wall-clock time, by position. */
 const TIMED_ARGS: Record<string, number[]> = { 'pathfinder:resumed': [1] }
+/** Payload keys added after the fixtures were recorded (no-path flags), left out so the fixtures stay as they are. */
+const ADDITIVE = new Set(['boundaryLimited', 'unloadedLimited', 'radiusLimited'])
 
 let current: Running | null = null
 let dropped = 0
@@ -63,7 +65,7 @@ function sanitize (v: unknown, depth = 0): unknown {
   if (Array.isArray(v)) return v.map(x => sanitize(x, depth + 1))
   const out: Record<string, unknown> = {}
   for (const k of Object.keys(o)) {
-    if (TIMED.test(k) || typeof o[k] === 'function') continue
+    if (TIMED.test(k) || ADDITIVE.has(k) || typeof o[k] === 'function') continue
     out[k] = sanitize(o[k], depth + 1)
   }
   return out

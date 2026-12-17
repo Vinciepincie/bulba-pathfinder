@@ -1,0 +1,52 @@
+// One goal installation of `goto`: its own options, kept across replans until the goal really ends.
+import type { Goal } from './goals.js'
+import type { Movements } from './movements.js'
+import type { Move } from './move.js'
+import type { InvalidMovementsError } from './api.js'
+
+// Placeholders until cost volumes (U1) and the path check (U3) land; those units narrow them.
+type CostVolumeLike = object
+type CostVolumesLike = ReadonlyArray<CostVolumeLike>
+type PathCheckLike = (path: ReadonlyArray<Readonly<Move>>, info: never) => unknown
+
+/** Replans a path check may ask for before the goal fails. */
+export const DEFAULT_MAX_PATH_REPLANS = 3
+
+export interface GoalPlan {
+  /** Per instance, never reused: a reused Goal object or a stale cleanup cannot release a later plan. */
+  readonly id: number
+  readonly goal: Goal
+  /** The goal's own profile; undefined drives with the installed default. */
+  readonly movements?: Movements
+  /** Per-goal cost volumes, painted after the profile's. */
+  readonly costVolumes?: CostVolumesLike | (() => CostVolumesLike)
+  /** Sees every path before the bot walks it. */
+  readonly check?: PathCheckLike
+  readonly maxPathReplans: number
+  /** Volumes the check's replans added, in order. */
+  avoid: CostVolumeLike[]
+  /** Replans with `avoid` so far. */
+  rounds: number
+  /** A `keep` verdict: the goal ends at this node. */
+  keepUntil?: Move
+}
+
+export function makeGoalPlan (id: number, goal: Goal, movements: Movements | undefined): GoalPlan {
+  return { id, goal, movements, maxPathReplans: DEFAULT_MAX_PATH_REPLANS, avoid: [], rounds: 0 }
+}
+
+/** A profile made for another bot, or no profile at all. */
+export function invalidMovementsError (message: string): InvalidMovementsError {
+  const err = new TypeError(message) as InvalidMovementsError
+  err.name = 'InvalidMovements'
+  err.code = 'invalid_movements'
+  return err
+}
+
+/** Throws InvalidMovements unless `movements` is a profile of `bot`. */
+export function checkMovements (movements: unknown, bot: unknown): asserts movements is Movements {
+  if (typeof movements !== 'object' || movements === null || typeof (movements as { toConfig?: unknown }).toConfig !== 'function') {
+    throw invalidMovementsError('goto needs a Movements profile as its movements')
+  }
+  if ((movements as { bot?: unknown }).bot !== bot) throw invalidMovementsError('goto was given a Movements profile made for another bot')
+}

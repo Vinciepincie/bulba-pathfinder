@@ -14,6 +14,8 @@ import { BRAKE_SLOW, PhysicsSim, SEED_FAMILY, seedFamilies } from './physics.js'
 import { Solver } from './solver.js'
 import type { RawSolveResult } from './solver.js'
 import { GoalAdapter } from './goalAdapter.js'
+import { checkMovements, makeGoalPlan } from './goalPlan.js'
+import type { GoalPlan } from './goalPlan.js'
 import { getLut } from './lut.js'
 import type { BlockLut } from './lut.js'
 import { computeDigData, digFingerprint } from './digData.js'
@@ -55,8 +57,8 @@ import { throwIfAborted } from './actions/dig.js'
 import { GoalLookAtBlock, GoalNear } from './goals.js'
 import type { ComputePathOptions, PathfinderOptions, GoalDescriptor, PhysicsLike, GotoOptions, GaitDrive } from './types.js'
 import type {
-  FollowRouteOptions, PathStopReason, PathStoppedError, RouteAbortedError, RouteAbortReason, RouteEndEvent, RouteHost,
-  RouteRefusedCode, RouteRefusedError, RouteRunResult, RouteStepInfo
+  FollowRouteOptions, NoPathError, PathStopReason, PathStoppedError, RouteAbortedError, RouteAbortReason, RouteEndEvent,
+  RouteHost, RouteRefusedCode, RouteRefusedError, RouteRunResult, RouteStepInfo
 } from './api.js'
 import { onLegPast, fallAim } from './gaitSearch.js'
 
@@ -82,6 +84,12 @@ export interface ComputedPathResult {
   generatedNodes: number
   path: Move[]
   context: { visitedChunks: Set<string>, compute?: () => ComputedPathResult } | null
+  /** The search reached the edge of its box (the final attempt, after any growth): a noPath is not proof. */
+  boundaryLimited: boolean
+  /** The search touched a chunk next to an unloaded column, whose cells count as blocked. */
+  unloadedLimited: boolean
+  /** Moves were pruned by `searchRadius`. All three false: unreachable now (entities and take-off bans count as walls). */
+  radiusLimited: boolean
 }
 
 interface BlockLike {
@@ -549,7 +557,13 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     }
     const bubbleColumnId: number = registry.blocksByName.bubble_column ? registry.blocksByName.bubble_column.id : -1
 
+    /** The profile in effect: the running goal's own, else baseMovements. */
     let stateMovements = new Movements(bot)
+    /** The installed default (setMovements). */
+    let baseMovements = stateMovements
+    /** The running goto's plan, until the goal really ends (not on replans). */
+    let activePlan: GoalPlan | null = null
+    let planIds = 0
     let stateGoal: Goal | null = null
     let dynamicGoal = false
     let path: Move[] = []
@@ -814,6 +828,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let ended: PathStopReason | null = null
     /** A stop the goal still owes once the body is supported, so that it never lands in mid-flight. */
     let pendingStop: PathStopReason | null = null
+    /** pendingStop as the failed goto set it: the death handler clears pendingStop, a goal kept past death gets it back. */
+    let failedStop: PathStopReason | null = null
     /** Last server correction; clicks from a rejected position must wait for the correction window. */
     let lastForcedMoveAt = 0
 
@@ -911,7 +927,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
 
     Object.defineProperties(pf, {
       goal: { get () { return stateGoal } },
-      movements: { get () { return stateMovements } }
+      movements: { get () { return baseMovements } },
+      activeMovements: { get () { return stateMovements } }
     })
 
     pf.isMoving = () => path.length > 0
@@ -1485,7 +1502,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       flushPatches()
     }
 
-    function computeStartMove (startPos: Vec3): { x: number, y: number, z: number } {
+    /** `profile`: whose emptyBlocks lift the start; drives use the effective profile, queries the default. */
+    function computeStartMove (startPos: Vec3, profile: Movements = stateMovements): { x: number, y: number, z: number } {
       let p = startPos.floored()
       // An overhanging body's centre may be above air in the next column.
       // Start from the cell supporting its hitbox so the planner does not route into the gap.
@@ -1504,13 +1522,20 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       }
       const dy = startPos.y - p.y
       const b = bot.blockAt(p) as BlockLike | null
-      // Uses stateMovements.emptyBlocks even for a query with different movements,
-      // matching mineflayer-pathfinder's start-cell behaviour.
-      const offset = (b && dy > 0.001 && bot.entity.onGround && !stateMovements.emptyBlocks.has(b.type)) ? 1 : 0
+      // A query with its own movements still uses the default's emptyBlocks, matching mineflayer-pathfinder's
+      // start-cell behaviour.
+      const offset = (b && dy > 0.001 && bot.entity.onGround && !profile.emptyBlocks.has(b.type)) ? 1 : 0
       return { x: p.x, y: p.y + offset, z: p.z }
     }
 
-    function toResult (raw: RawSolveResult, context: ComputedPathResult['context']): ComputedPathResult {
+    /** On a partial block the search starts one cell up: a goal there is the search's empty success, an arrival. */
+    function liftedEnd (fp: Vec3, goal: Goal): boolean {
+      const s = computeStartMove(bot.entity.position)
+      return s.x === fp.x && s.z === fp.z && s.y === fp.y + 1 && goal.isEnd(fp.offset(0, 1, 0))
+    }
+
+    /** `missing`: the unloaded columns of the snapshot the result was searched on. */
+    function toResult (raw: RawSolveResult, context: ComputedPathResult['context'], missing: Set<string> | null): ComputedPathResult {
       return {
         status: raw.status,
         cost: raw.cost,
@@ -1518,7 +1543,10 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         visitedNodes: raw.visitedNodes,
         generatedNodes: raw.generatedNodes,
         path: Move.expandRawPath(raw.path),
-        context
+        context,
+        boundaryLimited: raw.boundaryLimited,
+        unloadedLimited: missing !== null && missing.size > 0 && touchedMissing(raw, missing),
+        radiusLimited: raw.radiusLimited ?? false
       }
     }
 
@@ -1590,6 +1618,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         } catch (error) {
           warn(`[bulba-pathfinder] the onNoPath hook threw: ${String(error)}`)
         }
+        // The hook replaced or stopped the goal: this result and the solve state are no longer this search's.
+        if (generation !== solveGeneration) return
       }
 
       if (final) {
@@ -1604,7 +1634,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         return
       }
 
-      const results = toResult(raw, contextFromRaw(raw))
+      const results = toResult(raw, contextFromRaw(raw), cachedSnapshot?.missingColumns ?? null)
       lastTouchedChunks = results.context?.visitedChunks ?? null
       const postT0 = solveTimingOn ? performance.now() : 0
       if (!inTick) physics.beginTick?.() // between ticks: never reuse the last tick's block cache
@@ -2375,7 +2405,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       }
     }
 
-    function fullStop (): void {
+    /** `profile`: an ended goal's own, for its last stop. */
+    function fullStop (profile: Movements = stateMovements): void {
       dropReleasedFloat()
       dropUnfiredPrefix()
       hopHold = false
@@ -2411,7 +2442,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       }
 
       // These profiles release controls above and let normal physics settle the body.
-      if (stateMovements.allowStopSnap === false) return
+      if (profile.allowStopSnap === false) return
 
       // Cancel horizontal drift so inertia cannot carry the body past its support.
       bot.entity.velocity.x = 0
@@ -2709,9 +2740,13 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     /** `controls` false: the connection is gone, so nothing may be written to it. */
     function internalStop (controls = true): void {
       const reason = stopReason
+      // The goal's plan ends before path_stop; its own last stop still brakes with the goal's profile.
+      const plan = activePlan
+      const stopWith = plan?.movements
       stopReason = 'stop'
       stopPathing = false
       pendingStop = null
+      failedStop = null
       stateGoal = null
       path = []
       pathUpdated = false
@@ -2723,10 +2758,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       placing = false
       placingBlock = null
       cancelActiveSolve()
+      endPlan(plan)
       stopping++
       try {
         bot.emit('path_stop' as never, reason as never)
-        if (controls) fullStop()
+        if (controls) fullStop(stopWith)
       } finally {
         stopping--
       }
@@ -2838,9 +2874,32 @@ export function createPathfinder (options: PathfinderOptions = {}) {
 
     pf.setGoal = (goal: Goal | null, dynamic = false) => {
       refuseInRoute('setGoal')
+      installGoal(goal, dynamic, null)
+    }
+
+    /** Makes `next` the running plan; the effective profile follows it. */
+    function switchPlan (next: GoalPlan | null): void {
+      activePlan = next
+      const want = next?.movements ?? baseMovements
+      if (want === stateMovements) return
+      stateMovements = want
+      deepFloorFresh = false
+      // Warms its block table; the solve path retries a failure.
+      try { getLut(bot, want) } catch {}
+    }
+
+    /** Ends `plan` if it still runs: an older goal's end never releases a later plan. */
+    function endPlan (plan: GoalPlan | null): void {
+      if (plan !== null && activePlan === plan) switchPlan(null)
+    }
+
+    /** setGoal and goto: `plan` (goto's) is in place before goal_updated, the reset and the first solve. */
+    function installGoal (goal: Goal | null, dynamic: boolean, plan: GoalPlan | null): void {
       // A stop still pending belongs to the old goal, not this one.
       if (stopPathing) internalStop()
       pendingStop = null
+      failedStop = null
+      switchPlan(plan)
       stateGoal = goal
       dynamicGoal = dynamic
       goalSetTime = performance.now()
@@ -2872,12 +2931,16 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     pf.setMovements = (movements: Movements) => {
       refuseInRoute('setMovements')
       // Its warning and snapshot warming are a search's setup: a logger callback there opens no route.
-      searchWork(() => { takeMovements(movements) })
+      // A goal with its own profile keeps it and its path: the new default drives once that goal ends.
+      if (searchWork(() => takeMovements(movements))) return
       resetPath('movements_updated')
     }
 
-    function takeMovements (movements: Movements): void {
+    /** True when a running goal keeps its own profile, so only the default changed. */
+    function takeMovements (movements: Movements): boolean {
       movements.assertSupported(warn)
+      baseMovements = movements
+      if (activePlan?.movements !== undefined && stateGoal !== null) return true
       stateMovements = movements
       snapshotStale = true
       deepFloorFresh = false
@@ -2895,6 +2958,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           for (let i = 0; i < 3; i++) buildSnapshot(bot, lut, box, false, nextSnapshotGeneration())
         }
       } catch { /* the solve path will retry */ }
+      return false
     }
 
     pf.stop = () => {
@@ -3026,13 +3090,26 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const bestEffort = options.bestEffort === true
       const maxLegs = options.maxBestEffortLegs ?? 3
       const signal = options.signal
+      const movements = options.movements
       let legs = 0
       const refused = (): Error | null => {
         if (route !== null) return routeRefusedError('route_active', 'goto')
         if (signal?.aborted === true) return abortReason(signal)
         return ended !== null ? pathStoppedError(ended) : null
       }
-      let refusal = refused()
+      // A bad profile is refused before any goal state changes. Its warning is search setup: no route opens there.
+      const invalid = (): Error | null => {
+        if (movements === undefined) return null
+        try {
+          checkMovements(movements, bot)
+          searchWork(() => { movements.assertSupported(warn) })
+          return null
+        } catch (error) {
+          return error as Error
+        }
+      }
+      // Asked again after the warning, whose logger may have aborted the signal.
+      let refusal = refused() ?? invalid() ?? (movements !== undefined ? refused() : null)
       // Before the listeners below: a stop still pending is the old goal's to report.
       // Its listeners can do anything, including abort this signal.
       if (refusal === null && stopPathing) {
@@ -3040,12 +3117,29 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         refusal = refused()
       }
       if (refusal !== null) return Promise.reject(refusal)
+      const plan = makeGoalPlan(++planIds, goal, movements)
       return new Promise((resolve, reject) => {
         let settled = false
+
+        /** This goto still runs the goal. Two gotos without a profile share one goal object, as before plans. */
+        function owns (): boolean {
+          return stateGoal === goal && (activePlan === plan || (movements === undefined && activePlan?.movements === undefined))
+        }
 
         function makeError (name: string, message: string): Error {
           const err = new Error(message)
           err.name = name
+          return err
+        }
+
+        /** NoPath with what the final search could not prove. A result emitted by hand may lack the flags. */
+        function noPathError (results: ComputedPathResult): NoPathError {
+          const err = makeError('NoPath', 'No path to the goal!') as NoPathError
+          err.boundaryLimited = results.boundaryLimited === true
+          err.unloadedLimited = results.unloadedLimited === true
+          err.radiusLimited = results.radiusLimited === true
+          // A copy: the executor keeps walking (and shifting) the adopted path until the pending stop.
+          err.result = { ...results, path: results.path.slice() }
           return err
         }
 
@@ -3066,13 +3160,15 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           if (results.status === 'noPath' && bestEffort && results.path.length > 0 && ++legs <= maxLegs) return
           // The promise is settling, so the goal cannot keep walking its partial path behind the caller's back.
           // It ends once the body is on something: a stop in flight would cut a committed landing.
-          if (stateGoal === goal) pendingStop = results.status === 'noPath' ? 'no_path' : 'timeout'
+          // A later goto of the same goal object with a profile owns it now (plan).
+          if (owns()) pendingStop = failedStop = results.status === 'noPath' ? 'no_path' : 'timeout'
           if (results.status === 'timeout') cleanup(makeError('Timeout', 'Took to long to decide path to goal!'))
-          else cleanup(bestEffort ? undefined : makeError('NoPath', 'No path to the goal!'))
+          else cleanup(bestEffort ? undefined : noPathError(results))
         }
 
         function goalChangedListener (newGoal: Goal): void {
-          if (newGoal !== goal) {
+          // The same goal object installed again with another profile is another goal too.
+          if (newGoal !== goal || !owns()) {
             cleanup(makeError('GoalChanged', 'The goal was changed before it could be completed!'))
           }
         }
@@ -3085,7 +3181,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           if (settled) return
           cleanup(abortReason(signal as AbortSignal))
           // A goal that has already replaced this one is someone else's to stop.
-          if (stateGoal !== goal) return
+          if (!owns()) return
           stopReason = 'aborted'
           internalStop()
         }
@@ -3109,7 +3205,15 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         bot.on('path_update' as never, noPathListener as never)
         bot.on('goal_updated' as never, goalChangedListener as never)
         signal?.addEventListener('abort', onAbort, { once: true })
-        ;(pf.setGoal as (g: Goal | null, dynamic?: boolean) => void)(goal)
+        try {
+          refuseInRoute('setGoal')
+          installGoal(goal, false, plan)
+        } catch (error) {
+          // A throwing callback (goal_updated, the profile's, the goal's) must not leave a rejected goal running.
+          const owned = owns()
+          cleanup(error as Error)
+          if (owned) internalStop()
+        }
       })
     }
 
@@ -3149,7 +3253,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (options.startMove) {
         start = options.startMove
       } else {
-        start = computeStartMove(startPos)
+        start = computeStartMove(startPos, baseMovements)
       }
       if (movements.allowEntityDetection) {
         if (resetEntityIntersects) movements.clearCollisionIndex()
@@ -3191,13 +3295,13 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         get visitedChunks () { return solver.visitedChunks },
         compute: () => {
           refuseInRoute('getPathFromTo', epoch)
-          return searchWork(() => toResult(solver.compute(tickTimeout), null))
+          return searchWork(() => toResult(solver.compute(tickTimeout), null, snap.missingColumns))
         }
       }
 
       // Read-only queries must not change lastTouchedChunks, which controls movement replans on chunk loads.
       const slice = (): ComputedPathResult => searchWork(() => {
-        const result = toResult(solver.compute(tickTimeout), { visitedChunks: solver.visitedChunks })
+        const result = toResult(solver.compute(tickTimeout), { visitedChunks: solver.visitedChunks }, snap.missingColumns)
         if (optimizePath) result.path = postProcessPath(result.path, startPos, movements)
         return result
       })
@@ -3324,13 +3428,13 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         const epoch = routeEpoch
         const signal = options.signal
         if (signal?.aborted === true) throw abortReason(signal)
-        const movements = options.movements ?? stateMovements
+        const movements = options.movements ?? baseMovements
         movements.assertSupported(warn)
         // A copy: the bot keeps moving while this runs.
         const from = (options.from ?? bot.entity.position).clone()
         const timeout = options.timeout ?? (pf.thinkTimeout as number)
         const searchRadius = options.searchRadius ?? (pf.searchRadius as number)
-        const start = computeStartMove(from)
+        const start = computeStartMove(from, baseMovements)
         if (movements.allowEntityDetection) {
           movements.clearCollisionIndex()
           movements.updateCollisionIndex()
@@ -3365,7 +3469,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             grow *= 1.8
             continue
           }
-          const result = toResult(raw, contextFromRaw(raw))
+          const result = toResult(raw, contextFromRaw(raw), snapshot.missingColumns)
           result.path = postProcessPath(result.path, from, movements)
           return result
         }
@@ -3419,6 +3523,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         stopReason = 'death'
         internalStop()
       }
+      // A failed goto's goal kept past death (stopOnDeath off) still ends at the next support.
+      pendingStop = failedStop
       // A hold or a coast means nothing to a dead body, and must not outlive the respawn.
       climbHold = false
       coastHold = false
@@ -3722,6 +3828,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (pendingStop === null || stopPathing || !bodySupported()) return
       stopReason = pendingStop
       pendingStop = null
+      failedStop = null
       stopPathing = true
     }
 
@@ -3845,13 +3952,15 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (path.length === 0) {
         lastNodeTime = performance.now()
         if (stateGoal && stateMovements) {
-          if (stateGoal.isEnd(bot.entity.position.floored())) {
+          const fp = bot.entity.position.floored()
+          if (stateGoal.isEnd(fp) || (!dynamicGoal && liftedEnd(fp, stateGoal))) {
             if (!dynamicGoal) {
               cancelActiveSolve()
               // Settle first: a listener may set the next goal, and that one must survive.
               const reached = stateGoal
               stateGoal = null
               fullStop()
+              endPlan(activePlan)
               bot.emit('goal_reached' as never, reached as never)
               return
             }
@@ -4179,11 +4288,15 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         if (cutTarget === nextPoint) cutTarget = null
         if (path.length === 0) { 
           if (execTraceFile !== null) takeoffNote = `pathend${(bot.entity as { onGround?: boolean }).onGround === true ? '' : ':air'}`
+          /** An arrived goal's own profile: its stop brakes with it after the plan ended. */
+          let stopWith: Movements | undefined
           if (!dynamicGoal && stateGoal && (stateGoal.isEnd(p.floored()) || stateGoal.isEnd(p.floored().offset(0, 1, 0)))) {
             // Cancel the pending soft replan so its late result cannot install a path after the goal clears.
             cancelActiveSolve()
             const reached = stateGoal
             stateGoal = null
+            stopWith = activePlan?.movements
+            endPlan(activePlan)
             bot.emit('goal_reached' as never, reached as never)
             // A listener set the next goal, and its setGoal already reset the path.
             if (stateGoal !== null) return
@@ -4201,7 +4314,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             bot.clearControlStates()
             if (physics.holdsOn(null, undefined, 1, PARTIAL_COAST_DROP)) return
           }
-          fullStop()
+          fullStop(stopWith)
           return
         }
         nextPoint = path[0]
