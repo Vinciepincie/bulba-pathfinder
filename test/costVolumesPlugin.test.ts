@@ -8,9 +8,11 @@ import { Vec3 } from 'vec3'
 import { createPathfinder } from '../src/plugin.js'
 import type { ComputedPathResult } from '../src/plugin.js'
 import { Movements } from '../src/movements.js'
-import { GoalBlock, GoalFollow } from '../src/goals.js'
+import { GoalBlock, GoalCompositeAny, GoalFollow, GoalNear } from '../src/goals.js'
 import { Solver } from '../src/solver.js'
 import { fastEvaluator } from '../src/fastEvaluator.js'
+import { GoalAdapter } from '../src/goalAdapter.js'
+import { instantiateGoal } from '../src/goalSerde.js'
 import type { RawSolveResult } from '../src/solver.js'
 import { SolverWorkerHost } from '../src/worker/host.js'
 import type { WorkerSolveHandle } from '../src/worker/host.js'
@@ -142,7 +144,8 @@ function fakeWorker (delay: number): { tick: () => void, requests: Array<{ volum
           if (cancelled) return
           req.snapshot.volume = volume
           req.snapshot.volumeKey = volumeKey
-          const solver = new Solver(req.snapshot, req.cfg, fastEvaluator(req.goal) as never, req.start,
+          const evaluator = fastEvaluator(req.goal) ?? new GoalAdapter(instantiateGoal(req.goal, null as never))
+          const solver = new Solver(req.snapshot, req.cfg, evaluator as never, req.start,
             { timeout: req.timeout, searchRadius: req.searchRadius }, null, null)
           resolve(solver.compute(1e9))
         }
@@ -624,6 +627,32 @@ describe('cost volumes in the plugin', function () {
       expect(bot.entity.position.distanceTo(target.position), 'it got there').to.be.lessThan(2)
       expect(entered).to.equal(false)
       pf.stop()
+    } finally {
+      worker.restore()
+    }
+  })
+
+  it('a soft replan that cuts the walked path short of an unchecked goal: no arrival one block below it', async () => {
+    // GoalNear(9,1,0,1) holds at (9,0,0) and one up from (8,0,0); the cut ends the walked path at (8,0,0).
+    const worker = fakeWorker(40)
+    try {
+      const { bot, pf } = setup(floor(), { useWorkerThreads: true })
+      const goal = new GoalCompositeAny([new GoalNear(9, 1, 0, 1), new GoalBlock(9, 0, 3)])
+      let walled = false
+      const arrivals: Vec3[] = []
+      bot.on('goal_reached', (() => { arrivals.push(bot.entity.position.clone()) }) as never)
+      const run = pf.goto(goal, { costVolumes: () => walled ? [{ cost: 'forbidden', cells: [{ x: 9, y: 0, z: 0 }] }] : [] })
+      const out = await drive(bot, run, () => {
+        if (!walled && pf.isMoving() && bot.entity.position.x > 6.2) {
+          walled = true
+          pf.replan()
+        }
+        worker.tick()
+      })
+      expect(walled).to.equal(true)
+      expect(arrivals.length).to.equal(1)
+      expect(goal.isEnd(arrivals[0].floored()), `arrived at ${arrivals[0].toString()}`).to.equal(true)
+      expect(out.resolved, String(out.error)).to.equal(true)
     } finally {
       worker.restore()
     }

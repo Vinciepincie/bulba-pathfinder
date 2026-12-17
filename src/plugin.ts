@@ -846,6 +846,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     /** The grid of the solve now running, and of the one the walked path came from: the executor's gates. */
     let solveVol: VolumeView | null = null
     let pathVol: VolumeView | null = null
+    /** The last node of a walked path a volume cut shortened: arriving there needs the goal itself. */
+    let volCutEnd: Move | null = null
     /** The last drive grid: reused while the snapshot generation and the list are the same. */
     let volCache: { gen: number, key: string, grid: VolumeGrid | null } | null = null
     /** The plugin's life is over: no tick will ever serve another goal. Set before anything is told. */
@@ -2121,6 +2123,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (ownsPath) pathVol = vol
       if (!restoreBlocked && i >= path.length) return
       path.length = restoreBlocked ? 0 : i
+      volCutEnd = path.length > 0 ? path[path.length - 1] as Move : null
       if (cutTarget !== null && !path.includes(cutTarget)) cutTarget = null
       if (path.length === 0) fullStop()
     }
@@ -4719,8 +4722,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           if (execTraceFile !== null) takeoffNote = `pathend${(bot.entity as { onGround?: boolean }).onGround === true ? '' : ':air'}`
           /** An arrived goal's own profile: its stop brakes with it after the plan ended. */
           let stopWith: Movements | undefined
-          // A checked path can end short of the goal (a keep, or a replan's cut): only a real arrival counts there.
-          const strictEnd = activePlan?.check !== undefined
+          // A checked or volume-cut path can end short of the goal (a keep, a replan's cut): only a real arrival counts.
+          const strictEnd = activePlan?.check !== undefined || nextPoint === volCutEnd
           if (!dynamicGoal && stateGoal && !goalFailing() &&
               (stateGoal.isEnd(p.floored()) || (strictEnd ? liftedEnd(p.floored(), stateGoal) : stateGoal.isEnd(p.floored().offset(0, 1, 0))))) {
             // Cancel the pending soft replan so its late result cannot install a path after the goal clears.
