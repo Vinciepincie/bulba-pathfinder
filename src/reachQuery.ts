@@ -7,7 +7,6 @@ import { Solver } from './solver.js'
 import { ReachEvaluator, targetLeaves } from './reachEval.js'
 import type { RawReachResult } from './reachEval.js'
 import { serializeGoal, goalNeedsRaycast, descriptorTargets } from './goalSerde.js'
-import { flattenGoalSpecs } from './wasm/wasmSolver.js'
 import { buildSnapshot, computeBox, bakeEntityIndex, nextSnapshotGeneration } from './snapshot.js'
 import type { Snapshot } from './snapshot.js'
 import { getLut } from './lut.js'
@@ -91,6 +90,14 @@ function outsideBox (d: GoalDescriptor | null, m: SnapshotMeta): boolean {
   }
 }
 
+/** Goals a target counts toward MAX_REACH_GOALS: every child of a GoalCompositeAny. */
+function leafCount (d: GoalDescriptor): number {
+  if (d.type !== 'compositeAny' || !Array.isArray(d.goals)) return 1
+  let n = 0
+  for (const c of d.goals as GoalDescriptor[]) n += leafCount(c)
+  return Math.max(1, n)
+}
+
 interface Prepared {
   goals: Goal[]
   descriptors: Array<GoalDescriptor | null>
@@ -130,7 +137,7 @@ function prepare (host: ReachHost, targets: ReadonlyArray<Goal | XYZ>, options: 
   for (let i = 0; i < targets.length; i++) {
     const goal = toGoal(targets[i], i)
     const d = serializeGoal(goal)
-    leaves += d !== null ? (flattenGoalSpecs(d)?.length ?? 1) : 1
+    leaves += d !== null ? leafCount(d) : 1
     if (leaves > MAX_REACH_GOALS) throw invalidReachability('invalid_target', `reachable takes at most ${MAX_REACH_GOALS} goals`, i)
     goals.push(goal)
     descriptors.push(d)

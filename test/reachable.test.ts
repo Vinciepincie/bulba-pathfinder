@@ -181,6 +181,8 @@ describe('pathfinder.reachable', function () {
     expect([e1.name, e1.code, e1.index, e1 instanceof RangeError]).to.deep.equal(['InvalidReachability', 'invalid_target', 1, true])
     const e2 = await bad(pf.reachable(Array.from({ length: 4097 }, (_, i) => new GoalBlock(i % 10, 0, 0))))
     expect([e2.code, e2.index]).to.deep.equal(['invalid_target', 4096])
+    const wide = new GoalCompositeAny(Array.from({ length: 4097 }, (_, i) => new GoalBlock(i % 10, 0, 0)))
+    expect([(await bad(pf.reachable([wide]))).index]).to.deep.equal([0])
     const e3 = await bad(pf.reachable([new GoalBlock(1, 0, 0)], { maxCost: -1 }))
     expect(e3.code).to.equal('invalid_max_cost')
     expect((await bad(pf.reachable([new GoalBlock(1, 0, 0)], { maxCost: Number.NaN }))).code).to.equal('invalid_max_cost')
