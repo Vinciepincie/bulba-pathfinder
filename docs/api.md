@@ -178,8 +178,8 @@ also ends the goal. If the bot is in the air at that moment, the goal ends once 
 - `costVolumes`: [cost volumes](#cost-volumes) of this goal, painted after the profile's. A list is checked and copied
   when `goto` is called, so a bad one rejects with `InvalidCostVolume` before the goal changes, and later edits to it
   change nothing. A function is called before every search of the goal (each replan too) and may return a new list
-  each time. If it throws or returns a bad list, the goal stops: `goto` rejects with `PathStopped`, reason
-  `volumes_failed`, and `err.cause` is what it threw.
+  each time. If it throws or returns anything but a valid array, the goal stops: `goto` rejects with `PathStopped`,
+  reason `volumes_failed`, and `err.cause` is what it threw (or the `InvalidCostVolume`).
 
 #### bot.pathfinder.setGoal(goal, [dynamic])
 
@@ -375,11 +375,11 @@ hand is not compared.
 |---|---|
 | `NoPath` | No route through the world the bot has loaded. Chunks it has not received count as blocked. `err.boundaryLimited`, `err.unloadedLimited` and `err.radiusLimited` are the final search's flags (see [`computePath`](#botpathfindercomputepathgoal-options)): all false means the goal is unreachable with this profile and with the entities and failed take-offs in the way at that moment. `err.result` is that search's result, with the partial path toward the closest point. |
 | `Timeout` | No path was found within `thinkTimeout`. |
-| `GoalChanged` | Another goal replaced this one, or `setGoal(null)` cleared it. A replacing goal stays. The same goal object installed again counts as another goal when either install gave `movements`. |
+| `GoalChanged` | Another goal replaced this one, or `setGoal(null)` cleared it. A replacing goal stays. The same goal object installed again counts as another goal when either install gave `movements` or `costVolumes`. |
 | `PathStopped` | The goal was stopped. `err.reason` says why. |
 | `AbortError` | The `signal` fired with no `Error` as its reason. With one, `goto` rejects with that error, so `AbortSignal.timeout()` gives a `TimeoutError`. |
 | `InvalidMovements` | The `movements` option is not a `Movements` of this bot. A `TypeError` with `err.code` `'invalid_movements'`, raised before the goal changes. |
-| `InvalidCostVolume` | A volume in `costVolumes` (the option or the profile's) has no shape or several, a cost that is negative or not finite, a radius or height of 0 or less, or a box whose `max` is below its `min`. A `RangeError` with `err.code` `'invalid_cost_volume'`, `err.index` (its place in its list) and `err.id`, raised before the goal changes. `computePath` rejects with it too. |
+| `InvalidCostVolume` | `costVolumes` is not an array, or a volume in it (the option or the profile's) has no shape or several, a cost that is negative or not finite, a radius or height of 0 or less, or a box whose `max` is below its `min`. A `RangeError` with `err.code` `'invalid_cost_volume'`, `err.index` (its place in its list) and `err.id`, raised before the goal changes. `computePath` rejects with it too, and `setMovements` and `setGoal` throw it for a profile whose list is bad. |
 
 `PathStopped` reasons, also passed to the `path_stop` event:
 
@@ -515,9 +515,10 @@ Each volume has a `cost`, one shape, and optionally `whenInside` and an `id` (re
   search instead (default `100`), so a bot standing in one can always walk out.
 
 The walk keeps to the planned cells near volumes too: the path shortcut (`enablePathShortcut`) and the corner cut never
-take a line that touches a priced or forbidden cell, the executor's jump skips are not tried next to one, and free
-motion to an entity (`allowFreeMotion`) is off while the goal has volumes. The volumes take 2 bytes per snapshot cell
-and are painted on the main thread in well under a millisecond for rooms and spheres.
+take a line that touches a priced or forbidden cell (nor does a new path's start skip to a node across one), the
+executor's jump skips are not tried next to one, and free motion to an entity (`allowFreeMotion`) is off while the
+goal has volumes. The volumes take 2 bytes per snapshot cell and are painted on the main thread in well under a
+millisecond for rooms and spheres.
 
 Limits:
 

@@ -16,7 +16,7 @@ import type { RawSolveResult } from './solver.js'
 import { GoalAdapter } from './goalAdapter.js'
 import { checkMovements, makeGoalPlan } from './goalPlan.js'
 import type { GoalPlan } from './goalPlan.js'
-import { normalizeVolumes, rasterizeVolumes, chordTouches, skipTouches } from './volumes.js'
+import { InvalidCostVolumeError, normalizeVolumes, rasterizeVolumes, chordTouches, skipTouches } from './volumes.js'
 import type { CostVolume, CostVolumes, VolumeGrid } from './volumes.js'
 import { getLut } from './lut.js'
 import type { BlockLut } from './lut.js'
@@ -1883,9 +1883,15 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const profile = stateMovements.costVolumes as CostVolumes | undefined
       if ((profile === undefined || profile.length === 0) && own === undefined && (plan === null || plan.avoid.length === 0)) return []
       const list = normalizeVolumes(profile)
-      if (own !== undefined) list.push(...normalizeVolumes(typeof own === 'function' ? own() : own))
+      if (own !== undefined) list.push(...volumeArray(typeof own === 'function' ? own() : own))
       if (plan !== null) list.push(...plan.avoid)
       return list
+    }
+
+    /** A list given by a caller: anything but an array (a function that forgot to return one) is refused. */
+    function volumeArray (list: unknown): CostVolume[] {
+      if (!Array.isArray(list)) throw new InvalidCostVolumeError('cost volumes must be an array', 0, undefined)
+      return normalizeVolumes(list as CostVolumes)
     }
 
     /** Whether the running goal plans with any volume (a function counts, whatever it returns). */
@@ -1942,17 +1948,24 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       let volList: CostVolume[]
       const goalBefore = stateGoal
       const planBefore = activePlan
+      const genBefore = solveGeneration
+      const movementsBefore = stateMovements
+      const stopBefore = stopPathing
       try {
         volList = driveVolumeList()
       } catch (error) {
-        warn(`[bulba-pathfinder] the goal's cost volumes failed, stopping the goal: ${printable(error) ?? 'a value that cannot be printed'}`)
+        // A goal the function installed before throwing is not the one that failed.
+        if (stateGoal !== goalBefore || activePlan !== planBefore) return
+        try { warn(`[bulba-pathfinder] the goal's cost volumes failed, stopping the goal: ${printable(error) ?? 'a value that cannot be printed'}`) } catch {}
+        if (stateGoal !== goalBefore || activePlan !== planBefore) return
         stopReason = 'volumes_failed'
         stopCause = error
         internalStop()
         return
       }
-      // The volume function replaced or ended the goal: the new one solves for itself.
-      if (stateGoal !== goalBefore || activePlan !== planBefore || stateGoal === null) return
+      // The function replaced, stopped or reset the goal, or changed the profile: the next tick searches afresh.
+      if (stateGoal !== goalBefore || activePlan !== planBefore || stateGoal === null || solveGeneration !== genBefore ||
+          stateMovements !== movementsBefore || (stopPathing && !stopBefore)) return
 
       const generation = ++solveGeneration
       const startPos = bot.entity.position
@@ -2321,7 +2334,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     }
 
     /** Trim from the body, or from the committed landing when a new path arrives mid-flight. */
-    function pathFromPlayer (thePath: Move[], from: Vec3 = bot.entity.position): void {
+    /** `vol`: the path's volumes; the trim never makes the body cut across a priced or forbidden cell to a node. */
+    function pathFromPlayer (thePath: Move[], from: Vec3 = bot.entity.position, vol: VolumeView | null = pathVol): void {
       if (thePath.length === 0) return
       let minI = 0
       let minDistance = 1000
@@ -2345,6 +2359,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         const d12 = n1.distanceSquared(n2)
         minI += d12 > d2 || reached ? 1 : 0
       }
+      while (vol !== null && minI > 0 && chordTouches(vol.data, vol.meta, from, thePath[minI])) minI--
       thePath.splice(0, minI)
     }
 
@@ -2967,6 +2982,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
 
     pf.setGoal = (goal: Goal | null, dynamic = false) => {
       refuseInRoute('setGoal')
+      // A bad profile list is refused before the goal changes; every search checks it again.
+      if (goal !== null) normalizeVolumes(baseMovements.costVolumes as CostVolumes | undefined)
       installGoal(goal, dynamic, null)
     }
 
@@ -3032,6 +3049,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     /** True when a running goal keeps its own profile, so only the default changed. */
     function takeMovements (movements: Movements): boolean {
       movements.assertSupported(warn)
+      normalizeVolumes(movements.costVolumes as CostVolumes | undefined)
       baseMovements = movements
       if (activePlan?.movements !== undefined && stateGoal !== null) return true
       stateMovements = movements
@@ -3196,7 +3214,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       // A bad profile is refused before any goal state changes. Its warning is search setup: no route opens there.
       const invalid = (): Error | null => {
         try {
-          if (costVolumes !== undefined && typeof costVolumes !== 'function') ownVolumes = normalizeVolumes(costVolumes)
+          if (costVolumes !== undefined && typeof costVolumes !== 'function') ownVolumes = volumeArray(costVolumes)
           if (movements === undefined) {
             normalizeVolumes(baseMovements.costVolumes as CostVolumes | undefined)
             return null
@@ -3222,9 +3240,10 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       return new Promise((resolve, reject) => {
         let settled = false
 
-        /** This goto still runs the goal. Two gotos without a profile share one goal object, as before plans. */
+        /** This goto still runs the goal. Two gotos without a profile or volumes share one goal object, as before plans. */
         function owns (): boolean {
-          return stateGoal === goal && (activePlan === plan || (movements === undefined && activePlan?.movements === undefined))
+          return stateGoal === goal && (activePlan === plan || (movements === undefined && activePlan?.movements === undefined &&
+            plan.costVolumes === undefined && activePlan?.costVolumes === undefined))
         }
 
         function makeError (name: string, message: string): Error {
@@ -3345,7 +3364,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       refuseInRoute('getPathFromTo')
       const epoch = routeEpoch
       movements.assertSupported(warn)
-      const volList = [...normalizeVolumes(movements.costVolumes as CostVolumes | undefined), ...normalizeVolumes(options.costVolumes)]
+      const volList = [...normalizeVolumes(movements.costVolumes as CostVolumes | undefined),
+        ...(options.costVolumes !== undefined ? volumeArray(options.costVolumes) : [])]
       const optimizePath = options.optimizePath ?? true
       const resetEntityIntersects = options.resetEntityIntersects ?? true
       const timeout = options.timeout ?? (pf.thinkTimeout as number)
@@ -3534,7 +3554,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         if (signal?.aborted === true) throw abortReason(signal)
         const movements = options.movements ?? baseMovements
         movements.assertSupported(warn)
-        const volList = [...normalizeVolumes(movements.costVolumes as CostVolumes | undefined), ...normalizeVolumes(options.costVolumes)]
+        const volList = [...normalizeVolumes(movements.costVolumes as CostVolumes | undefined),
+          ...(options.costVolumes !== undefined ? volumeArray(options.costVolumes) : [])]
         // A copy: the bot keeps moving while this runs.
         const from = (options.from ?? bot.entity.position).clone()
         const timeout = options.timeout ?? (pf.thinkTimeout as number)

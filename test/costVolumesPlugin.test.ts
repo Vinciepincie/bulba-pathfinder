@@ -349,6 +349,114 @@ describe('cost volumes in the plugin', function () {
     expect(last?.path.some(n => centreIn(WALL, n))).to.equal(false)
   })
 
+  it('the trim to the nearest node never cuts across a forbidden cell after a shortcut', async () => {
+    // The goal is just behind a thin wall: the shortcut thins the detour, and the goal is the node nearest the body.
+    const thin: Cells = { x0: 1, x1: 1, y0: 0, y1: 1, z0: -4, z1: 4 }
+    const { bot, pf } = setup(floor(), {}, shortcuts)
+    pf.enablePathShortcut = true
+    const r = await walk(bot, pf.goto(new GoalBlock(2, 0, 0), { costVolumes: [forbidden(thin)] }), thin)
+    expect(r.resolved, String(r.error)).to.equal(true)
+    expect(r.entered).to.equal(false)
+  })
+
+  it('a volume function that installs another goal and then throws leaves the new goal running', async () => {
+    const { bot, pf } = setup(floor(), { logger: { warn: () => {} } })
+    let b: Promise<void> | null = null
+    const a = pf.goto(new GoalBlock(9, 0, 0), {
+      costVolumes: () => {
+        b = pf.goto(new GoalBlock(0, 0, 6))
+        throw new Error('late')
+      }
+    })
+    const ra = await drive(bot, a)
+    expect(ra.error?.name).to.equal('GoalChanged')
+    expect(b).to.not.equal(null)
+    expect((await drive(bot, b as unknown as Promise<void>)).resolved).to.equal(true)
+  })
+
+  it('a volume function that swaps the profile: the search runs again with the new profile\'s volumes', async () => {
+    const { bot, pf } = setup(floor())
+    const walled = applyProfile(new Movements(bot as never) as never) as unknown as Movements
+    walled.costVolumes = [forbidden(WALL)]
+    let swapped = false
+    const r = await walk(bot, pf.goto(new GoalBlock(9, 0, 0), {
+      costVolumes: () => {
+        if (!swapped) {
+          swapped = true
+          pf.setMovements(walled)
+        }
+        return []
+      }
+    }), WALL)
+    expect(swapped).to.equal(true)
+    expect(r.resolved, String(r.error)).to.equal(true)
+    expect(r.entered).to.equal(false)
+  })
+
+  it('a volume function that returns no array stops the goal; null as the option is refused', async () => {
+    const { bot, pf } = setup(floor(), { logger: { warn: () => {} } })
+    const r = await drive(bot, pf.goto(new GoalBlock(9, 0, 0), { costVolumes: (() => undefined) as never }))
+    expect((r.error as PathStoppedError).reason).to.equal('volumes_failed')
+    expect(((r.error as PathStoppedError).cause as Error).name).to.equal('InvalidCostVolume')
+    const err = await pf.goto(new GoalBlock(9, 0, 0), { costVolumes: null as never }).then(() => null, (e: Error) => e)
+    expect(err?.name).to.equal('InvalidCostVolume')
+    const q = await pf.computePath(new GoalBlock(9, 0, 0), { costVolumes: null as never }).then(() => null, (e: Error) => e)
+    expect(q?.name).to.equal('InvalidCostVolume')
+  })
+
+  it('stop() from the volume function ends the goal as a stop, before any search', async () => {
+    // A sealed yard: the search would end in a noPath at once, which must not win over the stop.
+    const world = floor()
+    for (let i = -6; i <= 6; i++) {
+      for (const [x, z] of [[i, -6], [i, 6], [-6, i], [6, i]]) world.fill(x, 0, z, x, 1, z, STONE)
+    }
+    const { bot, pf } = setup(world)
+    let stopped = false
+    const r = await drive(bot, pf.goto(new GoalBlock(4, 0, 0), {
+      costVolumes: () => {
+        if (!stopped) {
+          stopped = true
+          pf.stop()
+        }
+        return [forbidden(WALL)]
+      }
+    }))
+    expect(r.error?.name).to.equal('PathStopped')
+    expect((r.error as PathStoppedError).reason).to.equal('stop')
+  })
+
+  it('two gotos of one goal object with volumes do not share it: aborting the first leaves the second', async () => {
+    const { bot, pf } = setup(floor())
+    const g = new GoalBlock(9, 0, 0)
+    const ac = new AbortController()
+    const first = pf.goto(g, { costVolumes: [forbidden(WALL)], signal: ac.signal })
+    first.catch(() => {})
+    const second = pf.goto(g)
+    ac.abort()
+    const r1 = await drive(bot, first)
+    expect(r1.error?.name).to.equal('GoalChanged')
+    expect((await drive(bot, second)).resolved).to.equal(true)
+  })
+
+  it('setMovements and setGoal refuse a profile with a bad volume before anything changes', async () => {
+    const { bot, pf } = setup(floor())
+    const running = pf.goto(new GoalBlock(9, 0, 0))
+    running.catch(() => {})
+    const resets: string[] = []
+    bot.on('path_reset', ((reason: string) => { resets.push(reason) }) as never)
+    const bad = applyProfile(new Movements(bot as never) as never) as unknown as Movements
+    bad.costVolumes = [{ cost: -2, box: boxOf(WALL) }]
+    expect(() => { pf.setMovements(bad) }).to.throw(RangeError).with.property('code', 'invalid_cost_volume')
+    expect(pf.movements).to.not.equal(bad)
+    expect(resets).to.deep.equal([])
+    const g = pf.goal
+    pf.movements.costVolumes = [{ cost: 1, sphere: { center: { x: 0, y: 0, z: 0 }, radius: -1 } }]
+    expect(() => { pf.setGoal(new GoalBlock(2, 0, 2)) }).to.throw(RangeError)
+    expect(pf.goal).to.equal(g)
+    pf.movements.costVolumes = []
+    expect((await drive(bot, running)).resolved).to.equal(true)
+  })
+
   it('skipTouches: a skip is refused when a non-zero cell is in its nodes\' box, feet to head, grown by 1', () => {
     const meta = { x0: -8, y0: -4, z0: -8, w: 24, h: 12, l: 24 }
     const nodes = [0, 1, 2, 3, 4].map(x => ({ cell: [x, 0, 0] }))

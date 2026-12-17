@@ -66,7 +66,9 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   next to one, and free motion to an entity is off while the goal has volumes. The worker's physics hop search is off
   while a volume reaches into the search's box. A bad list rejects with `InvalidCostVolume` (a `RangeError`, `code`
   `'invalid_cost_volume'`, with `index` and `id`) before the goal changes; a volume function that throws stops the
-  goal with `PathStopped`, reason `volumes_failed`, and the thrown value as `cause`. Types `CostVolume`,
+  goal with `PathStopped`, reason `volumes_failed`, and the thrown value as `cause`. `setMovements` and `setGoal` throw
+  `InvalidCostVolume` for a profile whose list is bad. Two `goto` calls of one goal object share it only when neither
+  gives `movements` or `costVolumes`. Types `CostVolume`,
   `CostVolumes`, `CostVolumeShape`, `XYZ` and `InvalidCostVolumeError`. Without volumes nothing changes.
 
 ### Changed

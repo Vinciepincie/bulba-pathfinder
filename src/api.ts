@@ -321,6 +321,8 @@ export interface Pathfinder {
     tickTimeout?: number
     searchRadius?: number
     startMove?: { x: number, y: number, z: number }
+    /** Cost volumes of this search, painted after the profile's. */
+    costVolumes?: CostVolumes
   }) => Generator<{ result: ComputedPathResult, astarContext: unknown }>
 
   /** Walk into range if needed, then break the block. */
