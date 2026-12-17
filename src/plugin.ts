@@ -16,7 +16,7 @@ import type { RawSolveResult } from './solver.js'
 import { GoalAdapter } from './goalAdapter.js'
 import { checkMovements, makeGoalPlan } from './goalPlan.js'
 import type { GoalPlan } from './goalPlan.js'
-import { normalizeVolumes, rasterizeVolumes, chordTouches, boxTouches } from './volumes.js'
+import { normalizeVolumes, rasterizeVolumes, chordTouches, skipTouches } from './volumes.js'
 import type { CostVolume, CostVolumes, VolumeGrid } from './volumes.js'
 import { getLut } from './lut.js'
 import type { BlockLut } from './lut.js'
@@ -4630,26 +4630,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         return takeoffLive(live)
       }
       // A skip flies past planned nodes: refused near any priced or forbidden cell (their box, feet to head, grown by 1).
-      const skipNearVolume = (cut: number): boolean => {
-        const v = pathVol
-        if (v === null) return false
-        let x0 = Math.floor(p.x)
-        let y0 = Math.floor(p.y)
-        let z0 = Math.floor(p.z)
-        let x1 = x0
-        let y1 = y0
-        let z1 = z0
-        for (let k = 0; k <= cut && k < path.length; k++) {
-          const c = path[k].cell
-          x0 = Math.min(x0, c[0])
-          x1 = Math.max(x1, c[0])
-          y0 = Math.min(y0, c[1])
-          y1 = Math.max(y1, c[1])
-          z0 = Math.min(z0, c[2])
-          z1 = Math.max(z1, c[2])
-        }
-        return boxTouches(v.data, v.meta, { x: x0 - 1, y: y0 - 1, z: z0 - 1 }, { x: x1 + 1, y: y1 + 2, z: z1 + 1 })
-      }
+      const skipNearVolume = (cut: number): boolean => pathVol !== null && skipTouches(pathVol.data, pathVol.meta, p, path, cut)
       const installSkip = (sk: { program: HopProgram, cut: number }): void => {
         const removed = path.splice(0, sk.cut)
         nextPoint = path[0]

@@ -368,6 +368,31 @@ export function boxTouches (grid: Uint16Array | null, meta: BoxMeta, min: XYZ, m
 }
 
 /**
+ * Whether a non-zero cell lies near a skip past `nodes[0 .. last]`: the box of their cells and the body's (feet to
+ * head) grown by 1. For executor skips, which fly tracks the grid never priced.
+ */
+export function skipTouches (grid: Uint16Array | null, meta: BoxMeta, body: XYZ,
+  nodes: ReadonlyArray<{ readonly cell: ReadonlyArray<number> }>, last: number): boolean {
+  if (grid === null) return false
+  let x0 = Math.floor(body.x)
+  let y0 = Math.floor(body.y)
+  let z0 = Math.floor(body.z)
+  let x1 = x0
+  let y1 = y0
+  let z1 = z0
+  for (let k = 0; k <= last && k < nodes.length; k++) {
+    const c = nodes[k].cell
+    x0 = Math.min(x0, c[0])
+    x1 = Math.max(x1, c[0])
+    y0 = Math.min(y0, c[1])
+    y1 = Math.max(y1, c[1])
+    z0 = Math.min(z0, c[2])
+    z1 = Math.max(z1, c[2])
+  }
+  return boxTouches(grid, meta, { x: x0 - 1, y: y0 - 1, z: z0 - 1 }, { x: x1 + 1, y: y1 + 2, z: z1 + 1 })
+}
+
+/**
  * Whether a body (half-width, height) moving in a straight line from feet position `a` to `b`
  * touches any non-zero cell. For executor shortcuts and corner cuts.
  */
