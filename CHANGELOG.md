@@ -53,12 +53,12 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   `InvalidMovements` (a `TypeError`, `code` `'invalid_movements'`) before the goal changes. Type
   `InvalidMovementsError`.
 
-  `computePath` with no `movements` plans with the installed profile, never a running goal's own. A goal object that
+  `computePath` and `reachable` with no `movements` plan with the installed profile, never a running goal's own. A goal object that
   is installed again with another profile counts as a new goal: the earlier `goto` rejects with `GoalChanged`. Two
   `goto` calls without the option still share one goal object as before.
 - Cost volumes: shapes (box, sphere, cylinder, capsule, a list of cells) the planner prices or keeps out of, given
   on a profile (`movements.costVolumes`), per goal (`goto(goal, { costVolumes })`, a list or a function called before
-  every search of the goal) or per query (`computePath`, `getPathFromTo`). A number is added once per path node in the
+  every search of the goal) or per query (`computePath`, `reachable`, `getPathFromTo`). A number is added once per path node in the
   volume, `'forbidden'` keeps every node and move out (walks, jumps, drops and falls), and `'clear'` frees the cells
   of earlier volumes, for a passage through a forbidden room. A bot standing in a forbidden volume walks out at its
   `whenInside` price. Volumes are data, so the search stays on the worker and in wasm, unlike `exclusionAreasStep`.
@@ -69,7 +69,9 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   search's box. A bad list rejects with `InvalidCostVolume` (a `RangeError`, `code` `'invalid_cost_volume'`, with
   `index` and `id`) before the goal changes; a volume function that throws stops the goal with `PathStopped`, reason
   `volumes_failed`, and the thrown value as `cause` (in the air, `goto` rejects at once and the goal ends once the bot
-  lands). `setMovements` and `setGoal` throw `InvalidCostVolume` for a profile whose list is bad. Two `goto` calls of
+  lands). `computePath` and `reachable` reject with `InvalidCostVolume` for a bad list of their own or of their
+  profile, and `setMovements` and `setGoal` throw it for a profile whose list is bad. A query never paints a running
+  goal's volumes. Two `goto` calls of
   one goal object share it only when neither gives `movements` or `costVolumes`. The `onNoPath` dump has the search's
   `volume` grid. Types `CostVolume`, `CostVolumes`, `CostVolumeShape`, `XYZ` and `InvalidCostVolumeError`. Without
   volumes nothing changes.
@@ -85,7 +87,7 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   `setGoal` has its verdict ignored. Free motion to an entity is off while the goal has a check,
   and while such a goal waits for a path on the ground the bot does not walk on. A failed search's path (`NoPath`,
   `Timeout`) is not walked. `bestEffort` walks count toward `maxBestEffortLegs` only when accepted.
-  `computePath` never runs it. Two `goto` calls of one goal object share it only when neither gives a check either.
+  `computePath` and `reachable` never run it, nor see its avoids. Two `goto` calls of one goal object share it only when neither gives a check either.
   Types `PathCheck`, `PathCheckInfo`, `PathVerdict`, `PathRejectedCode` and `PathRejectedError`. Without the option
   nothing changes.
 - `bot.pathfinder.replan()` searches again for the running goal while the bot walks the old path; `replan({ hold:
@@ -99,7 +101,7 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   `timeout` (snapshot build included), `maxCost` and `signal`. The box covers the start and all targets and never
   grows; no paths are returned and physics hops are not searched. Coordinate goals run on the worker's wasm core
   (new exports `reach_init`, `reach_run`, `reach_finalize`; the solve path is unchanged). Bad input rejects with
-  `InvalidReachability` (`invalid_target`, `invalid_max_cost`). Types `ReachableOptions`, `ReachableResult`,
+  `InvalidReachability` (`invalid_target`, `invalid_max_cost`), and a bad volume list with `InvalidCostVolume`. Types `ReachableOptions`, `ReachableResult`,
   `ReachTarget`, `InvalidReachabilityError`.
 
 ### Changed

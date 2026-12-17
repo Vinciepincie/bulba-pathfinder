@@ -268,7 +268,7 @@ slices of `tickTimeout`.
 
 - `from`: where the search starts. Default: the bot's position.
 - `movements`: default the installed profile, never a running goal's own.
-- `costVolumes`: `CostVolume` shapes this query prices or keeps out of, painted after the profile's own.
+- `costVolumes`: [cost volumes](#cost-volumes) of this query, painted after the profile's, as for `computePath`.
 - `timeout`: budget in ms, snapshot build included. Default: `thinkTimeout`.
 - `maxCost`: paths dearer than this are not searched.
 - `exact`: Dijkstra instead of nearest-first A*. With a few targets that can all be reached it settles more cells
@@ -440,7 +440,7 @@ hand is not compared.
 | `AbortError` | The `signal` fired with no `Error` as its reason. With one, `goto` rejects with that error, so `AbortSignal.timeout()` gives a `TimeoutError`. |
 | `InvalidMovements` | The `movements` option is not a `Movements` of this bot. A `TypeError` with `err.code` `'invalid_movements'`, raised before the goal changes. |
 | `PathRejected` | The goal's `checkPath` ended it. `err.code` is `path_rejected` (a reject verdict, also after a `keep`), `path_replan_limit` (more replans than `maxPathReplans`), `path_check_failed` (the check threw; `err.cause` is what it threw) or `invalid_path_check_result` (it returned no valid verdict, or a promise). `err.reason` and `err.detail` are the verdict's, `err.path` the path it saw last and `err.rounds` the replans so far. See [Path check](#path-check). |
-| `InvalidCostVolume` | `costVolumes` is not an array, or a volume in it (the option or the profile's) has no shape or several, a cost that is negative or not finite, a radius or height of 0 or less, or a box whose `max` is below its `min`. A `RangeError` with `err.code` `'invalid_cost_volume'`, `err.index` (its place in its list) and `err.id`, raised before the goal changes. `computePath` rejects with it too, and `setMovements` and `setGoal` throw it for a profile whose list is bad. |
+| `InvalidCostVolume` | `costVolumes` is not an array, or a volume in it (the option or the profile's) has no shape or several, a cost that is negative or not finite, a radius or height of 0 or less, or a box whose `max` is below its `min`. A `RangeError` with `err.code` `'invalid_cost_volume'`, `err.index` (its place in its list) and `err.id`, raised before the goal changes. `computePath` and `reachable` reject with it too, and `setMovements` and `setGoal` throw it for a profile whose list is bad. |
 
 `PathStopped` reasons, also passed to the `path_stop` event:
 
@@ -541,7 +541,7 @@ The flags behind the `parkour` preset, all off by default: `allowParkourExtended
 ## Cost volumes
 
 A cost volume is a shape the planner prices or keeps out of. Give them on a profile (`movements.costVolumes`), per
-goal (`goto(goal, { costVolumes })`) or per query (`computePath(goal, { costVolumes })`, `getPathFromTo`). They are
+goal (`goto(goal, { costVolumes })`) or per query (`computePath(goal, { costVolumes })`, `reachable`, `getPathFromTo`). They are
 plain data, so the search stays on the worker and in wasm. Use them instead of `exclusionAreasStep`, whose callback
 moves every search to the main thread.
 
@@ -574,7 +574,9 @@ Each volume has a `cost`, one shape, and optionally `whenInside` and an `id` (re
   through it. A goal inside one has no path, so leave the goal's own room out or carve it free.
 - `'clear'` frees the cells of volumes listed before it, forbidden ones included: a door or a passage through a
   forbidden room.
-- Volumes are painted in order: the profile's, then the goal's. Costs add up and stop at 255.99. A forbidden cell stays
+- Volumes are painted in order: the profile's (a goal's own `movements` when it gives one, else the installed
+  profile), then the goal's, then the avoids its [path check](#path-check) asked for; for a query, the profile's,
+  then the query's. A query never paints a running goal's volumes or avoids. Costs add up and stop at 255.99. A forbidden cell stays
   forbidden whatever cost comes later, until a `'clear'` frees it.
 - A forbidden volume that holds the start of a search (the bot's feet or head cell) costs `whenInside` per node for that
   search instead (default `100`), so a bot standing in one can always walk out.
@@ -625,8 +627,8 @@ It sees every path of the goal: the first, each replacement after a replan, each
 still running (`info.final` false), and with `bestEffort` each walk toward the closest point (`info.status` `'noPath'`).
 A search that finds no path without `bestEffort`, or runs out of time, is not checked: `goto` rejects with `NoPath` or
 `Timeout` as before, and its partial path is not walked, not even to finish a fall; nor is the goal reached on the
-way down. Empty paths (the bot already at the goal) are not checked. `computePath`, `getPathFromTo` and
-`setGoal` never run it.
+way down. Empty paths (the bot already at the goal) are not checked. `computePath`, `reachable`, `getPathFromTo` and
+`setGoal` never run it, and their searches never see its avoids.
 
 `info`: `goal`, `movements` (the profile the path was planned with), `from` (the search's start cell), `final`,
 `status` (`'success'`, `'partial'` or `'noPath'`), `round` (replans so far), and the search's `boundaryLimited`,
