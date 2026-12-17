@@ -710,6 +710,8 @@ struct SolverState {
     visited: u32,
     open_count: u32,
     boundary_touched: bool,
+    /// A move was pruned by the search radius (max_cost).
+    radius_pruned: bool,
     chunk_set: Vec<u64>, // open-addressed set of packed (cx,cz), 0 = empty slot
     chunk_list: Vec<(i32, i32)>,
     done: bool,
@@ -818,6 +820,7 @@ impl SolverState {
             visited: 0,
             open_count: 0,
             boundary_touched: false,
+            radius_pruned: false,
             chunk_set: vec![0; 4096],
             chunk_list: Vec::new(),
             done: false,
@@ -3638,6 +3641,7 @@ impl SolverState {
                 let g2 = g + self.out.cost[i];
                 let h = self.goal.heuristic(self.out.x[i], self.out.y[i], self.out.z[i]);
                 if self.max_cost > 0.0 && g2 + h > self.max_cost {
+                    self.radius_pruned = true;
                     continue;
                 }
 
@@ -3690,7 +3694,8 @@ impl SolverState {
     fn serialize_result(&mut self, status: u8) {
         let mut out = Vec::with_capacity(4096);
         out.push(status);
-        out.push(self.boundary_touched as u8);
+        // Limit bits (wasmSolver.ts readResult): 1 boundary touched, 2 radius pruned.
+        out.push(self.boundary_touched as u8 | (self.radius_pruned as u8) << 1);
 
         let mut nodes: Vec<i32> = Vec::new();
         if self.best_idx >= 0 {
@@ -3906,6 +3911,7 @@ pub unsafe extern "C" fn solve_init(params: *const u8) -> i32 {
     st.visited = 0;
     st.open_count = 0;
     st.boundary_touched = false;
+    st.radius_pruned = false;
     st.done = false;
     st.done_status = 2;
     st.result.clear();

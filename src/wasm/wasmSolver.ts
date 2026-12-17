@@ -389,7 +389,9 @@ export class WasmSolver {
     const view = new DataView(ex.memory.buffer, ptr, len)
     let off = 0
     const statusByte = view.getUint8(off); off += 1
-    const boundaryLimited = view.getUint8(off) !== 0; off += 1
+    const limits = view.getUint8(off); off += 1
+    const boundaryLimited = (limits & 1) !== 0
+    const radiusLimited = (limits & 2) !== 0
     const cost = view.getFloat64(off, true); off += 8
     const visitedNodes = view.getUint32(off, true); off += 4
     const generatedNodes = view.getUint32(off, true); off += 4
@@ -456,7 +458,8 @@ export class WasmSolver {
       generatedNodes,
       path,
       touchedChunks,
-      boundaryLimited
+      boundaryLimited,
+      radiusLimited
     }
   }
 }

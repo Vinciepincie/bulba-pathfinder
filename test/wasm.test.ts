@@ -285,6 +285,7 @@ describe('wasm ↔ JS solver differential', function () {
     expect(pathKey(p.wasm)).to.equal(pathKey(p.js), `${label}: path`)
     expect(p.wasm.visitedNodes).to.equal(p.js.visitedNodes, `${label}: visitedNodes`)
     expect(p.wasm.boundaryLimited).to.equal(p.js.boundaryLimited, `${label}: boundaryLimited`)
+    expect(p.wasm.radiusLimited).to.equal(p.js.radiusLimited, `${label}: radiusLimited`)
     const chunkSet = (r: RawSolveResult): string => r.touchedChunks.map(c => c.join(',')).sort().join(';')
     expect(chunkSet(p.wasm)).to.equal(chunkSet(p.js), `${label}: touchedChunks`)
   }
@@ -650,6 +651,35 @@ describe('wasm ↔ JS solver differential', function () {
     world.fill(20, 1, 20, 20, 2, 20, AIR)
     assertIdentical(solveBoth(world, new GoalBlock(20, 1, 20), { searchRadius: 10 }), 'slack10')
     assertIdentical(solveBoth(world, new GoalBlock(20, 1, 20), { searchRadius: 64 }), 'slack64')
+  })
+
+  it('radiusLimited: a searchRadius too tight for the detour says so, in both cores', () => {
+    // A wall across the straight line with one gap far to the side.
+    const world = new VoxelWorld({ x0: 0, y0: 0, z0: 0, x1: 24, y1: 8, z1: 24 })
+    world.fill(0, 0, 0, 24, 0, 24, STONE)
+    world.fill(10, 1, 0, 10, 4, 24, STONE)
+    world.fill(10, 1, 22, 10, 2, 22, AIR)
+    const goal = new GoalBlock(18, 1, 2)
+    const open = solveBoth(world, goal, { searchRadius: -1 }, { x: 2, y: 1, z: 2 })
+    expect(open.js.status).to.equal('success')
+    expect(open.js.radiusLimited).to.equal(false)
+    assertIdentical(open, 'unbounded')
+    const tight = solveBoth(world, goal, { searchRadius: 2 }, { x: 2, y: 1, z: 2 })
+    expect(tight.js.status).to.equal('noPath')
+    expect(tight.js.radiusLimited).to.equal(true)
+    assertIdentical(tight, 'radius 2')
+    const roomy = solveBoth(world, goal, { searchRadius: 200 }, { x: 2, y: 1, z: 2 })
+    expect(roomy.js.status).to.equal('success')
+    expect(roomy.js.radiusLimited).to.equal(false)
+    assertIdentical(roomy, 'radius 200')
+    // Sealed room, no radius: exhausted, no flag set.
+    const sealed = new VoxelWorld({ x0: 0, y0: 0, z0: 0, x1: 24, y1: 8, z1: 24 })
+    sealed.fill(0, 0, 0, 24, 0, 24, STONE)
+    sealed.fill(0, 1, 6, 24, 6, 6, STONE)
+    const none = solveBoth(sealed, new GoalBlock(4, 1, 12), {}, { x: 2, y: 1, z: 2 })
+    expect(none.js.status).to.equal('noPath')
+    expect(none.js.radiusLimited).to.equal(false)
+    assertIdentical(none, 'sealed')
   })
 
   it('GoalCompositeAny of coordinate goals identical (incl. nested)', () => {
