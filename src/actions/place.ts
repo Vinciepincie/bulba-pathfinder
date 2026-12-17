@@ -4,14 +4,12 @@ import { Vec3 } from 'vec3'
 import { ActionError, ActionErrors } from './types.js'
 import type { PlaceOptions } from './types.js'
 import type { ActionContext } from './context.js'
-import { interactableBlocks } from '../interactableBlocks.js'
+import { isInteractable } from '../doorTypes.js'
 import {
   bodyOverlaps, facePoint, fmt, hasLineOfSight, inReach, reachToCell, eyePos,
   settleAim, settleGrounded, untilStopped, waitTicks
 } from './reach.js'
 import { deadlineFrom, throwIfAborted } from './dig.js'
-
-const INTERACTABLE = new Set(interactableBlocks)
 
 /** Supporting directions in preference order: below, sides, then above.
  * A support below leaves a placed shulker box opening upward. */
@@ -144,7 +142,7 @@ function findSupport (ctx: ActionContext, pos: Vec3, options: PlaceOptions, item
     const support: Support = {
       ref: refPos,
       faceVector: dir.scaled(-1), // ref → target
-      interactable: INTERACTABLE.has(ref.name)
+      interactable: isInteractable(ref.name)
     }
     if (inReach(bot, refPos, reach) && hasLineOfSight(bot, refPos, facePoint(refPos, support.faceVector), reach)) return support
     first ??= support
