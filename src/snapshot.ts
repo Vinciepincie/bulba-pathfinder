@@ -31,6 +31,11 @@ export class Snapshot {
   missingColumns: Set<string> = new Set()
   entityIdx: Int32Array = EMPTY_I32
   entityWeight: Int32Array = EMPTY_I32
+  /** Cost-volume grid of the next solve (volumes.ts), same index as flags; null when it has none.
+   * Set before every solve: a reused snapshot must not carry another goal's grid. Block patches keep it. */
+  volume: Uint16Array | null = null
+  /** Content key of `volume` (VolumeGrid.key) for wasm residency; '' without one. */
+  volumeKey = ''
   /** LUT this snapshot was resolved through (for in-place cell patches). */
   lutFingerprint: string
 

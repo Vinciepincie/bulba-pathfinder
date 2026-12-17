@@ -67,6 +67,8 @@ export interface SnapshotView {
   /** Forbidden moves as (from cell index, to cell index) pairs.
    * The cells remain available to all other moves. */
   bannedEdges?: Int32Array | null
+  /** Cost-volume grid (volumeGrid.ts encoding), same index as flags; null or absent without volumes. */
+  volume?: Uint16Array | null
 }
 
 export interface DigContext {
