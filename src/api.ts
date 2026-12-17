@@ -93,10 +93,11 @@ export interface InvalidCostVolumeError extends RangeError {
   id: string | undefined
 }
 
-/** `reachable` was given a target that is no goal or position, more than 4,096 goals, or a bad `maxCost`. */
+/** `reachable` was given a target that is no goal or position, more than 4,096 goals, a bad `maxCost` or a start that
+ * is not finite. */
 export interface InvalidReachabilityError extends RangeError {
   name: 'InvalidReachability'
-  code: 'invalid_target' | 'invalid_max_cost'
+  code: 'invalid_target' | 'invalid_max_cost' | 'invalid_from'
   /** The offending target's index (invalid_target). */
   index?: number
 }

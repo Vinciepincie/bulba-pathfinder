@@ -171,7 +171,9 @@ export async function runReachable (host: ReachHost, targets: ReadonlyArray<Goal
   // Options read once, as search work: a getter of theirs can open no route after the last epoch check.
   let opts: ReachableOptions = {}
   const prep = host.searchWork(() => {
-    opts = { ...options }
+    // Each option by name: a getter or a prototype property counts, read once.
+    const o = options
+    opts = { from: o.from, movements: o.movements, costVolumes: o.costVolumes, timeout: o.timeout, maxCost: o.maxCost, exact: o.exact, signal: o.signal }
     return prepare(host, targets, opts, startedAt)
   })
   if (prep === null) {
@@ -224,6 +226,9 @@ function prepare (host: ReachHost, targets: ReadonlyArray<Goal | XYZ>, options: 
   if (goals.length === 0) return null
 
   const from = (options.from ?? host.bot.entity.position).clone()
+  if (!(finite(from.x) && finite(from.y) && finite(from.z))) {
+    throw invalidReachability('invalid_from', `reachable needs a finite start, got ${String(from)}`)
+  }
   const start = host.computeStartMove(from, host.baseMovements())
   if (movements.allowEntityDetection) {
     movements.clearCollisionIndex()

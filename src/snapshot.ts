@@ -119,6 +119,10 @@ export function computeBox (
     if (d > maxDist) maxDist = d
   }
 
+  // A coordinate that is not finite would never fit the cap below.
+  if (!Number.isFinite(minX + maxX + minY + maxY + minZ + maxZ + maxDist + slack)) {
+    throw new RangeError('a snapshot box needs finite start and goal coordinates')
+  }
   // A detour costs roughly twice its distance from the start/goal hull.
   // Keep the initial margin modest; boundary retries grow it for longer detours and parkour.
   let margin = Math.ceil((slack >= 0 ? slack / 2 + 16 : maxDist * 0.3 + 20) * growFactor)

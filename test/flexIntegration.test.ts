@@ -229,3 +229,46 @@ describe('flex features together', function () {
     expect(states(reach)).to.deep.equal(['unreachable', 'reached'])
   })
 })
+
+describe('flex integration review repairs', function () {
+  this.timeout(30000)
+
+  it('reachable rejects a start that is not finite instead of hanging in the box', async () => {
+    const { pf } = setup(floor())
+    for (const from of [new Vec3(Infinity, 0, 0), new Vec3(0, NaN, 0), new Vec3(0, 0, -Infinity)]) {
+      const err = await rejection(pf.reachable([new GoalBlock(4, 0, 0)], { from, timeout: 1 })) as Error & { code?: string }
+      expect(err.name).to.equal('InvalidReachability')
+      expect(err.code).to.equal('invalid_from')
+    }
+  })
+
+  it('computePath with a start that is not finite rejects instead of hanging in the box', async () => {
+    const { pf } = setup(floor())
+    const err = await rejection(pf.computePath(new GoalBlock(4, 0, 0), { from: new Vec3(Infinity, 0, 0), timeout: 1 }))
+    expect(err).to.be.instanceOf(RangeError)
+  })
+
+  it('options read through a prototype getter count in reachable as in computePath', async () => {
+    const { pf } = setup(floor())
+    class Options { get costVolumes (): CostVolume[] { return [forbid(4, 0, 0)] } }
+    const reach = await pf.reachable([new GoalBlock(4, 0, 0), new GoalBlock(2, 0, 0)], new Options() as never)
+    expect(reach.targets[0].state).to.not.equal('reached')
+    expect(reach.targets[1].state).to.equal('reached')
+    const probe = await pf.computePath(new GoalBlock(4, 0, 0), new Options() as never)
+    expect(probe.status).to.equal('noPath')
+  })
+
+  it('computePath and getPathFromTo read costVolumes once: a consuming getter still forbids', async () => {
+    const { bot, pf } = setup(floor())
+    const consuming = (): object => {
+      let pending: CostVolume[] = [forbid(4, 0, 0)]
+      return { get costVolumes () { const v = pending; pending = []; return v } }
+    }
+    const probe = await pf.computePath(new GoalBlock(4, 0, 0), consuming() as never)
+    expect(probe.status).to.equal('noPath')
+    const gen = pf.getPathFromTo(pf.movements, bot.entity.position, new GoalBlock(4, 0, 0), consuming() as never)
+    let last: ComputedPathResult | null = null
+    for (const step of gen) last = step.result
+    expect(last?.status).to.equal('noPath')
+  })
+})

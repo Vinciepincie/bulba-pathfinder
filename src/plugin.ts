@@ -3631,20 +3631,17 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       refuseInRoute('getPathFromTo')
       const epoch = routeEpoch
       movements.assertSupported(warn)
+      const ownVolumes = options.costVolumes
       const volList = [...normalizeVolumes(movements.costVolumes as CostVolumes | undefined),
-        ...(options.costVolumes !== undefined ? volumeArray(options.costVolumes) : [])]
+        ...(ownVolumes !== undefined ? volumeArray(ownVolumes) : [])]
       const optimizePath = options.optimizePath ?? true
       const resetEntityIntersects = options.resetEntityIntersects ?? true
       const timeout = options.timeout ?? (pf.thinkTimeout as number)
       const tickTimeout = options.tickTimeout ?? (pf.tickTimeout as number)
       const searchRadius = options.searchRadius ?? (pf.searchRadius as number)
 
-      let start: { x: number, y: number, z: number }
-      if (options.startMove) {
-        start = options.startMove
-      } else {
-        start = computeStartMove(startPos, baseMovements)
-      }
+      const startMove = options.startMove
+      const start: { x: number, y: number, z: number } = startMove ?? computeStartMove(startPos, baseMovements)
       if (movements.allowEntityDetection) {
         if (resetEntityIntersects) movements.clearCollisionIndex()
         movements.updateCollisionIndex()
@@ -3846,10 +3843,12 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         if (signal?.aborted === true) throw abortReason(signal)
         const movements = options.movements ?? baseMovements
         movements.assertSupported(warn)
+        const ownVolumes = options.costVolumes
         const volList = [...normalizeVolumes(movements.costVolumes as CostVolumes | undefined),
-          ...(options.costVolumes !== undefined ? volumeArray(options.costVolumes) : [])]
+          ...(ownVolumes !== undefined ? volumeArray(ownVolumes) : [])]
         // A copy: the bot keeps moving while this runs.
-        const from = (options.from ?? bot.entity.position).clone()
+        const optFrom = options.from
+        const from = (optFrom ?? bot.entity.position).clone()
         const timeout = options.timeout ?? (pf.thinkTimeout as number)
         const searchRadius = options.searchRadius ?? (pf.searchRadius as number)
         const start = computeStartMove(from, baseMovements)
@@ -3863,7 +3862,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         const lut = getLut(bot, movements)
         const needStates = descriptor === null || goalNeedsRaycast(descriptor) || movements.canDig ||
           (movements.allowParkourPhysics && movements.allowParkourExtended)
-        const startPos = options.from === undefined && bot.entity.onGround === true
+        const startPos = optFrom === undefined && bot.entity.onGround === true
           ? { x: from.x, y: from.y, z: from.z }
           : undefined
         const startedAt = performance.now()
