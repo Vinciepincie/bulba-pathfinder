@@ -66,13 +66,13 @@ export function runPathCheck (check: PathCheck, path: ReadonlyArray<Readonly<Mov
     return { action: 'fail', code: 'path_check_failed', reason: 'the path check threw', cause: error }
   }
   try {
-    if (typeof v !== 'object' || v === null) return invalid('the path check returned no verdict')
-    const then = (v as { then?: unknown }).then
+    // A thenable (a callable one too) first: its rejection is nobody's to handle, so it is swallowed.
+    const then = (typeof v === 'object' && v !== null) || typeof v === 'function' ? (v as { then?: unknown }).then : undefined
     if (typeof then === 'function') {
-      // Its rejection is nobody's to handle: swallow it.
       try { then.call(v, undefined, () => {}) } catch {}
       return invalid('the path check returned a promise; it must decide synchronously')
     }
+    if (typeof v !== 'object' || v === null) return invalid('the path check returned no verdict')
     const r = v as Record<string, unknown>
     const action = r.action
     if (action === 'accept') return { action: 'accept' }
@@ -81,7 +81,7 @@ export function runPathCheck (check: PathCheck, path: ReadonlyArray<Readonly<Mov
     if (typeof reason !== 'string') return invalid(`a ${action} verdict needs a reason string`)
     const detail = r.detail
     if (action === 'reject') {
-      const keep = r.keep ?? 0
+      const keep = r.keep === undefined ? 0 : r.keep
       if (typeof keep !== 'number' || !Number.isInteger(keep) || keep < 0) return invalid('keep must be a whole number of nodes, 0 or more')
       return { action: 'reject', reason, detail, keep }
     }

@@ -207,8 +207,8 @@ default drives once it ends.
 
 Search again for the running goal, for example when something the goal's `costVolumes` function or `checkPath` reads
 has changed. The bot walks the old path meanwhile (with `keepPathDuringRecompute`) and emits `path_reset` with
-`'replan'`. With `{ hold: true }` it drops the old path at once and waits for the new one instead; a bot in the air
-still lands. With no goal it does nothing. While a route is open it throws `RouteRefused`.
+`'replan'`. With `{ hold: true }` it drops the old path at once, lets go of the controls and waits for the new one
+instead; a bot in the air still lands. With no goal it does nothing. While a route is open it throws `RouteRefused`.
 
 #### bot.pathfinder.stop()
 
@@ -595,8 +595,11 @@ Verdicts:
   says `path_rejected`. A path the bot was already walking (a replan's old path, or an accepted part) is walked until
   the body is supported, like any failed goal; a bot in the air lands first.
 - `{ action: 'reject', reason, keep: n }` on a final path: walk its first `n` nodes, then end the goal there. `goto`
-  then rejects with `PathRejected` (`path_rejected`), or resolves with `bestEffort`. A kept path that reaches the goal
-  is a plain arrival. On a streamed part `keep` is a plain reject.
+  then rejects with `PathRejected` (`path_rejected`), or resolves with `bestEffort`, in the tick the last kept node is
+  reached. A kept path that reaches the goal is a plain arrival. No search runs while it is walked; if the path is
+  dropped or replanned on the way (a block change, a correction, `replan()`), the goal searches again and the check
+  decides anew. On a streamed part `keep` is a plain reject. A flight under way is not cut: if its landing lies past
+  the kept nodes, the bot lands first and the goal ends there.
 - `{ action: 'replan', avoid, reason, detail? }`: search again with the [cost volumes](#cost-volumes) in `avoid`
   added to the goal's, after its own, for the rest of the goal. The bot walks the path it already has meanwhile (with
   `keepPathDuringRecompute`), stopping short of cells the new volumes forbid, or waits if it has none. `avoid` must be a
@@ -605,12 +608,14 @@ Verdicts:
 A check that throws fails the goal with `path_check_failed`. A return that is no valid verdict (`undefined`, an
 unknown action, a missing `reason`, a bad `keep` or `avoid`) fails it with `invalid_path_check_result`, and so does a
 promise: the check must decide synchronously, and a promise's rejection is swallowed. A check may call `stop()`,
-`goto()`, `setGoal()` or `replan()`; then its verdict is ignored and what it called wins. A rejected or replanned path
+`goto()`, `setGoal()` or `replan()`; then its verdict is ignored and what it called wins. Once `stop()` is asked for,
+no later path of the goal is checked or walked. A rejected or replanned path
 changes nothing the bot is doing: a flight under way still lands on the path it was flying. A deep slime bounce
 already under way keeps its path: results that arrive during it are dropped unchecked, as they are without a check.
 
 The check runs on the main thread for every streamed part, so keep it fast. `bestEffort` walks count toward
-`maxBestEffortLegs` only when accepted.
+`maxBestEffortLegs` only when accepted. Free motion to an entity (`allowFreeMotion`) is off while the goal has a check,
+since it walks no planned path.
 
 ## Goals
 
