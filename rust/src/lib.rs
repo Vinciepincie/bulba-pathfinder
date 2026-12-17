@@ -600,8 +600,12 @@ struct SolverState {
     dig_flags: Vec<u8>,
 
     // per-solve inputs
-    entity_keys: Vec<i32>,
-    entity_weights: Vec<i32>,
+    /// Entity weights by cell: an open-addressed table (key -1 = empty), last listed weight wins
+    /// like moveGen.ts's Map. ent_count 0 = no entities.
+    ent_keys: Vec<i32>,
+    ent_vals: Vec<i32>,
+    ent_shift: u32,
+    ent_count: usize,
     cfg: Config,
     goal: MultiGoal,
     max_cost: f64,
@@ -737,8 +741,10 @@ impl SolverState {
             land_clutch: false,
             dig_labor: Vec::new(),
             dig_flags: Vec::new(),
-            entity_keys: Vec::new(),
-            entity_weights: Vec::new(),
+            ent_keys: Vec::new(),
+            ent_vals: Vec::new(),
+            ent_shift: 32,
+            ent_count: 0,
             cfg: Config::default(),
             goal: MultiGoal { specs: Vec::new() },
             max_cost: -1.0,
@@ -1179,6 +1185,12 @@ pub unsafe extern "C" fn arena_reserve(n: u32, momentum: u32) {
     }
 }
 
+/// Fibonacci hash of a cell index into a table of 2^(32 - shift) slots.
+#[inline]
+fn ent_hash(key: i32, shift: u32) -> usize {
+    ((key as u32).wrapping_mul(0x9E37_79B9) >> shift) as usize
+}
+
 // ── solver impl ───────────────────────────────────────────────────────────
 impl SolverState {
     #[inline]
@@ -1343,20 +1355,54 @@ impl SolverState {
 
     #[inline]
     fn entities_at(&mut self, x: i32, y: i32, z: i32) -> f64 {
-        if self.entity_keys.is_empty() {
+        if self.ent_count == 0 {
             return 0.0;
         }
         let idx = self.cell_index(x, y, z);
         if idx < 0 {
             return 0.0;
         }
-        // Small entity lists do not need a separate lookup structure.
-        for (i, k) in self.entity_keys.iter().enumerate() {
-            if *k == idx {
-                return self.entity_weights[i] as f64;
+        let mask = self.ent_keys.len() - 1;
+        let mut h = ent_hash(idx, self.ent_shift);
+        loop {
+            let k = self.ent_keys[h];
+            if k == idx {
+                return self.ent_vals[h] as f64;
             }
+            if k < 0 {
+                return 0.0;
+            }
+            h = (h + 1) & mask;
         }
-        0.0
+    }
+
+    /// Build the entity table from (cell, weight) pairs; a repeated cell keeps its last weight.
+    fn ent_build(&mut self, ents: &[i32]) {
+        let count = ents.len() / 2;
+        self.ent_count = count;
+        if count == 0 {
+            return;
+        }
+        let size = (count * 2).max(16).next_power_of_two();
+        self.ent_keys.clear();
+        self.ent_keys.resize(size, -1);
+        self.ent_vals.clear();
+        self.ent_vals.resize(size, 0);
+        self.ent_shift = 32 - size.trailing_zeros();
+        let mask = size - 1;
+        for i in 0..count {
+            let key = ents[i * 2];
+            // A negative cell never matches a lookup.
+            if key < 0 {
+                continue;
+            }
+            let mut h = ent_hash(key, self.ent_shift);
+            while self.ent_keys[h] >= 0 && self.ent_keys[h] != key {
+                h = (h + 1) & mask;
+            }
+            self.ent_keys[h] = key;
+            self.ent_vals[h] = ents[i * 2 + 1];
+        }
     }
 
     fn safe_to_break(&mut self, x: i32, y: i32, z: i32, idx: i32) -> bool {
@@ -3877,14 +3923,11 @@ pub unsafe extern "C" fn solve_init(params: *const u8) -> i32 {
         st.banned_edges.extend_from_slice(pairs);
     }
 
-    st.entity_keys.clear();
-    st.entity_weights.clear();
     if entity_count > 0 {
         let ents = core::slice::from_raw_parts(entity_ptr as *const i32, entity_count * 2);
-        for i in 0..entity_count {
-            st.entity_keys.push(ents[i * 2]);
-            st.entity_weights.push(ents[i * 2 + 1]);
-        }
+        st.ent_build(ents);
+    } else {
+        st.ent_count = 0;
     }
 
     // Reuse the resident table unless the host supplies one in the solve parameters

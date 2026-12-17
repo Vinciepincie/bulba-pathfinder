@@ -220,7 +220,7 @@ describe('wasm ↔ JS solver differential', function () {
   })
 
   type Cell = { x: number, y: number, z: number }
-  function solveBoth (world: VoxelWorld, goal: Goal, opts: { canDig?: boolean, doors?: boolean, searchRadius?: number, parkourExtended?: boolean, momentum?: boolean, banned?: Array<[Cell, Cell]>, volumes?: CostVolume[] } = {}, start: { x: number, y: number, z: number } = { x: 1, y: 1, z: 1 }): Pair {
+  function solveBoth (world: VoxelWorld, goal: Goal, opts: { canDig?: boolean, doors?: boolean, searchRadius?: number, parkourExtended?: boolean, momentum?: boolean, banned?: Array<[Cell, Cell]>, volumes?: CostVolume[], entities?: Array<[Cell, number]> } = {}, start: { x: number, y: number, z: number } = { x: 1, y: 1, z: 1 }): Pair {
     const bot = makeFakeBot(world)
     const overrides: Record<string, unknown> = {}
     if (opts.canDig) overrides.canDig = true
@@ -237,6 +237,11 @@ describe('wasm ↔ JS solver differential', function () {
     const snap = snapshotFromWorld(world, lut, needStates)
     const bannedEdges = opts.banned !== undefined ? Int32Array.from(opts.banned.flatMap(([a, b]) => [snap.index(a.x, a.y, a.z), snap.index(b.x, b.y, b.z)])) : null
     ;(snap as { bannedEdges?: Int32Array | null }).bannedEdges = bannedEdges
+    if (opts.entities !== undefined) {
+      // In list order, repeats included (applyBans appends a ban after an entity's weight).
+      snap.entityIdx = Int32Array.from(opts.entities.map(([c]) => snap.index(c.x, c.y, c.z)))
+      snap.entityWeight = Int32Array.from(opts.entities.map(([, w]) => w))
+    }
     const grid = opts.volumes !== undefined ? rasterizeVolumes(snap.meta, opts.volumes, { start }) : null
     snap.volume = grid?.data ?? null
     snap.volumeKey = grid?.key ?? ''
@@ -945,6 +950,46 @@ describe('wasm ↔ JS solver differential', function () {
     expect(() => solveWasm(new Uint16Array(5), 'short')).to.throw(/volume grid has 5 cells/)
     expect(pathKey(solveWasm(null, ''))).to.equal(pathKey(plain))
   })
+
+  it('entities: a cell listed twice uses its last weight in both cores (a ban after an entity bans)', () => {
+    // A one-wide bridge: the cell (6,1,4) is the only way.
+    const world = new VoxelWorld({ x0: 0, y0: 0, z0: 0, x1: 16, y1: 6, z1: 8 })
+    world.fill(0, 0, 4, 16, 0, 4, STONE)
+    const goal = new GoalBlock(12, 1, 4)
+    const start = { x: 2, y: 1, z: 4 }
+    const cell = { x: 6, y: 1, z: 4 }
+    // Weight 1, then BAN_WEIGHT on the same cell: banned (last wins).
+    const pair = solveBoth(world, goal, { entities: [[cell, 1], [cell, 200]] }, start)
+    expect(pair.js.status).to.equal('noPath')
+    assertExact(pair, 'entity then ban')
+    // The other order: the ban is lifted to weight 1, both cores walk through and pay 1.
+    const plain = solveBoth(world, goal, {}, start)
+    const lifted = solveBoth(world, goal, { entities: [[cell, 200], [cell, 1]] }, start)
+    expect(lifted.js.status).to.equal('success')
+    expect(lifted.js.cost).to.equal(plain.js.cost + 1)
+    assertExact(lifted, 'ban then entity')
+  })
+
+  for (let i = 0; i < Math.max(10, CASES / 2); i++) {
+    const seed = 7100 + i
+    it(`entity world ${i} (seed ${seed}): random entity lists with repeats and bans identical`, () => {
+      const world = genWorld(seed)
+      const rand = mulberry32(seed * 19 + 7)
+      const gx = 4 + Math.floor(rand() * 18)
+      const gz = 4 + Math.floor(rand() * 18)
+      world.set(gx, 0, gz, STONE)
+      world.fill(gx, 1, gz, gx, 2, gz, AIR)
+      const entities: Array<[Cell, number]> = []
+      const n = 20 + Math.floor(rand() * 300)
+      for (let k = 0; k < n; k++) {
+        const c = entities.length > 0 && rand() < 0.3
+          ? entities[Math.floor(rand() * entities.length)][0]
+          : { x: Math.floor(rand() * 23), y: 1 + Math.floor(rand() * 3), z: Math.floor(rand() * 23) }
+        entities.push([c, rand() < 0.25 ? 200 : 1 + Math.floor(rand() * 3)])
+      }
+      assertExact(solveBoth(world, new GoalBlock(gx, 1, gz), { entities, parkourExtended: (seed & 1) === 1 }), `seed ${seed}`)
+    })
+  }
 
   it('walled goal noPath identical (boundary + visited parity)', () => {
     const world = new VoxelWorld({ x0: 0, y0: 0, z0: 0, x1: 24, y1: 10, z1: 24 })
