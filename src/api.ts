@@ -5,6 +5,7 @@ import type { Movements } from './movements.js'
 import type { Move } from './move.js'
 import type { ComputedPathResult } from './plugin.js'
 import type { GotoOptions, ComputePathOptions } from './types.js'
+import type { CostVolumes } from './volumes.js'
 import type { InterruptHandle, InterruptOptions, MotionPhase } from './interrupt.js'
 import type { AutoEatControl } from './integrations/autoEat.js'
 import type { FallInfo, FallOutcome, FallRecoveryOptions } from './fall/guard.js'
@@ -35,6 +36,8 @@ export type PathStopReason =
   | 'no_path'
   /** A `goto`'s search ran out of `thinkTimeout`. */
   | 'timeout'
+  /** A `goto`'s cost-volume function threw or returned an invalid list; the error's `cause` is what it threw. */
+  | 'volumes_failed'
 
 /** Why the current path was thrown away. The goal stays, and a new path follows. */
 export type PathResetReason =
@@ -52,6 +55,8 @@ export type PathResetReason =
 export interface PathStoppedError extends Error {
   name: 'PathStopped'
   reason: PathStopReason
+  /** With `volumes_failed`: what the cost-volume function threw. */
+  cause?: unknown
 }
 
 /**
@@ -70,6 +75,16 @@ export interface NoPathError extends Error {
   radiusLimited: boolean
   /** That search's result, with the partial path toward the closest node it reached. */
   result: ComputedPathResult
+}
+
+/** A cost volume with no or several shapes, a non-finite or negative cost, a radius of 0 or less, or an inverted box.
+ * Raised before any goal state changes. */
+export interface InvalidCostVolumeError extends RangeError {
+  name: 'InvalidCostVolume'
+  code: 'invalid_cost_volume'
+  /** Position in the list it came from. */
+  index: number
+  id: string | undefined
 }
 
 /** `goto` was given a profile made for another bot, or something that is no profile. */

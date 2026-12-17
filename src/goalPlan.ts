@@ -30,8 +30,9 @@ export interface GoalPlan {
   keepUntil?: Move
 }
 
-export function makeGoalPlan (id: number, goal: Goal, movements: Movements | undefined): GoalPlan {
-  return { id, goal, movements, maxPathReplans: DEFAULT_MAX_PATH_REPLANS, avoid: [], rounds: 0 }
+export function makeGoalPlan (id: number, goal: Goal, movements: Movements | undefined,
+  costVolumes?: CostVolumes | (() => CostVolumes)): GoalPlan {
+  return { id, goal, movements, costVolumes, maxPathReplans: DEFAULT_MAX_PATH_REPLANS, avoid: [], rounds: 0 }
 }
 
 /** A profile made for another bot, or no profile at all. */
