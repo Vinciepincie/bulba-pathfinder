@@ -46,6 +46,15 @@ function pen (world: VoxelWorld, c: { x: number, z: number }, gate = false): voi
   }
 }
 
+/** A wall at x = 5 with one two-high gap at z = 8: a detour far past a searchRadius of 2. */
+function radiusWorld (): VoxelWorld {
+  const world = floor(-8, -8, 24, 24)
+  world.fill(5, 0, -8, 5, 8, 24, STONE)
+  world.set(5, 0, 8, AIR)
+  world.set(5, 1, 8, AIR)
+  return world
+}
+
 const flags = (r: { boundaryLimited: boolean, unloadedLimited: boolean, radiusLimited: boolean }): boolean[] =>
   [r.boundaryLimited, r.unloadedLimited, r.radiusLimited]
 
@@ -132,18 +141,25 @@ describe('no-path flags', function () {
     expect(near.status).to.equal('success')
   })
 
-  it('copies the core radius bit, false where the core sets none', async () => {
-    const world = floor(-8, -8, 24, 24)
-    const { pf } = setup(world)
-    expect((await pf.computePath(new GoalBlock(6, 0, 0))).radiusLimited).to.equal(false)
-    const sp = Solver.prototype as unknown as { compute: (ms: number) => RawSolveResult }
-    const compute = sp.compute
-    sp.compute = function (this: Solver, ms: number) { return { ...compute.call(this, ms), radiusLimited: true } }
-    try {
-      expect((await pf.computePath(new GoalBlock(6, 0, 0))).radiusLimited).to.equal(true)
-    } finally {
-      sp.compute = compute
-    }
+  it('a searchRadius too tight for the detour: noPath with radiusLimited, from the core', async () => {
+    const { pf } = setup(radiusWorld())
+    const open = await pf.computePath(new GoalBlock(9, 0, 0))
+    expect(open.status).to.equal('success')
+    expect(open.radiusLimited).to.equal(false)
+    const { value: tight, raws } = await finals(() => pf.computePath(new GoalBlock(9, 0, 0), { searchRadius: 2 }))
+    expect(raws.length).to.be.greaterThan(0)
+    expect(raws.at(-1)?.radiusLimited, 'the final search was pruned by the radius').to.equal(true)
+    expect(tight.status).to.equal('noPath')
+    expect(tight.radiusLimited).to.equal(true)
+  })
+
+  it('goto under a tight searchRadius rejects NoPath with radiusLimited', async () => {
+    const { bot, pf } = setup(radiusWorld())
+    pf.searchRadius = 2
+    const err = (await settle(bot, pf.goto(new GoalBlock(9, 0, 0)))).error as NoPathError
+    expect(err.name).to.equal('NoPath')
+    expect(err.radiusLimited).to.equal(true)
+    expect(flags(err)).to.deep.equal(flags(err.result))
   })
 
   it('path_update carries the flags', async () => {
@@ -217,10 +233,11 @@ describe('no-path flags', function () {
           }
           expect(engines.at(-1), 'the wasm core loaded').to.equal('wasm')
         }
-        const cases: Array<{ world: () => VoxelWorld, goal: GoalBlock, want: boolean[], options?: PathfinderOptions, unload?: boolean }> = [
+        const cases: Array<{ world: () => VoxelWorld, goal: GoalBlock, want: boolean[], options?: PathfinderOptions, unload?: boolean, searchRadius?: number }> = [
           { world: () => { const w = floor(-24, -24, 40, 24); pen(w, { x: 0, z: 0 }); return w }, goal: new GoalBlock(12, 0, 0), want: [false, false, false] },
           { world: () => { const w = floor(-8, -8, 24, 24); w.fill(5, 0, -8, 5, 8, 24, STONE); return w }, goal: new GoalBlock(9, 0, 0), options: { maxSnapshotCells: 20000 }, want: [true, false, false] },
-          { world: () => floor(-8, -8, 40, 24), goal: new GoalBlock(20, 0, 0), unload: true, want: [false, true, false] }
+          { world: () => floor(-8, -8, 40, 24), goal: new GoalBlock(20, 0, 0), unload: true, want: [false, true, false] },
+          { world: radiusWorld, goal: new GoalBlock(9, 0, 0), searchRadius: 2, want: [false, false, true] }
         ]
         for (const [i, c] of cases.entries()) {
           const got: boolean[][] = []
@@ -233,7 +250,7 @@ describe('no-path flags', function () {
             }
             const served = engines.length
             mainComputes = 0
-            const r = await pf.computePath(c.goal)
+            const r = await pf.computePath(c.goal, c.searchRadius === undefined ? {} : { searchRadius: c.searchRadius })
             expect(r.status, `case ${i}`).to.equal('noPath')
             if (worker) {
               // Growth retries are more searches, all on the worker.
