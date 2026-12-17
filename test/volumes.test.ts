@@ -123,6 +123,13 @@ describe('cost volumes: rasterizer', () => {
     expect(two.key).to.not.equal(rasterizeVolumes(META, [sphere, { cost: 'forbidden', box: { min: { x: 4, y: 0, z: 4 }, max: { x: 4, y: 0, z: 4 } } }])!.key)
   })
 
+  it('a softened forbidden cell list counts a repeated cell once', () => {
+    const track: CostVolume = { cost: 'forbidden', whenInside: 4, cells: [{ x: 0, y: 1, z: 0 }, { x: 1, y: 1, z: 0 }, { x: 1.5, y: 1.2, z: 0 }, { x: 1, y: 1, z: 0 }] }
+    const g = rasterizeVolumes(META, [track], { start: { x: 0, y: 1, z: 0 } })!
+    expect(volumeAt(g.data, META, 1, 1, 0)).to.equal(4 * VOL_SCALE)
+    expect(volumeAt(g.data, META, 0, 1, 0)).to.equal(4 * VOL_SCALE)
+  })
+
   it('keys are stable over equal input and change with any painted difference', () => {
     const a: CostVolume[] = [{ cost: 2, id: 'room', box: { min: { x: 0, y: 0, z: 0 }, max: { x: 2, y: 1, z: 2 } } }, { cost: 'forbidden', cells: [{ x: 5, y: 0, z: 5 }] }]
     const b: CostVolume[] = JSON.parse(JSON.stringify(a))

@@ -285,7 +285,8 @@ export function rasterizeVolumes (meta: BoxMeta, list: CostVolumes | null | unde
     if (c.mode === Mode.Clear && data === null) continue
     if (c.kind === Kind.Cells) {
       const cs = c.cells as Int32Array
-      const seen = c.mode === Mode.Add ? new Set<number>() : null
+      // Additive painting (a cost, or a softened forbidden) counts a repeated cell once.
+      const seen = c.mode === Mode.Add || (c.mode === Mode.Forbid && c.soft === 1) ? new Set<number>() : null
       for (let k = 0; k < cs.length; k += 3) {
         const lx = cs[k] - x0
         const ly = cs[k + 1] - y0
