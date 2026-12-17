@@ -1,6 +1,8 @@
 // Building blocks behind `bot.pathfinder`: the solver, the world snapshot and the
 // worker host. Usable, but outside the semver promise. They can change in any release.
 export { Solver } from './solver.js'
+export { ReachEvaluator, targetLeaves } from './reachEval.js'
+export type { RawReachResult, RawReachTarget } from './reachEval.js'
 export type { GoalEvaluator, RawSolveResult, SolveOptions } from './solver.js'
 export { MoveGen } from './moveGen.js'
 export type { SnapshotView } from './moveGen.js'

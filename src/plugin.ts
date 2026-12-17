@@ -55,7 +55,9 @@ import { bindLifecycle, fmt, leaveBehind, leftBehindRunning, opsRunning, resolve
 import { holdEating } from './integrations/autoEat.js'
 import { throwIfAborted } from './actions/dig.js'
 import { GoalLookAtBlock, GoalNear } from './goals.js'
-import type { ComputePathOptions, PathfinderOptions, GoalDescriptor, PhysicsLike, GotoOptions, GaitDrive } from './types.js'
+import type { ComputePathOptions, PathfinderOptions, GoalDescriptor, PhysicsLike, GotoOptions, GaitDrive, ReachableOptions, ReachableResult, XYZ } from './types.js'
+import { runReachable } from './reachQuery.js'
+import type { ReachHost } from './reachQuery.js'
 import type {
   FollowRouteOptions, NoPathError, PathStopReason, PathStoppedError, RouteAbortedError, RouteAbortReason, RouteEndEvent,
   RouteHost, RouteRefusedCode, RouteRefusedError, RouteRunResult, RouteStepInfo
@@ -3416,6 +3418,31 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         await new Promise(resolve => setImmediate(resolve))
       }
     }
+
+    // Many goals, one search (src/reachQuery.ts); queries use the installed profile, never a goal's own.
+    const reachHost: ReachHost = {
+      bot,
+      baseMovements: () => baseMovements,
+      thinkTimeout: () => pf.thinkTimeout as number,
+      tickTimeout: () => pf.tickTimeout as number,
+      maxSnapshotCells: opts.maxSnapshotCells,
+      useWorkerThreads: opts.useWorkerThreads,
+      core: opts.core,
+      workerHost,
+      warn,
+      computeStartMove,
+      applyBans,
+      solveConfig,
+      digData: getDigDataCached,
+      touchedMissing: (raw, missing) => touchedMissing(raw as RawSolveResult, missing),
+      refuseInRoute,
+      routeEpoch: () => routeEpoch,
+      searchWork,
+      abortReason,
+      abortable
+    }
+    pf.reachable = async (targets: ReadonlyArray<Goal | XYZ>, options?: ReachableOptions): Promise<ReachableResult> =>
+      await runReachable(reachHost, targets, options)
 
     pf.computePath = async (goal: Goal, options: ComputePathOptions = {}): Promise<ComputedPathResult> => {
       // Its synchronous parts, from its first read of options, are search work: a callback or getter of theirs (the

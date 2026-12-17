@@ -1362,12 +1362,13 @@ describe('route hosting', function () {
       getPathFromTo: (pf, bot) => { pf.getPathFromTo(pf.movements, bot.entity.position, FAR).next() },
       goto: pf => pf.goto(FAR),
       computePath: pf => pf.computePath(FAR),
+      reachable: pf => pf.reachable([FAR]),
       settle: pf => pf.settle(),
       unstick: pf => pf.unstick(),
       centreInCell: pf => pf.centreInCell(new Vec3(3, 0, 0)),
       jumpOnce: pf => pf.jumpOnce()
     }
-    const PROMISED = ['goto', 'computePath', 'settle', 'unstick', 'centreInCell', 'jumpOnce']
+    const PROMISED = ['goto', 'computePath', 'reachable', 'settle', 'unstick', 'centreInCell', 'jumpOnce']
     const GOTO_EVENTS = ['path_stop', 'goal_reached', 'goal_updated', 'path_update']
 
     for (const [name, call] of Object.entries(CALLS)) {

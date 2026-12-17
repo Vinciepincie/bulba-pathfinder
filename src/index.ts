@@ -11,12 +11,13 @@ export type { MovementPreset } from './movements.js'
 export * as goals from './goals.js'
 export { Move } from './move.js'
 export type {
-  ComputePathOptions, GotoOptions, MovementsConfig, PathfinderLogger, PathfinderOptions, RawPathNode, SolveStatus
+  ComputePathOptions, GotoOptions, MovementsConfig, PathfinderLogger, PathfinderOptions, RawPathNode, ReachableOptions,
+  ReachableResult, ReachTarget, SolveStatus
 } from './types.js'
 export type {
-  FollowRouteOptions, InvalidMovementsError, MotionView, NoPathError, Pathfinder, PathfinderEvents, PathResetReason,
-  PathStoppedError, PathStopReason, RouteAbortedError, RouteAbortReason, RouteEndEvent, RouteHost, RouteRefusedCode,
-  RouteRefusedError, RouteRunResult, RouteStartEvent, RouteStepEvent, RouteStepInfo
+  FollowRouteOptions, InvalidMovementsError, InvalidReachabilityError, MotionView, NoPathError, Pathfinder,
+  PathfinderEvents, PathResetReason, PathStoppedError, PathStopReason, RouteAbortedError, RouteAbortReason, RouteEndEvent,
+  RouteHost, RouteRefusedCode, RouteRefusedError, RouteRunResult, RouteStartEvent, RouteStepEvent, RouteStepInfo
 } from './api.js'
 
 export type { CostVolume, CostVolumes, CostVolumeShape, XYZ } from './volumes.js'

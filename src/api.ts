@@ -4,7 +4,7 @@ import type { Goal } from './goals.js'
 import type { Movements } from './movements.js'
 import type { Move } from './move.js'
 import type { ComputedPathResult } from './plugin.js'
-import type { GotoOptions, ComputePathOptions } from './types.js'
+import type { GotoOptions, ComputePathOptions, ReachableOptions, ReachableResult, XYZ } from './types.js'
 import type { InterruptHandle, InterruptOptions, MotionPhase } from './interrupt.js'
 import type { AutoEatControl } from './integrations/autoEat.js'
 import type { FallInfo, FallOutcome, FallRecoveryOptions } from './fall/guard.js'
@@ -70,6 +70,14 @@ export interface NoPathError extends Error {
   radiusLimited: boolean
   /** That search's result, with the partial path toward the closest node it reached. */
   result: ComputedPathResult
+}
+
+/** `reachable` was given a target that is no goal or position, more than 4,096 goals, or a bad `maxCost`. */
+export interface InvalidReachabilityError extends RangeError {
+  name: 'InvalidReachability'
+  code: 'invalid_target' | 'invalid_max_cost'
+  /** The offending target's index (invalid_target). */
+  index?: number
 }
 
 /** `goto` was given a profile made for another bot, or something that is no profile. */
@@ -297,6 +305,14 @@ export interface Pathfinder {
   /** Plan on the worker without moving the bot or touching the current goal. Plans with the default profile unless
    * `options.movements` is given, never with a running goal's own. */
   computePath: (goal: Goal, options?: ComputePathOptions) => Promise<ComputedPathResult>
+  /**
+   * Answer for many goals with one snapshot and one search, without moving the bot or touching the current goal.
+   * A position stands for `GoalBlock` of its cell. `'unreachable'` is a proof for this profile at that moment: no box
+   * edge, no unloaded chunk and no cost limit stood in the way (entities and recently failed take-offs count as
+   * walls). The search covers the planner graph only: a physics hop `goto` might find is not considered. No paths:
+   * call `computePath` toward the chosen target, or `GoalBlock` of its `end`.
+   */
+  reachable: (targets: ReadonlyArray<Goal | XYZ>, options?: ReachableOptions) => Promise<ReachableResult>
   /** Plan synchronously on this thread. Prefer `computePath`, which searches on the worker when it can. */
   getPathTo: (movements: Movements, goal: Goal, timeout?: number) => ComputedPathResult
   getPathFromTo: (movements: Movements, startPos: Vec3, goal: Goal, options?: {
