@@ -16,7 +16,7 @@ import type { RawSolveResult } from './solver.js'
 import { GoalAdapter } from './goalAdapter.js'
 import { checkMovements, makeGoalPlan } from './goalPlan.js'
 import type { GoalPlan } from './goalPlan.js'
-import { InvalidCostVolumeError, normalizeVolumes, rasterizeVolumes, chordTouches, skipTouches, volumeAt } from './volumes.js'
+import { InvalidCostVolumeError, normalizeVolumes, rasterizeVolumes, chordTouches, skipTouches, hopTouches, stepEnters, volumeAt } from './volumes.js'
 import type { CostVolume, CostVolumes, VolumeGrid } from './volumes.js'
 import { getLut } from './lut.js'
 import type { BlockLut } from './lut.js'
@@ -213,6 +213,8 @@ const PROG_LIVE_SLACK = 2
 /** Enables live flights that skip intermediate nodes. */
 const SKIP_AHEAD = process.env.PF_SKIP_AHEAD !== '0'
 const SKIP_TRIES = 3
+/** How far ahead of a back-off step the volume gate looks (blocks). */
+const BACK_PROBE = 0.35
 /** Enables live flights past a neo's landing to the following node. */
 const SKIP_NEO = process.env.PF_SKIP_NEO !== '0'
 /** Enables direct flights past walk nodes when they beat the planned approach. */
@@ -846,6 +848,10 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let pendingStop: PathStopReason | null = null
     /** pendingStop as the failed goto set it: the death handler clears pendingStop, a goal kept past death gets it back. */
     let failedStop: PathStopReason | null = null
+    /** What a volume function threw, for the stop it still owes in the air. */
+    let failedCause: unknown
+    /** Each running goto's settle on a volume failure (it checks that it still owns the goal). */
+    const volumeFailers = new Set<(cause: unknown) => void>()
     /** Last server correction; clicks from a rejected position must wait for the correction window. */
     let lastForcedMoveAt = 0
 
@@ -1629,7 +1635,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             start: lastSolveStart,
             goal: lastSolveGoal,
             cfg: lastSolveCfg,
-            visitedNodes: raw.visitedNodes
+            visitedNodes: raw.visitedNodes,
+            ...(cachedSnapshot.volume != null ? { volume: cachedSnapshot.volume, volumeKey: cachedSnapshot.volumeKey } : {})
           })
         } catch (error) {
           warn(`[bulba-pathfinder] the onNoPath hook threw: ${String(error)}`)
@@ -1886,7 +1893,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if ((profile == null || profile.length === 0) && goal.length === 0 && (plan === null || plan.avoid.length === 0)) return []
       const list = normalizeVolumes(profile)
       list.push(...goal)
-      if (plan !== null) list.push(...plan.avoid)
+      // Checked here too, so a bad avoid entry stops the goal (volumes_failed) instead of throwing from the tick.
+      if (plan !== null) list.push(...normalizeVolumes(plan.avoid, list.length))
       return list
     }
 
@@ -1929,13 +1937,31 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       return grid !== null ? { data: grid.data, meta: snapshot.meta } : null
     }
 
+    /** A soft replan's new grid: the kept prefix ends before its first move into a newly forbidden cell. A committed
+     * flight keeps its landing; a grounded body with nothing left stops until the new path. */
+    function keepPrefixOut (vol: VolumeView): void {
+      if (deepHeld()) return
+      const airborne = (bot.entity as { onGround?: boolean }).onGround !== true
+      let from: { x: number, y: number, z: number } = airborne ? path[0] : bot.entity.position
+      let i = airborne ? 1 : 0
+      for (; i < path.length; i++) {
+        if (chordTouches(vol.data, vol.meta, from, path[i], 0.3, 1.8, true)) break
+        from = path[i]
+      }
+      pathVol = vol
+      if (i >= path.length) return
+      path.length = i
+      if (cutTarget !== null && !path.includes(cutTarget)) cutTarget = null
+      if (i === 0) fullStop()
+    }
+
     /** A solve's setup and the main thread's first slice are search work: a callback of theirs opens no route. */
     function startSolve (): void {
       searchWork(startSolveWork)
     }
 
     function startSolveWork (): void {
-      if (!stateGoal || !stateMovements) return
+      if (!stateGoal || !stateMovements || pendingStop === 'volumes_failed') return
       // A solve starts at the body, so a streamed leg already behind it cannot validate the new path.
       streamedLanding = null
       try {
@@ -1958,6 +1984,15 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         if (stateGoal !== goalBefore || activePlan !== planBefore) return
         try { warn(`[bulba-pathfinder] the goal's cost volumes failed, stopping the goal: ${printable(error) ?? 'a value that cannot be printed'}`) } catch {}
         if (stateGoal !== goalBefore || activePlan !== planBefore) return
+        // The failing gotos settle first, so a path_stop listener's next goal cannot turn this into GoalChanged.
+        for (const fail of [...volumeFailers]) fail(error)
+        if (stateGoal !== goalBefore || activePlan !== planBefore) return
+        if (!bodySupported()) {
+          // In the air the goal ends once it lands, like any failed goto; no further search runs for it.
+          pendingStop = failedStop = 'volumes_failed'
+          failedCause = error
+          return
+        }
         stopReason = 'volumes_failed'
         stopCause = error
         internalStop()
@@ -1998,6 +2033,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       applyBans(snapshot)
       const grid = gridFor(snapshot, volList, start, true)
       solveVol = setVolume(snapshot, grid)
+      if (solveVol !== null && grid !== null && grid.hasForbidden && path.length > 0 && pathVol?.data !== solveVol.data) keepPrefixOut(solveVol)
       if (solveTimingOn) {
         solveDispatchedAt = performance.now()
         const m = snapshot.meta
@@ -2333,9 +2369,10 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     }
 
     /** Trim from the body, or from the committed landing when a new path arrives mid-flight. */
-    /** `vol`: the path's volumes; the trim never makes the body cut across a priced or forbidden cell to a node. */
-    function pathFromPlayer (thePath: Move[], from: Vec3 = bot.entity.position, vol: VolumeView | null = pathVol): void {
-      if (thePath.length === 0) return
+    /** `vol`: the path's volumes; the trim never makes the body cut across a priced or forbidden cell to a node.
+     * False when not even the first node is clear of them: the planned prefix is kept. */
+    function pathFromPlayer (thePath: Move[], from: Vec3 = bot.entity.position, vol: VolumeView | null = pathVol): boolean {
+      if (thePath.length === 0) return true
       let minI = 0
       let minDistance = 1000
       for (let i = 0; i < thePath.length; i++) {
@@ -2360,12 +2397,14 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       }
       if (vol !== null && minI > 0 && volumeAt(vol.data, vol.meta, Math.floor(from.x), Math.floor(from.y), Math.floor(from.z)) === 0 &&
           volumeAt(vol.data, vol.meta, Math.floor(from.x), Math.floor(from.y) + 1, Math.floor(from.z)) === 0) {
-        // From outside every volume, the furthest node reachable without crossing one; none: as before.
+        // From outside every volume, the furthest node reachable without crossing one; none: the planned prefix.
         let k = minI
         while (k > 0 && chordTouches(vol.data, vol.meta, from, thePath[k])) k--
-        if (!chordTouches(vol.data, vol.meta, from, thePath[k])) minI = k
+        minI = k
+        if (chordTouches(vol.data, vol.meta, from, thePath[0])) return false
       }
       thePath.splice(0, minI)
+      return true
     }
 
     function isPositionNearPath (pos: Vec3 | undefined, thePath: Move[]): boolean {
@@ -2847,6 +2886,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const reason = stopReason
       const cause = stopCause
       stopCause = undefined
+      failedCause = undefined
       solveVol = null
       pathVol = null
       volCache = null
@@ -3302,6 +3342,10 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           cleanup(pathStoppedError(reason, reason === 'volumes_failed' ? toldCause : undefined))
         }
 
+        function volumesFailed (cause: unknown): void {
+          if (owns()) cleanup(pathStoppedError('volumes_failed', cause))
+        }
+
         function onAbort (): void {
           if (settled) return
           cleanup(abortReason(signal as AbortSignal))
@@ -3318,6 +3362,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           bot.removeListener('path_update' as never, noPathListener as never)
           bot.removeListener('goal_updated' as never, goalChangedListener as never)
           bot.removeListener('path_stop' as never, pathStopped as never)
+          volumeFailers.delete(volumesFailed)
           signal?.removeEventListener('abort', onAbort)
           setTimeout(() => {
             if (err) reject(err)
@@ -3329,6 +3374,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         bot.on('goal_reached' as never, goalReached as never)
         bot.on('path_update' as never, noPathListener as never)
         bot.on('goal_updated' as never, goalChangedListener as never)
+        volumeFailers.add(volumesFailed)
         signal?.addEventListener('abort', onAbort, { once: true })
         try {
           refuseInRoute('setGoal')
@@ -3727,8 +3773,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       // A corner-cut chord is intentionally off-node, so small corrections retain it.
       const nearCut = cutTarget !== null && prevTickPos !== null &&
         bot.entity.position.distanceTo(prevTickPos) <= CUT_LAG_NEAR
-      if (nearCut || isPositionNearPath(at, path)) {
-        if (!nearCut) pathFromPlayer(path)
+      // A body that reaches no node without crossing a volume replans from where it is.
+      if (nearCut || (isPositionNearPath(at, path) && pathFromPlayer(path))) {
         // Repeated corrections can mask a geometry wedge indefinitely.
         // Stop extending progress grace once the last actual arrival is too old.
         if (performance.now() - lastNodeArrival < FORCED_MOVE_GRACE_MS) {
@@ -3960,6 +4006,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     function checkPendingStop (): void {
       if (pendingStop === null || stopPathing || !bodySupported()) return
       stopReason = pendingStop
+      if (pendingStop === 'volumes_failed') stopCause = failedCause
       pendingStop = null
       failedStop = null
       stopPathing = true
@@ -4726,7 +4773,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         const asked: { m: Move | null } = { m: null }
         const sk = physics.skipWalk(path, m => {
           asked.m = m as Move
-          return !skipFailed.has(m as Move) && (skipTries.get(m as Move) ?? 0) < SKIP_TRIES
+          return !skipFailed.has(m as Move) && (skipTries.get(m as Move) ?? 0) < SKIP_TRIES &&
+            (pathVol === null || !skipNearVolume(path.indexOf(m as Move)))
         })
         if (physics.skipSearched === true && asked.m !== null) {
           skipTries.set(asked.m, (skipTries.get(asked.m) ?? 0) + 1)
@@ -4742,7 +4790,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         const m = path[1]
         if (skipFailed.has(m)) return false
         const tries = skipTries.get(m) ?? 0
-        if (tries >= SKIP_TRIES) return false
+        if (tries >= SKIP_TRIES || skipNearVolume(1)) return false
         const sk = physics.skipNeo(path, t0, rest)
         if (physics.skipSearched === true) {
           skipTries.set(m, tries + 1)
@@ -6203,9 +6251,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         kernelLed = drive.kind !== 'none'
         if (kernelLed && (trySkip(drive, gatePath) || trySkipWalk(gatePath))) return
         if (kernelLed) {
-          hopHold = drive.kind === 'hop'
+          // A hop's body rises past the planned cells (head to y + 3.05): near a volume the run schedule goes instead.
+          const hopRefused = drive.kind === 'hop' && pathVol !== null && hopTouches(pathVol.data, pathVol.meta, p, gatePath)
+          hopHold = drive.kind === 'hop' && !hopRefused
           kernelHop = hopHold
-          if (drive.flight !== null) {
+          if (drive.flight !== null && !hopRefused) {
             khopFlight = drive.flight
             khopTick = 0
             khopStrafe = drive.strafe
@@ -6305,6 +6355,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         if (groundedNow) {
           kernelHop = false
           hopHold = stateMovements.allowSprintHop && !stateMovements.allowHopIntoJump && !turning &&
+            !(pathVol !== null && hopTouches(pathVol.data, pathVol.meta, p, gatePath)) &&
             physics.sprintHopBetter(gatePath, stateMovements.allowLowCeilingHop)
         }
         // A held jump incurs prismarine-physics' 10-tick re-jump cooldown.
@@ -6550,12 +6601,18 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           const under = bot.blockAt(p.offset(0, -0.2, 0), false) as { name?: string } | null
           return under !== null && under.name !== undefined && ICE_NAMES.has(under.name)
         })()
+        /** Backing leaves the planned cells: never into a volume cell the body does not touch at its last planned stand. */
+        const backsIntoVolume = (): boolean => {
+          const len = Math.hypot(dx, dz)
+          if (pathVol === null || len < 1e-6) return false
+          return stepEnters(pathVol.data, pathVol.meta, prevRetired ?? p, { x: p.x - dx / len * BACK_PROBE, y: p.y, z: p.z - dz / len * BACK_PROBE })
+        }
 
         // A riser needs clearance for the jump arc to pass its lip before wall contact.
         // Use the gates' refusal to trigger back-off; a separate threshold can back off on every step.
         const stepBack = !creep && !inFlight && !climbing && !swimming && !onIce &&
           dy > STEP_UP_MIN && (nextPoint as { parkour?: boolean }).parkour !== true &&
-          physics.canNudge({ back: true }, 3)
+          physics.canNudge({ back: true }, 3) && !backsIntoVolume()
 
         // Run-required jumps need a sprint from the support's rear to reach the landing.
         // Back off, then run in while the gates look for a safe take-off tick.
@@ -6593,7 +6650,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             const axisOut = narrow && (takeoffFaces.length > 0
               ? !geometry.supportedAt(bot, takeoffFaces, p.x, p.z, NARROW_LIP_SAFETY)
               : Math.abs(takeoffPx) >= takeoffLip || Math.abs(takeoffPz) >= takeoffLip)
-            if (runUpTicks < RUN_UP_MAX_TICKS && takeoffProj > rear && !stalled && !axisOut &&
+            if (runUpTicks < RUN_UP_MAX_TICKS && takeoffProj > rear && !stalled && !axisOut && !backsIntoVolume() &&
                 (narrow || physics.canNudge({ back: true }, 2))) {
               runUpTicks++
               runBack = true

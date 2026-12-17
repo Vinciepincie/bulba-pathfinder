@@ -260,6 +260,9 @@ export interface NoPathDump {
   /** The solve's movements profile (Movements.toConfig()). */
   cfg: MovementsConfig
   visitedNodes: number
+  /** The search's cost-volume grid (Snapshot.volume) and its key; absent when it had no volumes. */
+  volume?: Uint16Array
+  volumeKey?: string
 }
 
 /** The sprint/jump decision surface the executor consumes. */

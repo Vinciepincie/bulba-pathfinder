@@ -392,11 +392,39 @@ export function skipTouches (grid: Uint16Array | null, meta: BoxMeta, body: XYZ,
   return boxTouches(grid, meta, { x: x0 - 1, y: y0 - 1, z: z0 - 1 }, { x: x1 + 1, y: y1 + 2, z: z1 + 1 })
 }
 
+/** Nodes this far from the body, horizontally, count for hopTouches. */
+export const HOP_REACH = 5
+
+/**
+ * Whether a non-zero cell lies near a hop along `nodes` from `body`: the box of the body's cell and the nodes within
+ * HOP_REACH, feet to two above (a hop's head reaches y + 3.05), grown by 1 aside. For the executor's hop gates.
+ */
+export function hopTouches (grid: Uint16Array | null, meta: BoxMeta, body: XYZ, nodes: ReadonlyArray<XYZ>): boolean {
+  if (grid === null) return false
+  let x0 = Math.floor(body.x)
+  let y0 = Math.floor(body.y)
+  let z0 = Math.floor(body.z)
+  let x1 = x0
+  let y1 = y0
+  let z1 = z0
+  for (const n of nodes) {
+    if (Math.hypot(n.x - body.x, n.z - body.z) > HOP_REACH) break
+    x0 = Math.min(x0, Math.floor(n.x))
+    x1 = Math.max(x1, Math.floor(n.x))
+    y0 = Math.min(y0, Math.floor(n.y))
+    y1 = Math.max(y1, Math.floor(n.y))
+    z0 = Math.min(z0, Math.floor(n.z))
+    z1 = Math.max(z1, Math.floor(n.z))
+  }
+  return boxTouches(grid, meta, { x: x0 - 1, y: y0, z: z0 - 1 }, { x: x1 + 1, y: y1 + 2, z: z1 + 1 })
+}
+
 /**
  * Whether a body (half-width, height) moving in a straight line from feet position `a` to `b`
- * touches any non-zero cell. For executor shortcuts and corner cuts.
+ * touches any non-zero cell (only forbidden ones with `forbiddenOnly`). For executor shortcuts and corner cuts.
  */
-export function chordTouches (grid: Uint16Array | null, meta: BoxMeta, a: XYZ, b: XYZ, halfWidth = 0.3, height = 1.8): boolean {
+export function chordTouches (grid: Uint16Array | null, meta: BoxMeta, a: XYZ, b: XYZ, halfWidth = 0.3, height = 1.8,
+  forbiddenOnly = false): boolean {
   if (grid === null) return false
   const yLo = Math.floor(Math.min(a.y, b.y))
   const yHi = Math.floor(Math.max(a.y, b.y) + height - 1e-9)
@@ -411,6 +439,25 @@ export function chordTouches (grid: Uint16Array | null, meta: BoxMeta, a: XYZ, b
       // The body's square footprint sweeps the cell grown by its half-width.
       if (!segmentHitsRect(a.x, a.z, dx, dz, x - halfWidth, x + 1 + halfWidth, z - halfWidth, z + 1 + halfWidth)) continue
       for (let y = yLo; y <= yHi; y++) {
+        const v = volumeAt(grid, meta, x, y, z)
+        if (forbiddenOnly ? v === VOL_FORBIDDEN : v !== 0) return true
+      }
+    }
+  }
+  return false
+}
+
+/** Whether a body at feet `b` overlaps a non-zero cell that its box at feet `a` does not. For the executor back-offs. */
+export function stepEnters (grid: Uint16Array | null, meta: BoxMeta, a: XYZ, b: XYZ, halfWidth = 0.3, height = 1.8): boolean {
+  if (grid === null) return false
+  const span = (p: XYZ): number[] => [Math.floor(p.x - halfWidth), Math.floor(p.x + halfWidth), Math.floor(p.y),
+    Math.floor(p.y + height - 1e-9), Math.floor(p.z - halfWidth), Math.floor(p.z + halfWidth)]
+  const [ax0, ax1, ay0, ay1, az0, az1] = span(a)
+  const [bx0, bx1, by0, by1, bz0, bz1] = span(b)
+  for (let x = bx0; x <= bx1; x++) {
+    for (let y = by0; y <= by1; y++) {
+      for (let z = bz0; z <= bz1; z++) {
+        if (x >= ax0 && x <= ax1 && y >= ay0 && y <= ay1 && z >= az0 && z <= az1) continue
         if (volumeAt(grid, meta, x, y, z) !== 0) return true
       }
     }

@@ -10,16 +10,17 @@ import type { ComputedPathResult } from '../src/plugin.js'
 import { Movements } from '../src/movements.js'
 import { GoalBlock, GoalFollow } from '../src/goals.js'
 import { Solver } from '../src/solver.js'
+import { fastEvaluator } from '../src/fastEvaluator.js'
 import type { RawSolveResult } from '../src/solver.js'
 import { SolverWorkerHost } from '../src/worker/host.js'
 import type { WorkerSolveHandle } from '../src/worker/host.js'
-import { VoxelWorld, STONE, applyProfile } from './helpers/voxelWorld.js'
+import { VoxelWorld, STONE, AIR, applyProfile } from './helpers/voxelWorld.js'
 import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
 import type { DriveableBot } from './helpers/fakeBot.js'
 import { rasterizeVolumes, skipTouches } from '../src/volumes.js'
 import type { CostVolume } from '../src/volumes.js'
 import type { InvalidCostVolumeError, Pathfinder, PathStoppedError } from '../src/api.js'
-import type { PathfinderOptions, PhysicsLike } from '../src/types.js'
+import type { NoPathDump, PathfinderOptions, PhysicsLike } from '../src/types.js'
 
 const workerEntry = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'esm', 'worker', 'entry.js')
 
@@ -121,6 +122,56 @@ async function solvers<T> (fn: () => Promise<T>): Promise<{ value: T, gens: numb
 }
 
 const shortcuts: Partial<PhysicsLike> = { canStraightLineBetween: () => true }
+
+/** A worker stand-in on this thread: each solve's result arrives `delay` ticks (tick()) after dispatch. */
+function fakeWorker (delay: number): { tick: () => void, requests: Array<{ volume: Uint16Array | null }>, restore: () => void } {
+  const hp = SolverWorkerHost.prototype as unknown as Record<string, unknown>
+  const real = { solve: hp.solve, prewarm: hp.prewarm }
+  const queue: Array<{ left: number, run: () => void }> = []
+  const requests: Array<{ volume: Uint16Array | null }> = []
+  hp.prewarm = () => {}
+  hp.solve = async (req: Record<string, any>) => {
+    const volume = req.snapshot.volume as Uint16Array | null
+    const volumeKey = req.snapshot.volumeKey as string
+    requests.push({ volume })
+    let cancelled = false
+    const promise = new Promise<RawSolveResult>(resolve => {
+      queue.push({
+        left: delay,
+        run: () => {
+          if (cancelled) return
+          req.snapshot.volume = volume
+          req.snapshot.volumeKey = volumeKey
+          const solver = new Solver(req.snapshot, req.cfg, fastEvaluator(req.goal) as never, req.start,
+            { timeout: req.timeout, searchRadius: req.searchRadius }, null, null)
+          resolve(solver.compute(1e9))
+        }
+      })
+    })
+    return { promise, cancel: () => { cancelled = true } }
+  }
+  return {
+    tick: () => {
+      for (const q of queue.slice()) {
+        if (--q.left <= 0) {
+          queue.splice(queue.indexOf(q), 1)
+          q.run()
+        }
+      }
+    },
+    requests,
+    restore: () => { Object.assign(hp, real) }
+  }
+}
+
+/** Ticks `n` times, calling `onTick` before each. */
+async function ticks (bot: DriveableBot, n: number, onTick: (i: number) => void = () => {}): Promise<void> {
+  for (let i = 0; i < n; i++) {
+    onTick(i)
+    bot.tick()
+    await new Promise(resolve => setTimeout(resolve, 1))
+  }
+}
 
 describe('cost volumes in the plugin', function () {
   this.timeout(60000)
@@ -258,6 +309,11 @@ describe('cost volumes in the plugin', function () {
   it('a bot standing in a forbidden sphere walks out and on to its goal', async () => {
     const { bot, pf } = setup(floor())
     const sphere: CostVolume = { cost: 'forbidden', sphere: { center: { x: 0.5, y: 0.5, z: 0.5 }, radius: 3 } }
+    // The search pays the softened cost (whenInside) of the cells it leaves the sphere through.
+    const plain = await pf.computePath(new GoalBlock(9, 0, 0))
+    const out = await pf.computePath(new GoalBlock(9, 0, 0), { costVolumes: [sphere] })
+    expect(out.status).to.equal('success')
+    expect(out.cost).to.be.greaterThan(plain.cost)
     const r = await drive(bot, pf.goto(new GoalBlock(9, 0, 0), { costVolumes: [sphere] }))
     expect(r.resolved, String(r.error)).to.equal(true)
     expect(bot.entity.position.floored().toString()).to.equal(new Vec3(9, 0, 0).toString())
@@ -267,6 +323,20 @@ describe('cost volumes in the plugin', function () {
     const { bot, pf } = setup(floor())
     const r = await drive(bot, pf.goto(new GoalBlock(4, 0, 0), { costVolumes: [forbidden(WALL)] }))
     expect(r.error?.name).to.equal('NoPath')
+  })
+
+  it('the onNoPath dump carries the search\'s volume grid, and none without volumes', async () => {
+    const dumps: NoPathDump[] = []
+    const { bot, pf } = setup(floor(), { onNoPath: d => { dumps.push(d) } })
+    expect((await drive(bot, pf.goto(new GoalBlock(4, 0, 0), { costVolumes: [forbidden(WALL)] }))).error?.name).to.equal('NoPath')
+    expect(dumps.length).to.equal(1)
+    expect(dumps[0].volume).to.be.instanceOf(Uint16Array)
+    expect(dumps[0].volume?.length).to.equal(dumps[0].flags.length)
+    expect(dumps[0].volumeKey).to.be.a('string').that.is.not.equal('')
+    // A goal up in the air: no path, and no volumes.
+    expect((await drive(bot, pf.goto(new GoalBlock(4, 4, 0)))).error?.name).to.equal('NoPath')
+    expect(dumps.length).to.equal(2)
+    expect('volume' in dumps[1]).to.equal(false)
   })
 
   it('free motion to an entity is off while the goal has volumes', async () => {
@@ -399,6 +469,9 @@ describe('cost volumes in the plugin', function () {
     const { bot, pf } = setup(floor(), {}, shortcuts)
     pf.enablePathShortcut = true
     const around: Cells = { x0: -3, x1: 3, y0: 0, y1: 1, z0: -3, z1: 3 }
+    const plain = await pf.computePath(new GoalBlock(9, 0, 0))
+    const out = await pf.computePath(new GoalBlock(9, 0, 0), { costVolumes: [priced(around, 3)] })
+    expect(out.cost, 'the box is paid for').to.be.greaterThan(plain.cost)
     const r = await drive(bot, pf.goto(new GoalBlock(9, 0, 0), { costVolumes: [priced(around, 3)] }))
     expect(r.resolved, String(r.error)).to.equal(true)
     expect(bot.entity.position.floored().toString()).to.equal(new Vec3(9, 0, 0).toString())
@@ -502,6 +575,193 @@ describe('cost volumes in the plugin', function () {
     expect(skipTouches(at(2, 2, 0), meta, body, nodes, 4), 'one over the head').to.equal(true)
     expect(skipTouches(at(2, 3, 0), meta, body, nodes, 4), 'two over the head').to.equal(false)
     expect(skipTouches(at(2, -1, 0), meta, body, nodes, 4), 'the floor').to.equal(true)
+  })
+
+  it('the trim keeps the planned prefix when no node is clear of the volumes from the body', async () => {
+    // Off centre, every chord from the body clips a forbidden cell, the one to the goal behind the wall too.
+    const wall: Cells = { x0: 1, x1: 1, y0: 0, y1: 1, z0: -3, z1: 5 }
+    const { bot, pf } = setup(floor(), {}, shortcuts, new Vec3(0.69, 0, 0.98))
+    pf.enablePathShortcut = true
+    const vols: CostVolume[] = [forbidden(wall), { cost: 'forbidden', cells: [{ x: 0, y: 0, z: -1 }] }]
+    const r = await walk(bot, pf.goto(new GoalBlock(2, 0, 0), { costVolumes: vols }), wall)
+    expect(r.resolved, String(r.error)).to.equal(true)
+    expect(r.entered).to.equal(false)
+  })
+
+  it('volumes never force the main thread: the worker gets each solve\'s grid', async () => {
+    const worker = fakeWorker(2)
+    try {
+      const { bot, pf } = setup(floor(), { useWorkerThreads: true })
+      const r = await drive(bot, pf.goto(new GoalBlock(9, 0, 0), { costVolumes: [forbidden(WALL)] }), worker.tick)
+      expect(r.resolved, String(r.error)).to.equal(true)
+      expect(worker.requests.length).to.be.greaterThan(0)
+      expect(worker.requests.every(q => q.volume !== null)).to.equal(true)
+    } finally {
+      worker.restore()
+    }
+  })
+
+  it('a soft replan whose function forbids cells ahead: the kept path stops short of them', async () => {
+    const worker = fakeWorker(14)
+    try {
+      const { bot, pf } = setup(floor(), { useWorkerThreads: true })
+      const target = { position: new Vec3(9.5, 0, 0.5) }
+      let walled = false
+      const run = pf.goto(new GoalFollow(target as never, 1), { costVolumes: () => walled ? [forbidden(WALL)] : [] })
+      run.catch(() => {})
+      let entered = false
+      // The first path (no volumes) is walked when the target moves and the function starts forbidding the box.
+      await ticks(bot, 300, i => {
+        if (i === 18) {
+          walled = true
+          target.position = new Vec3(13.5, 0, 0.5)
+        }
+        worker.tick()
+        if (walled && centreIn(WALL, bot.entity.position, DEPTH)) entered = true
+      })
+      expect(worker.requests.length).to.be.greaterThan(1)
+      expect(worker.requests.at(-1)?.volume).to.not.equal(null)
+      expect(bot.entity.position.distanceTo(target.position), 'it got there').to.be.lessThan(2)
+      expect(entered).to.equal(false)
+      pf.stop()
+    } finally {
+      worker.restore()
+    }
+  })
+
+  it('a volume function that fails in the air: goto rejects at once, the goal ends once the bot lands', async () => {
+    const world = new VoxelWorld({ x0: -8, y0: -12, z0: -8, x1: 24, y1: 12, z1: 24 })
+    world.fill(-8, -1, -8, 2, -1, 24, STONE)
+    world.fill(3, -4, -8, 24, -4, 24, STONE)
+    const { bot, pf } = setup(world, { logger: { warn: () => {} } })
+    const target = { position: new Vec3(9.5, -3, 0.5) }
+    const boom = new Error('tracker down')
+    let failing = false
+    let err: PathStoppedError | null = null
+    pf.goto(new GoalFollow(target as never, 1), {
+      costVolumes: () => {
+        if (failing) throw boom
+        return []
+      }
+    }).catch((e: PathStoppedError) => { err = e })
+    const stops: Array<{ reason: string, onGround: boolean }> = []
+    bot.on('path_stop', ((reason: string) => { stops.push({ reason, onGround: bot.entity.onGround }) }) as never)
+    let rejectedInAir = false
+    let goalInAir = false
+    await ticks(bot, 200, () => {
+      if (!failing && !bot.entity.onGround && bot.entity.position.x > 2.6) {
+        failing = true
+        target.position = new Vec3(12.5, -3, 0.5)
+      } else if (failing && !bot.entity.onGround) {
+        if (err !== null) rejectedInAir = true
+        if (pf.goal !== null) goalInAir = true
+      }
+    })
+    expect(failing, 'it fell').to.equal(true)
+    expect((err as PathStoppedError | null)?.reason).to.equal('volumes_failed')
+    expect((err as PathStoppedError | null)?.cause).to.equal(boom)
+    expect(rejectedInAir, 'rejected before landing').to.equal(true)
+    expect(goalInAir, 'the goal ran on in the air').to.equal(true)
+    expect(stops).to.deep.equal([{ reason: 'volumes_failed', onGround: true }])
+    expect(pf.goal).to.equal(null)
+  })
+
+  it('a path_stop listener that installs a recovery goal leaves goto its volumes_failed', async () => {
+    const { bot, pf } = setup(floor(), { logger: { warn: () => {} } })
+    const boom = new Error('boom')
+    const recovery = new GoalBlock(0, 0, 4)
+    bot.on('path_stop', ((reason: string) => { if (reason === 'volumes_failed') pf.setGoal(recovery) }) as never)
+    const r = await drive(bot, pf.goto(new GoalBlock(9, 0, 0), { costVolumes: () => { throw boom } }))
+    expect((r.error as PathStoppedError).reason).to.equal('volumes_failed')
+    expect((r.error as PathStoppedError).cause).to.equal(boom)
+    expect(pf.goal).to.equal(recovery)
+  })
+
+  describe('kernel gait gates beside a priced cell over the walk', () => {
+    /** Priced cells two above the walk's feet: the planner walks under them, a hop or a skip would pass them. */
+    const over: Cells = { x0: 1, x1: 11, y0: 2, y1: 2, z0: -1, z1: 1 }
+    interface Seen { ahead: number, walk: number, neo: number, jumps: number }
+    async function gait (kind: 'run' | 'hop', volumes: CostVolume[], kernel = true): Promise<Seen> {
+      const seen: Seen = { ahead: 0, walk: 0, neo: 0, jumps: 0 }
+      const holder: { bot?: DriveableBot } = {}
+      const stub: Partial<PhysicsLike> = kernel
+        ? {
+            hopFrom: () => null,
+            gaitDrive: gp => {
+              const p = (holder.bot as DriveableBot).entity.position
+              const n = gp[0]
+              return { kind, flight: null, strafe: false, ease: 0, yaw: Math.atan2(-(n.x - p.x), -(n.z - p.z)), sprint: false, cut: Math.min(2, gp.length - 1) }
+            },
+            skipAhead: () => { seen.ahead++; return null },
+            skipWalk: (path, allowed) => {
+              if (path.length > 1 && allowed(path[1])) seen.walk++
+              return null
+            }
+          }
+        : { sprintHopBetter: () => true }
+      const { bot, pf } = setup(floor(), {}, stub)
+      holder.bot = bot
+      pf.movements.allowSprintHop = true
+      pf.movements.allowHopIntoJump = kernel
+      // The skips ask only along the planned nodes, not along a corner cut's synthetic line.
+      pf.movements.allowCornerCut = false
+      const run = pf.goto(new GoalBlock(9, 0, 0), { costVolumes: volumes })
+      const out = await drive(bot, run, () => { if (bot.controlState.jump) seen.jumps++ })
+      expect(out.resolved, String(out.error)).to.equal(true)
+      return seen
+    }
+
+    it('no skip search starts next to a priced cell', async () => {
+      const control = await gait('run', [])
+      expect(control.ahead + control.walk, 'control: the skips are asked').to.be.greaterThan(0)
+      const near = await gait('run', [priced(over)])
+      expect(near.ahead).to.equal(0)
+      expect(near.walk).to.equal(0)
+    })
+
+    it('no hop under a priced cell, kernel gait or plain sprint hop', async () => {
+      expect((await gait('hop', [])).jumps, 'control: the kernel hops').to.be.greaterThan(0)
+      expect((await gait('hop', [priced(over)])).jumps).to.equal(0)
+      expect((await gait('hop', [], false)).jumps, 'control: the sprint hop').to.be.greaterThan(0)
+      expect((await gait('hop', [priced(over)], false)).jumps).to.equal(0)
+    })
+  })
+
+  it('a step-up back-off never backs into a volume cell off the path', async () => {
+    // A corridor along -z turns up a one-block riser along +x; backing off the riser goes -x, off the path.
+    const back: Cells = { x0: -1, x1: -1, y0: 0, y1: 1, z0: 0, z1: 0 }
+    const backs = async (volumes: CostVolume[]): Promise<boolean> => {
+      const world = floor()
+      world.fill(-3, 0, -3, 6, 1, 6, STONE)
+      world.fill(0, 0, 0, 0, 1, 4, AIR)
+      world.fill(-1, 0, 0, -1, 1, 0, AIR)
+      world.fill(1, 1, 0, 4, 1, 0, AIR)
+      // A low roof over the corridor: the only jump up is from its end, straight along +x.
+      world.fill(0, 2, 1, 0, 2, 4, STONE)
+      const { bot, pf } = setup(world, {}, { canSprintJump: () => false, canWalkJump: () => false, canNudge: () => true },
+        new Vec3(0.5, 0, 4.5))
+      const run = pf.goto(new GoalBlock(4, 1, 0), { costVolumes: volumes })
+      run.catch(() => {})
+      let entered = false
+      // Short of the wedge recovery's own nudges back (an escape, not gated).
+      await ticks(bot, 45, () => {
+        // The fake physics ignores the back key: step the body back along its facing.
+        const e = bot.entity
+        if (bot.controlState.back && e.onGround) {
+          const nx = e.position.x + Math.sin(e.yaw) * 0.15
+          const nz = e.position.z + Math.cos(e.yaw) * 0.15
+          if (world.stateAt(Math.floor(nx), Math.floor(e.position.y), Math.floor(nz)) === AIR) {
+            e.position.x = nx
+            e.position.z = nz
+          }
+        }
+        if (centreIn(back, e.position, DEPTH)) entered = true
+      })
+      pf.stop()
+      return entered
+    }
+    expect(await backs([]), 'control: it backs off the riser').to.equal(true)
+    expect(await backs([priced(back)])).to.equal(false)
   })
 
   for (const core of ['wasm', 'js'] as const) {
