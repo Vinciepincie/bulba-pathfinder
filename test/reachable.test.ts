@@ -7,13 +7,13 @@ import { expect } from 'chai'
 import { Vec3 } from 'vec3'
 import { createPathfinder } from '../src/plugin.js'
 import { Movements } from '../src/movements.js'
-import { GoalBlock, GoalNear, GoalY, GoalXZ, GoalCompositeAny, GoalLookAtBlock } from '../src/goals.js'
+import { GoalBlock, GoalNear, GoalY, GoalXZ, GoalCompositeAny, GoalCompositeAll, GoalInvert, GoalLookAtBlock } from '../src/goals.js'
 import type { Goal } from '../src/goals.js'
 import { Solver } from '../src/solver.js'
 import { SolverWorkerHost } from '../src/worker/host.js'
 import type { WorkerReachHandle } from '../src/worker/host.js'
 import { nextSnapshotGeneration } from '../src/snapshot.js'
-import { VoxelWorld, STONE, applyProfile } from './helpers/voxelWorld.js'
+import { VoxelWorld, STONE, AIR, LADDER_DRY, applyProfile } from './helpers/voxelWorld.js'
 import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
 import type { DriveableBot } from './helpers/fakeBot.js'
 import type { InvalidReachabilityError, Pathfinder } from '../src/api.js'
@@ -268,10 +268,196 @@ describe('pathfinder.reachable', function () {
         const custom = await onWorker().reachable([new Custom(2, 0, 0)])
         expect([custom.engine, custom.targets[0].state]).to.deep.equal(['js', 'reached'])
         expect(reaches).to.equal(2)
+
+        // From here this thread must not search: a silent local fallback fails.
+        const sp = Solver.prototype as unknown as { computeReach: (ms: number) => unknown }
+        const realReachCore = sp.computeReach
+        sp.computeReach = () => { throw new Error('searched on this thread') }
+        try {
+          // A spent budget expands nothing, a start target included.
+          const spent = await onWorker().reachable([new GoalNear(0, 0, 0, 1), new GoalBlock(1, 0, 0)], { timeout: 0 })
+          expect([spent.engine, spent.status, spent.visitedNodes, states(spent)]).to.deep.equal([core, 'timeout', 0, ['unknown:timeout', 'unknown:timeout']])
+          // Time spent before the worker gets the request counts against the budget.
+          const queued = onWorker().reachable(YARD_TARGETS(), { timeout: 100 })
+          const until = performance.now() + 220
+          while (performance.now() < until) { /* busy */ }
+          expect((await queued).status).to.equal('timeout')
+          // The default is A*, not Dijkstra.
+          const near = [new GoalBlock(6, 0, 0), new GoalBlock(0, 0, 7)]
+          const a = await onWorker().reachable(near)
+          const e = await onWorker().reachable(near, { exact: true })
+          expect(a.visitedNodes).to.be.lessThan(e.visitedNodes)
+          // An inverted raycast goal: its block is in the box, so the worker's snapshot sees it.
+          const world = floor(-60, -8, 60, 8)
+          world.set(-2, 1, 0, STONE)
+          const inv = new GoalInvert(new GoalLookAtBlock(new Vec3(-2, 1, 0), liveRays(world) as never))
+          const remote = await setup(world, { maxSnapshotCells: 20000, useWorkerThreads: true, workerEntryPath: workerEntry, core }).pf
+            .reachable([inv, new GoalBlock(300, 0, 300)], { exact: true })
+          expect(remote.targets[0].state).to.equal('reached')
+          expect(inv.isEnd(remote.targets[0].end as never), 'the end meets the goal').to.equal(true)
+        } finally {
+          sp.computeReach = realReachCore
+        }
+
+        // A query's volumes stay out of the profile's later solves and queries on the shared worker.
+        const pf = onWorker()
+        const before = await pf.computePath(new GoalBlock(10, 0, 3))
+        const wall = [{ cost: 'forbidden' as const, box: { min: { x: 6, y: 0, z: -8 }, max: { x: 6, y: 2, z: 8 } } }]
+        const walled = await pf.reachable([new GoalBlock(10, 0, 3)], { costVolumes: wall, exact: true })
+        const after = await pf.computePath(new GoalBlock(10, 0, 3))
+        expect([after.status, after.cost, after.path.length]).to.deep.equal([before.status, before.cost, before.path.length])
+        const free = await pf.reachable([new GoalBlock(10, 0, 3)], { exact: true })
+        expect(free.targets[0].cost!).to.be.lessThan(walled.targets[0].cost ?? Infinity)
+        expect(free.targets[0].cost!).to.be.at.most(before.cost + 1e-9)
       } finally {
         hp.reach = realReach
         hp.solve = realSolve
       }
     })
   }
+
+  it('a reach queued on the worker behind a long search counts the wait against its budget', async function () {
+    if (!existsSync(workerEntry)) this.skip()
+    const world = floor(-60, -60, 60, 60)
+    pen(world, { x: 50, z: 50 })
+    const { pf } = setup(world, { useWorkerThreads: true, workerEntryPath: workerEntry, core: 'js' })
+    // Many walled targets: A* weighs each at every push, so the search, not the snapshot, takes the time.
+    const walled = Array.from({ length: 400 }, (_, i) => new GoalBlock(49 + i % 3, 0, 49 + Math.floor(i / 3) % 3))
+    const flood = async (): Promise<ReachableResult> => await pf.reachable(walled, { timeout: 20000 })
+    await flood()
+    const t0 = performance.now()
+    expect((await flood()).status).to.equal('complete')
+    const solo = performance.now() - t0
+    expect(solo, 'the flood must be long enough to queue behind').to.be.greaterThan(40)
+    const blocker = flood()
+    await new Promise(resolve => setTimeout(resolve, 5))
+    const queued = await pf.reachable([new GoalBlock(2, 0, 0)], { timeout: solo / 4 })
+    expect(queued.status).to.equal('timeout')
+    expect((await blocker).status).to.equal('complete')
+  })
+})
+
+/** A live raycast over the voxel world: stone stops the ray. */
+function liveRays (world: VoxelWorld): { raycast: (from: Vec3, dir: Vec3, range: number) => { position: Vec3, face: number } | null } {
+  return {
+    raycast: (from, dir, range) => {
+      for (let t = 0.02; t <= range; t += 0.02) {
+        const p = from.plus(dir.scaled(t)).floored()
+        if (world.stateAt(p.x, p.y, p.z) === STONE) return { position: p, face: 1 }
+      }
+      return null
+    }
+  }
+}
+
+describe('pathfinder.reachable: review repairs', function () {
+  this.timeout(60000)
+
+  it('rejects a goal with a non-finite coordinate, nested ones too', async () => {
+    const { pf } = setup(yard())
+    const bad = async (t: Array<Goal | { x: number, y: number, z: number }>): Promise<InvalidReachabilityError> => await rejection(pf.reachable(t)) as InvalidReachabilityError
+    const e1 = await bad([new GoalBlock(Number.NaN, 0, 0)])
+    expect([e1.name, e1.code, e1.index]).to.deep.equal(['InvalidReachability', 'invalid_target', 0])
+    const e2 = await bad([new GoalBlock(1, 0, 0), new GoalCompositeAny([new GoalBlock(2, 0, 0), new GoalXZ(Number.NaN, 0)])])
+    expect([e2.code, e2.index]).to.deep.equal(['invalid_target', 1])
+    // Infinity once hung computeBox's binary search.
+    for (const g of [new GoalBlock(Infinity, 0, 0), new GoalInvert(new GoalNear(0, -Infinity, 0, 2)), new GoalY(Infinity)]) {
+      const e = await bad([g])
+      expect([e.code, e.index]).to.deep.equal(['invalid_target', 0])
+    }
+  })
+
+  it('counts the leaves of GoalCompositeAll and GoalInvert toward the 4,096-goal cap', async () => {
+    const { pf } = setup(yard())
+    const many = (): Goal[] => Array.from({ length: 4097 }, (_, i) => new GoalBlock(i % 10, 0, 0))
+    const wide = [new GoalCompositeAll(many()), new GoalInvert(new GoalCompositeAny(many())), new GoalCompositeAny([new GoalBlock(1, 0, 0), new GoalCompositeAll(many())])]
+    for (const t of wide) {
+      const e = await rejection(pf.reachable([new GoalBlock(1, 0, 0), t])) as InvalidReachabilityError
+      expect([e.name, e.code, e.index]).to.deep.equal(['InvalidReachability', 'invalid_target', 1])
+    }
+  })
+
+  it('a GoalY inside a composite widens the box as a standalone GoalY does', async () => {
+    const world = new VoxelWorld({ x0: -8, y0: -2, z0: -8, x1: 8, y1: 40, z1: 8 })
+    world.fill(-8, -1, -8, 8, -1, 8, STONE)
+    world.fill(2, 0, 0, 2, 28, 0, LADDER_DRY)
+    world.fill(2, 0, 1, 2, 30, 1, STONE)
+    const { pf } = setup(world)
+    const alone = await pf.reachable([new GoalY(24)])
+    expect(alone.targets[0].state).to.equal('reached')
+    const nested = await pf.reachable([new GoalCompositeAny([new GoalY(24)]), new GoalCompositeAll([new GoalY(24), new GoalXZ(2, 0)])])
+    expect(nested.targets[0]).to.deep.equal(alone.targets[0])
+    expect(nested.targets[1].state).to.equal('reached')
+  })
+
+  it('a raycast goal reads the snapshot on this thread too: a block removed between slices changes nothing', async () => {
+    const world = floor(-4, -4, 20, 4)
+    world.set(12, 1, 0, STONE)
+    const { pf } = setup(world)
+    pf.tickTimeout = 0
+    const goal = new GoalLookAtBlock(new Vec3(12, 1, 0), liveRays(world) as never)
+    const first = await pf.reachable([goal], { exact: true })
+    expect(first.targets[0].state).to.equal('reached')
+    const going = pf.reachable([goal], { exact: true })
+    world.set(12, 1, 0, AIR)
+    const r = await going
+    expect(r.targets[0]).to.deep.equal(first.targets[0])
+  })
+
+  it('an inverted raycast goal: its block is in the box, and one the box leaves out is unknown (outside)', async () => {
+    const world = floor(-60, -8, 60, 8)
+    world.set(-2, 1, 0, STONE)
+    const { pf } = setup(world, { maxSnapshotCells: 20000 })
+    const near = new GoalInvert(new GoalLookAtBlock(new Vec3(-2, 1, 0), liveRays(world) as never))
+    const r = await pf.reachable([near, new GoalBlock(300, 0, 300)], { exact: true })
+    expect(r.targets[0].state).to.equal('reached')
+    expect(near.isEnd(r.targets[0].end as never), 'the end meets the goal').to.equal(true)
+    // Seen from the start with reach 30, but the windowed box leaves the block out.
+    const open = floor(-60, -8, 60, 8)
+    open.set(-26, 1, 4, STONE)
+    const far = new GoalInvert(new GoalLookAtBlock(new Vec3(-26, 1, 4), liveRays(open) as never, { reach: 30 }))
+    expect(far.isEnd({ x: 0, y: 0, z: 0 } as never)).to.equal(false)
+    const blind = await setup(open, { maxSnapshotCells: 20000 }).pf.reachable([far, new GoalBlock(300, 0, 300)], { exact: true })
+    expect(states(blind)[0]).to.equal('unknown:outside')
+  })
+
+  it('a spent budget stops the search before its first expansion', async () => {
+    const { pf } = setup(yard())
+    const r = await pf.reachable([new GoalNear(0, 0, 0, 1), new GoalBlock(1, 0, 0)], { timeout: 0 })
+    expect([r.status, r.visitedNodes, states(r)]).to.deep.equal(['timeout', 0, ['unknown:timeout', 'unknown:timeout']])
+  })
+
+  it('the default search is A*: it expands fewer nodes than exact toward near targets', async () => {
+    const { pf } = setup(floor(-30, -30, 30, 30))
+    const targets = [new GoalBlock(6, 0, 0), new GoalBlock(0, 0, 7)]
+    const astar = await pf.reachable(targets)
+    const exact = await pf.reachable(targets, { exact: true })
+    expect(astar.visitedNodes).to.be.lessThan(exact.visitedNodes)
+  })
+
+  it('an abort reason that is no Error rejects with an AbortError, as goto does', async () => {
+    const { pf } = setup(yard())
+    const e = await rejection(pf.reachable([new GoalBlock(3, 0, 0)], { signal: AbortSignal.abort('cancelled') }))
+    expect([e instanceof Error, e.name]).to.deep.equal([true, 'AbortError'])
+  })
+
+  it('a profile callback run for the config is search work: a route asked for from it is refused pf_busy', async () => {
+    const { pf } = setup(yard(), { routeHosting: true, hitboxPrecisionFix: false })
+    const movements = pf.movements as unknown as { toConfig: () => unknown }
+    const real = movements.toConfig.bind(movements)
+    const codes: string[] = []
+    let armed = false
+    movements.toConfig = () => {
+      if (armed) {
+        armed = false
+        const host = { run: async () => ({ ok: true }), step: () => null }
+        pf.followRoute(host as never).catch((e: { code?: string }) => { codes.push(e.code ?? 'none') })
+      }
+      return real()
+    }
+    armed = true
+    const r = await pf.reachable([new GoalBlock(2, 0, 0)])
+    await new Promise(resolve => setImmediate(resolve))
+    expect([r.targets[0].state, codes]).to.deep.equal(['reached', ['pf_busy']])
+  })
 })

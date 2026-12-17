@@ -2,12 +2,13 @@
 // Verdicts per target from the search's flags; the plugin supplies its state through ReachHost.
 import { Vec3 } from 'vec3'
 import type { Bot } from 'mineflayer'
-import { Goal, GoalBlock, GoalCompositeAny } from './goals.js'
+import { Goal, GoalBlock, GoalCompositeAll, GoalCompositeAny, GoalInvert } from './goals.js'
 import { Solver } from './solver.js'
 import { ReachEvaluator, targetLeaves } from './reachEval.js'
 import type { RawReachResult } from './reachEval.js'
 import { serializeGoal, goalNeedsRaycast, descriptorTargets } from './goalSerde.js'
 import { buildSnapshot, computeBox, bakeEntityIndex, nextSnapshotGeneration } from './snapshot.js'
+import { SnapshotRaycastWorld } from './raycast.js'
 import type { Snapshot } from './snapshot.js'
 import { getLut } from './lut.js'
 import type { BlockLut } from './lut.js'
@@ -95,17 +96,64 @@ function outsideBox (d: GoalDescriptor | null, m: SnapshotMeta): boolean {
   }
 }
 
-/** Goals a target counts toward MAX_REACH_GOALS: every child of a GoalCompositeAny, serializable or not. */
-function leafCount (goal: Goal): number {
-  if (!(goal instanceof GoalCompositeAny)) return 1
+/** Raycast leaves under a GoalInvert whose block the box may hide from a cell in reach: their miss would read as a hit. */
+function blindInverted (d: GoalDescriptor, m: SnapshotMeta, inverted: boolean): boolean {
+  switch (d.type) {
+    case 'invert': return blindInverted(d.goal as GoalDescriptor, m, !inverted)
+    case 'compositeAny':
+    case 'compositeAll': return (d.goals as GoalDescriptor[]).some(c => blindInverted(c, m, inverted))
+    case 'lookAt':
+    case 'placeBlock': {
+      if (!inverted) return false
+      // The cells a ray must hit: the block, or each face's reference block. Eye and hit in the box: the ray is too.
+      const hits: XYZ[] = d.type === 'lookAt'
+        ? [{ x: d.x as number, y: d.y as number, z: d.z as number }]
+        : d.LOS === false ? [] : (d.facesPos as Array<{ ref: XYZ }>).map(f => f.ref)
+      const r = d.type === 'lookAt' ? d.reach : d.range
+      const range = finite(r) ? r + 3 : Infinity
+      const gap = (v: number, lo: number, n: number): number => Math.max(lo - Math.floor(v), 0, Math.floor(v) - (lo + n - 1))
+      // A hit cell outside the box but within reach of it.
+      return hits.some(c => {
+        const g = Math.hypot(gap(c.x, m.x0, m.w), gap(c.y, m.y0, m.h), gap(c.z, m.z0, m.l))
+        return g > 0 && g <= range
+      })
+    }
+    default: return false
+  }
+}
+
+/** Points a descriptor puts in the box's hull: every child's, inverted ones too; GoalY at the start's column. */
+function hullPoints (d: GoalDescriptor, start: XYZ, out: Array<{ x: number, y?: number, z: number }>): void {
+  switch (d.type) {
+    case 'y': out.push({ x: start.x, y: d.y as number, z: start.z }); return
+    case 'invert': hullPoints(d.goal as GoalDescriptor, start, out); return
+    case 'compositeAny':
+    case 'compositeAll':
+      for (const c of d.goals as GoalDescriptor[]) hullPoints(c, start, out)
+      return
+    default: out.push(...descriptorTargets(d))
+  }
+}
+
+/** Leaves a target counts toward MAX_REACH_GOALS, through every composite and inversion; stops once past `limit`. */
+function leafCount (goal: Goal, limit: number): number {
+  const children = goal instanceof GoalCompositeAny || goal instanceof GoalCompositeAll
+    ? goal.goals
+    : goal instanceof GoalInvert ? [goal.goal] : null
+  if (children === null) return 1
   let n = 0
-  for (const c of goal.goals) n += leafCount(c)
+  for (const c of children) {
+    n += leafCount(c, limit - n)
+    if (n > limit) return n
+  }
   return Math.max(1, n)
 }
 
 interface Prepared {
   goals: Goal[]
   descriptors: Array<GoalDescriptor | null>
+  /** Targets the search answers; the others are unknown (outside) without one. */
+  live: number[]
   movements: Movements
   cfg: MovementsConfig
   dig: DigData | null
@@ -124,7 +172,7 @@ export async function runReachable (host: ReachHost, targets: ReadonlyArray<Goal
   if (prep === null) {
     return { targets: [], status: 'complete', time: performance.now() - startedAt, visitedNodes: 0, generatedNodes: 0, boundaryLimited: false, unloadedLimited: false, engine: 'js' }
   }
-  const raw = await search(host, prep, options.signal)
+  const raw = prep.live.length > 0 ? await search(host, prep, options.signal) : noSearch()
   host.refuseInRoute('reachable', prep.epoch)
   // A goal callback of the last slice may have aborted it.
   if (options.signal?.aborted === true) throw host.abortReason(options.signal)
@@ -147,8 +195,15 @@ function prepare (host: ReachHost, targets: ReadonlyArray<Goal | XYZ>, options: 
   for (let i = 0; i < targets.length; i++) {
     const goal = toGoal(targets[i], i)
     const d = serializeGoal(goal)
-    leaves += leafCount(goal)
+    leaves += leafCount(goal, MAX_REACH_GOALS - leaves)
     if (leaves > MAX_REACH_GOALS) throw invalidReachability('invalid_target', `reachable takes at most ${MAX_REACH_GOALS} goals`, i)
+    if (d !== null) {
+      const pts: Array<{ x: number, y?: number, z: number }> = []
+      hullPoints(d, { x: 0, y: 0, z: 0 }, pts)
+      if (!pts.every(p => finite(p.x) && finite(p.z) && (p.y === undefined || finite(p.y)))) {
+        throw invalidReachability('invalid_target', `reachable target ${i} has a coordinate that is not a finite number`, i)
+      }
+    }
     goals.push(goal)
     descriptors.push(d)
   }
@@ -167,11 +222,7 @@ function prepare (host: ReachHost, targets: ReadonlyArray<Goal | XYZ>, options: 
     movements.updateCollisionIndex()
   }
   const hull: Array<{ x: number, y?: number, z: number }> = []
-  for (const d of descriptors) {
-    if (d === null) continue
-    hull.push(...descriptorTargets(d))
-    if (d.type === 'y') hull.push({ x: start.x, y: d.y as number, z: start.z })
-  }
+  for (const d of descriptors) if (d !== null) hullPoints(d, start, hull)
   const needStates = movements.canDig || descriptors.some(d => d === null || goalNeedsRaycast(d))
   const lut = getLut(host.bot, movements)
   // One box over the hull, never grown: 'boundary' tells the caller instead.
@@ -186,12 +237,20 @@ function prepare (host: ReachHost, targets: ReadonlyArray<Goal | XYZ>, options: 
   // Config and dig tables too: a callback of the profile's runs as search work.
   const cfg = host.solveConfig(movements)
   const dig = movements.canDig ? host.digData(movements) : null
-  return { goals, descriptors, movements, cfg, dig, lut, snapshot, start, maxCost: maxCost ?? -1, exact: options.exact === true, deadline: startedAt + timeout, epoch }
+  const live = descriptors.flatMap((d, i) => d !== null && blindInverted(d, snapshot.meta, false) ? [] : [i])
+  return { goals, descriptors, live, movements, cfg, dig, lut, snapshot, start, maxCost: maxCost ?? -1, exact: options.exact === true, deadline: startedAt + timeout, epoch }
 }
 
+/** The raw result when no target is left to search. */
+function noSearch (): RawReachResult {
+  return { status: 'complete', cancelled: false, time: 0, visitedNodes: 0, generatedNodes: 0, touchedChunks: [], boundaryLimited: false, costLimited: false, targets: [] }
+}
+
+/** Searches the live targets; raw.targets follows p.live. */
 async function search (host: ReachHost, p: Prepared, signal: AbortSignal | undefined): Promise<RawReachResult> {
   const { movements, snapshot, cfg, dig } = p
-  const descriptors = p.descriptors
+  const descriptors = p.live.map(i => p.descriptors[i])
+  const goals = p.live.map(i => p.goals[i])
   const useWorker = host.useWorkerThreads && descriptors.every(d => d !== null) && movements.exclusionAreasStep.length === 0 &&
     (!movements.canDig || movements.exclusionAreasBreak.length === 0) && !host.workerHost.unavailable
   if (useWorker) {
@@ -218,7 +277,13 @@ async function search (host: ReachHost, p: Prepared, signal: AbortSignal | undef
   }
   const blockAt = (x: number, y: number, z: number): never => host.bot.blockAt(new Vec3(x, y, z), false) as never
   const solver = host.searchWork(() => {
-    const reach = new ReachEvaluator(p.goals.map((g, i) => targetLeaves(g, descriptors[i], null)), { exact: p.exact, maxCost: p.maxCost })
+    // Built-in raycast goals read the snapshot, as on the worker; custom goals keep their own world.
+    const world = snapshot.states !== null ? new SnapshotRaycastWorld(snapshot.meta, snapshot.states, p.lut) : null
+    const leaves = goals.map((g, i) => {
+      const d = descriptors[i]
+      return d !== null && world !== null && goalNeedsRaycast(d) ? targetLeaves(null, d, world) : targetLeaves(g, d, null)
+    })
+    const reach = new ReachEvaluator(leaves, { exact: p.exact, maxCost: p.maxCost })
     return new Solver(snapshot, cfg, reach, p.start, { timeout: Math.max(0, p.deadline - performance.now()), searchRadius: -1 },
       movements.exclusionAreasStep.length > 0
         ? (x, y, z) => { const b = blockAt(x, y, z); return b !== null ? movements.exclusionStep(b) : 0 }
@@ -250,11 +315,13 @@ async function search (host: ReachHost, p: Prepared, signal: AbortSignal | undef
 function verdicts (host: ReachHost, p: Prepared, raw: RawReachResult, startedAt: number): ReachableResult {
   const missing = p.snapshot.missingColumns
   const unloadedLimited = missing.size > 0 && host.touchedMissing(raw, missing)
-  const out: ReachTarget[] = raw.targets.map((t, i) => {
-    if (t.reached) return { state: 'reached', cost: t.cost, end: { x: t.x, y: t.y, z: t.z } }
+  const searched = new Map(p.live.map((t, k) => [t, raw.targets[k]]))
+  const out: ReachTarget[] = p.goals.map((_g, i) => {
+    const t = searched.get(i)
+    if (t?.reached === true) return { state: 'reached', cost: t.cost, end: { x: t.x, y: t.y, z: t.z } }
     const why: ReachTarget['why'] = raw.status === 'timeout'
       ? 'timeout'
-      : outsideBox(p.descriptors[i], p.snapshot.meta)
+      : t === undefined || outsideBox(p.descriptors[i], p.snapshot.meta)
         ? 'outside'
         : raw.boundaryLimited ? 'boundary' : unloadedLimited ? 'unloaded' : raw.costLimited ? 'cost' : undefined
     return why === undefined ? { state: 'unreachable' } : { state: 'unknown', why }
