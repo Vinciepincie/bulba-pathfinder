@@ -37,7 +37,8 @@ bot.loadPlugin(createPathfinder({ useWorkerThreads: true }))
   block boundary. 1.21 servers reject the next move from there and teleport the bot back
   ([mineflayer#3911](https://github.com/PrismarineJS/mineflayer/issues/3911)).
 - `logger` (default `console`): where warnings go. Any object with `warn(message)`.
-- `onNoPath(dump)`: called with the planner's inputs when a goal has no path, for offline debugging.
+- `onNoPath(dump)`: called with the planner's inputs when a goal has no path, for offline debugging. With cost volumes
+  the dump also has the search's grid (`volume`, 2 bytes per snapshot cell) and its `volumeKey`.
 - `routeHosting` (default `false`): allow [`followRoute`](#botpathfinderfollowroutehost-options). It needs
   `hitboxPrecisionFix: false` and `useWorkerThreads: false`; with either left on, loading the plugin throws before it
   changes anything. Left off, the pathfinder walks, pauses and stops exactly as without route hosting, and
@@ -179,7 +180,8 @@ also ends the goal. If the bot is in the air at that moment, the goal ends once 
   when `goto` is called, so a bad one rejects with `InvalidCostVolume` before the goal changes, and later edits to it
   change nothing. A function is called before every search of the goal (each replan too) and may return a new list
   each time. If it throws or returns anything but a valid array, the goal stops: `goto` rejects with `PathStopped`,
-  reason `volumes_failed`, and `err.cause` is what it threw (or the `InvalidCostVolume`).
+  reason `volumes_failed`, and `err.cause` is what it threw (or the `InvalidCostVolume`). In the air, `goto` rejects at
+  once and the goal ends once the bot lands, with no further search.
 
 #### bot.pathfinder.setGoal(goal, [dynamic])
 
@@ -504,7 +506,9 @@ Each volume has a `cost`, one shape, and optionally `whenInside` and an `id` (re
 | `cells: [{ x, y, z }, ...]` | These cells (floored). |
 
 - A number from 0 to 255.99 is added once for every path node whose feet or head cell is inside, the larger of the two
-  when both are. A plain step costs about 1, so `cost: 4` makes a cell worth a detour of about four steps.
+  when both are. A plain step costs about 1, so `cost: 4` makes a cell worth a detour of about four steps. Costs and
+  `whenInside` are kept in steps of 1/256, rounded to the nearest: `0.01` costs 3/256, and a cost under 1/512 is 0.
+  A list that paints only zeros counts as no volumes for the search and the executor.
 - `'forbidden'` keeps every node and every move out: no node stands there, and no walk, jump, drop or fall passes
   through it. A goal inside one has no path, so leave the goal's own room out or carve it free.
 - `'clear'` frees the cells of volumes listed before it, forbidden ones included: a door or a passage through a
@@ -516,9 +520,12 @@ Each volume has a `cost`, one shape, and optionally `whenInside` and an `id` (re
 
 The walk keeps to the planned cells near volumes too: the path shortcut (`enablePathShortcut`) and the corner cut never
 take a line that touches a priced or forbidden cell (nor does a new path's start skip to a node across one), the
-executor's jump skips are not tried next to one, and free motion to an entity (`allowFreeMotion`) is off while the
-goal has volumes. The volumes take 2 bytes per snapshot cell and are painted on the main thread in well under a
-millisecond for rooms and spheres.
+executor's jump skips and sprint hops are not tried next to one (a hop's head rises about 3.05 blocks over its feet),
+a back-off before a jump never backs into a volume cell the body does not touch at its last node, and free motion to
+an entity (`allowFreeMotion`) is off while the goal has volumes. When a replan's volumes newly forbid cells that the
+path still being walked goes through (a function returned a new list), the walk stops short of them until the new
+path arrives; a flight already under way still lands. The volumes take 2 bytes per snapshot cell and are painted on
+the main thread in well under a millisecond for rooms and spheres.
 
 Limits:
 
@@ -526,8 +533,9 @@ Limits:
   hitbox: a diagonal step can brush a forbidden corner cell by up to 0.3 blocks, and a vanilla jump's head rises about
   0.05 blocks into the third cell above its feet (more from a fence top).
 - The worker's search for physics-checked hops (`allowParkourPhysics`, part of the `parkour` preset) is off while a
-  volume reaches into the search's box, since those flights are not checked against the volumes. Planner jumps are
-  still searched and checked.
+  volume paints a non-zero cell in the search's box, since those flights are not checked against the volumes. Planner
+  jumps are still searched and checked.
+- The fall recovery and the wedge escape (a nudge back when the body is stuck) do not look at the volumes.
 - A cost is a price, not a ban: even `100` or `255` can be paid when the detour is longer. Use `'forbidden'` to ban.
 
 ## Goals
