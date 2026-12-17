@@ -1,0 +1,420 @@
+// Cost volumes through the plugin: goto, computePath and getPathFromTo plan with them, the executor's shortcuts,
+// corner cuts and free motion respect them, and a later goal without them never inherits their grid.
+import { existsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { expect } from 'chai'
+import { Vec3 } from 'vec3'
+import { createPathfinder } from '../src/plugin.js'
+import type { ComputedPathResult } from '../src/plugin.js'
+import { Movements } from '../src/movements.js'
+import { GoalBlock, GoalFollow } from '../src/goals.js'
+import { Solver } from '../src/solver.js'
+import type { RawSolveResult } from '../src/solver.js'
+import { SolverWorkerHost } from '../src/worker/host.js'
+import type { WorkerSolveHandle } from '../src/worker/host.js'
+import { VoxelWorld, STONE, applyProfile } from './helpers/voxelWorld.js'
+import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
+import type { DriveableBot } from './helpers/fakeBot.js'
+import { rasterizeVolumes, skipTouches } from '../src/volumes.js'
+import type { CostVolume } from '../src/volumes.js'
+import type { InvalidCostVolumeError, Pathfinder, PathStoppedError } from '../src/api.js'
+import type { PathfinderOptions, PhysicsLike } from '../src/types.js'
+
+const workerEntry = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'esm', 'worker', 'entry.js')
+
+interface Cells { x0: number, x1: number, y0: number, y1: number, z0: number, z1: number }
+
+/** The box between the start (0.5, 0, 0.5) and the goal (9, 0, 0): x 3..5, feet and head, z -3..3. */
+const WALL: Cells = { x0: 3, x1: 5, y0: 0, y1: 1, z0: -3, z1: 3 }
+/** A narrower priced block on the straight line: the cheap detour is one or two cells aside. */
+const BLOCK: Cells = { x0: 3, x1: 5, y0: 0, y1: 1, z0: -1, z1: 1 }
+
+const boxOf = (c: Cells): { min: { x: number, y: number, z: number }, max: { x: number, y: number, z: number } } =>
+  ({ min: { x: c.x0, y: c.y0, z: c.z0 }, max: { x: c.x1, y: c.y1, z: c.z1 } })
+const forbidden = (c: Cells): CostVolume => ({ cost: 'forbidden', box: boxOf(c) })
+const priced = (c: Cells, cost = 50): CostVolume => ({ cost, box: boxOf(c) })
+
+// Tall enough that a drive snapshot is reused across goals (the start needs 4 cells of margin below).
+function floor (): VoxelWorld {
+  const world = new VoxelWorld({ x0: -8, y0: -12, z0: -8, x1: 24, y1: 12, z1: 24 })
+  world.fill(-8, -1, -8, 24, -1, 24, STONE)
+  return world
+}
+
+function setup (world: VoxelWorld, options: PathfinderOptions = {}, physics: Partial<PhysicsLike> = {},
+  start = new Vec3(0.5, 0, 0.5)): { bot: DriveableBot, pf: Pathfinder } {
+  const bot = makeDriveableBot(world, start)
+  bot.loadPlugin(createPathfinder({
+    useWorkerThreads: false,
+    physicsFactory: () => ({ ...makeFakePhysics(world, bot), ...physics }),
+    ...options
+  }) as unknown as (b: unknown) => void)
+  const pf = (bot as unknown as { pathfinder: Pathfinder }).pathfinder
+  pf.setMovements(applyProfile(new Movements(bot as never) as never) as unknown as Movements)
+  return { bot, pf }
+}
+
+/** Whether the body's centre (feet) is in a cell of `c`, at least `depth` inside it horizontally. A planned diagonal
+ * passes a corner cell's corner exactly (the documented brush), so walks are judged with some depth. */
+function centreIn (c: Cells, p: { x: number, y: number, z: number }, depth = 0): boolean {
+  const y = Math.floor(p.y + 1e-6)
+  return p.x >= c.x0 + depth && p.x <= c.x1 + 1 - depth && y >= c.y0 && y <= c.y1 &&
+    p.z >= c.z0 + depth && p.z <= c.z1 + 1 - depth
+}
+const DEPTH = 0.2
+
+/** Whether the centre line through `points` passes over a cell of `c`. */
+function lineCrosses (c: Cells, points: Array<{ x: number, y: number, z: number }>): boolean {
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1]
+    const b = points[i]
+    for (let t = 0; t <= 1; t += 0.02) {
+      if (centreIn(c, { x: a.x + (b.x - a.x) * t, y: Math.min(a.y, b.y), z: a.z + (b.z - a.z) * t }, DEPTH)) return true
+    }
+  }
+  return false
+}
+
+/** Ticks until `promise` settles, calling `onTick` before each tick. */
+async function drive (bot: DriveableBot, promise: Promise<unknown>, onTick: () => void = () => {}, maxTicks = 1500): Promise<{ resolved: boolean, error?: Error }> {
+  let out: { resolved: boolean, error?: Error } | null = null
+  promise.then(() => { out = { resolved: true } }, (error: Error) => { out = { resolved: false, error } })
+  for (let i = 0; i < maxTicks && out === null; i++) {
+    onTick()
+    bot.tick()
+    await new Promise(resolve => setTimeout(resolve, 1))
+  }
+  if (out === null) throw new Error(`did not settle (bot at ${bot.entity.position.toString()})`)
+  return out
+}
+
+/** Drives a goto and records whether the body's centre ever stood in `c`. */
+async function walk (bot: DriveableBot, promise: Promise<unknown>, c: Cells): Promise<{ resolved: boolean, error?: Error, entered: boolean }> {
+  let entered = false
+  const out = await drive(bot, promise, () => { if (centreIn(c, bot.entity.position, DEPTH)) entered = true })
+  if (centreIn(c, bot.entity.position, DEPTH)) entered = true
+  return { ...out, entered }
+}
+
+/** Every Solver this thread constructs while `fn` runs (first compute), with its snapshot generation. */
+async function solvers<T> (fn: () => Promise<T>): Promise<{ value: T, gens: number[], finals: RawSolveResult[] }> {
+  const sp = Solver.prototype as unknown as { compute: (ms: number) => RawSolveResult }
+  const compute = sp.compute
+  const seen = new WeakSet<object>()
+  const gens: number[] = []
+  const finals: RawSolveResult[] = []
+  sp.compute = function (this: Solver, ms: number) {
+    if (!seen.has(this)) {
+      seen.add(this)
+      gens.push((this as unknown as { snap: { meta: { generation: number } } }).snap.meta.generation)
+    }
+    const r = compute.call(this, ms)
+    if (r.status !== 'partial') finals.push(r)
+    return r
+  }
+  try {
+    return { value: await fn(), gens, finals }
+  } finally {
+    sp.compute = compute
+  }
+}
+
+const shortcuts: Partial<PhysicsLike> = { canStraightLineBetween: () => true }
+
+describe('cost volumes in the plugin', function () {
+  this.timeout(60000)
+
+  it('control: without volumes the bot walks straight through the box', async () => {
+    const { bot, pf } = setup(floor())
+    const r = await walk(bot, pf.goto(new GoalBlock(9, 0, 0)), WALL)
+    expect(r.resolved).to.equal(true)
+    expect(r.entered).to.equal(true)
+  })
+
+  it('goto keeps out of a forbidden box on this thread', async () => {
+    const { bot, pf } = setup(floor())
+    const r = await walk(bot, pf.goto(new GoalBlock(9, 0, 0), { costVolumes: [forbidden(WALL)] }), WALL)
+    expect(r.resolved, String(r.error)).to.equal(true)
+    expect(r.entered).to.equal(false)
+    expect(bot.entity.position.floored().toString()).to.equal(new Vec3(9, 0, 0).toString())
+  })
+
+  it('the profile\'s volumes apply to setGoal and goto alike', async () => {
+    const { bot, pf } = setup(floor())
+    pf.movements.costVolumes = [forbidden(WALL)]
+    const r = await walk(bot, pf.goto(new GoalBlock(9, 0, 0)), WALL)
+    expect(r.resolved, String(r.error)).to.equal(true)
+    expect(r.entered).to.equal(false)
+  })
+
+  it('a volume function is called once per search of the goal, each on this thread', async () => {
+    const { bot, pf } = setup(floor())
+    let calls = 0
+    let replanned = false
+    const { value: r, gens } = await solvers(async () => {
+      const going = pf.goto(new GoalBlock(9, 0, 0), {
+        costVolumes: () => {
+          calls++
+          return [forbidden(WALL)]
+        }
+      })
+      let entered = false
+      const out = await drive(bot, going, () => {
+        if (centreIn(WALL, bot.entity.position, DEPTH)) entered = true
+        // One replan mid-walk: the function is asked again.
+        if (!replanned && bot.entity.position.x > 1.5) {
+          replanned = true
+          pf.setMovements(pf.movements)
+        }
+      })
+      return { ...out, entered }
+    })
+    expect(r.resolved, String(r.error)).to.equal(true)
+    expect(r.entered).to.equal(false)
+    expect(replanned).to.equal(true)
+    expect(calls).to.be.greaterThan(1)
+    expect(calls).to.equal(gens.length)
+  })
+
+  it('a volume function that throws stops the goal with volumes_failed and the thrown cause', async () => {
+    const warnings: string[] = []
+    const { bot, pf } = setup(floor(), { logger: { warn: (m) => { warnings.push(m) } } })
+    const boom = new Error('region data missing')
+    const r = await drive(bot, pf.goto(new GoalBlock(9, 0, 0), { costVolumes: () => { throw boom } }))
+    const err = r.error as PathStoppedError
+    expect(err.name).to.equal('PathStopped')
+    expect(err.reason).to.equal('volumes_failed')
+    expect(err.cause).to.equal(boom)
+    expect(pf.goal).to.equal(null)
+    expect(warnings.some(w => w.includes('region data missing'))).to.equal(true)
+  })
+
+  it('a function returning an invalid list stops the goal with the InvalidCostVolume as cause', async () => {
+    const { bot, pf } = setup(floor(), { logger: { warn: () => {} } })
+    const r = await drive(bot, pf.goto(new GoalBlock(9, 0, 0), { costVolumes: () => [{ cost: -1, box: boxOf(WALL) }] }))
+    const err = r.error as PathStoppedError
+    expect(err.reason).to.equal('volumes_failed')
+    expect((err.cause as InvalidCostVolumeError).code).to.equal('invalid_cost_volume')
+  })
+
+  it('an invalid list rejects with InvalidCostVolume before the running goal changes', async () => {
+    const { bot, pf } = setup(floor())
+    const first = new GoalBlock(9, 0, 0)
+    const running = pf.goto(first)
+    running.catch(() => {})
+    bot.tick()
+    const bad = [forbidden(WALL), { cost: 1, sphere: { center: { x: 0, y: 0, z: 0 }, radius: 0 }, id: 'mob' }] as CostVolume[]
+    const err = await pf.goto(new GoalBlock(2, 0, 2), { costVolumes: bad }).then(() => null, (e: InvalidCostVolumeError) => e)
+    expect(err?.name).to.equal('InvalidCostVolume')
+    expect(err?.code).to.equal('invalid_cost_volume')
+    expect(err?.index).to.equal(1)
+    expect(err?.id).to.equal('mob')
+    expect(err instanceof RangeError).to.equal(true)
+    expect(pf.goal).to.equal(first)
+    const notList = await pf.goto(new GoalBlock(2, 0, 2), { costVolumes: { cost: 1 } as never }).then(() => null, (e: Error) => e)
+    expect(notList?.name).to.equal('InvalidCostVolume')
+    expect(pf.goal).to.equal(first)
+    const query = await pf.computePath(first, { costVolumes: [{ cost: Infinity, box: boxOf(WALL) }] }).then(() => null, (e: Error) => e)
+    expect(query?.name).to.equal('InvalidCostVolume')
+    expect((await drive(bot, running)).resolved).to.equal(true)
+  })
+
+  it('a goto that holds a list copies it: later edits by the caller change nothing', async () => {
+    const { bot, pf } = setup(floor())
+    const list: CostVolume[] = [forbidden(WALL)]
+    const going = pf.goto(new GoalBlock(9, 0, 0), { costVolumes: list })
+    list.length = 0
+    const r = await walk(bot, going, WALL)
+    expect(r.resolved).to.equal(true)
+    expect(r.entered).to.equal(false)
+  })
+
+  it('the shortcut never crosses a priced cell the planned nodes go around', async () => {
+    const plain = setup(floor(), {}, shortcuts)
+    plain.pf.enablePathShortcut = true
+    const control = await walk(plain.bot, plain.pf.goto(new GoalBlock(9, 0, 0)), BLOCK)
+    expect(control.entered, 'control: straight through').to.equal(true)
+
+    const { bot, pf } = setup(floor(), {}, shortcuts)
+    pf.enablePathShortcut = true
+    const paths: Array<Array<{ x: number, y: number, z: number }>> = []
+    bot.on('path_update', ((r: ComputedPathResult) => { if (r.path.length > 0) paths.push(r.path.map(n => ({ x: n.x, y: n.y, z: n.z }))) }) as never)
+    const r = await walk(bot, pf.goto(new GoalBlock(9, 0, 0), { costVolumes: [priced(BLOCK)] }), BLOCK)
+    expect(r.resolved, String(r.error)).to.equal(true)
+    expect(r.entered).to.equal(false)
+    expect(paths.length).to.be.greaterThan(0)
+    expect(lineCrosses(BLOCK, [{ x: 0.5, y: 0, z: 0.5 }, ...paths[0]])).to.equal(false)
+  })
+
+  it('the corner cut never crosses a priced cell', async () => {
+    const { bot, pf } = setup(floor())
+    expect(pf.movements.allowCornerCut).to.equal(true)
+    const r = await walk(bot, pf.goto(new GoalBlock(9, 0, 0), { costVolumes: [priced(BLOCK)] }), BLOCK)
+    expect(r.resolved, String(r.error)).to.equal(true)
+    expect(r.entered).to.equal(false)
+  })
+
+  it('a bot standing in a forbidden sphere walks out and on to its goal', async () => {
+    const { bot, pf } = setup(floor())
+    const sphere: CostVolume = { cost: 'forbidden', sphere: { center: { x: 0.5, y: 0.5, z: 0.5 }, radius: 3 } }
+    const r = await drive(bot, pf.goto(new GoalBlock(9, 0, 0), { costVolumes: [sphere] }))
+    expect(r.resolved, String(r.error)).to.equal(true)
+    expect(bot.entity.position.floored().toString()).to.equal(new Vec3(9, 0, 0).toString())
+  })
+
+  it('a goal inside a forbidden volume has no path', async () => {
+    const { bot, pf } = setup(floor())
+    const r = await drive(bot, pf.goto(new GoalBlock(4, 0, 0), { costVolumes: [forbidden(WALL)] }))
+    expect(r.error?.name).to.equal('NoPath')
+  })
+
+  it('free motion to an entity is off while the goal has volumes', async () => {
+    const target = { position: new Vec3(9.5, 0, 0.5) }
+    /** Follows the target for a while (free motion never ends a goal) and tells whether the body crossed the box. */
+    const follow = async (profileVolumes: CostVolume[]): Promise<boolean> => {
+      const { bot, pf } = setup(floor())
+      pf.movements.allowFreeMotion = true
+      pf.movements.costVolumes = profileVolumes
+      pf.setGoal(new GoalFollow(target as never, 1), true)
+      let entered = false
+      for (let i = 0; i < 300; i++) {
+        bot.tick()
+        if (centreIn(WALL, bot.entity.position, DEPTH)) entered = true
+        await new Promise(resolve => setTimeout(resolve, 1))
+      }
+      expect(bot.entity.position.distanceTo(target.position), 'it got there').to.be.lessThan(2)
+      pf.setGoal(null)
+      return entered
+    }
+    expect(await follow([]), 'control: free motion walks straight').to.equal(true)
+    expect(await follow([forbidden(WALL)])).to.equal(false)
+
+    // A goal's own volumes do the same.
+    const { bot, pf } = setup(floor())
+    pf.movements.allowFreeMotion = true
+    const r = await walk(bot, pf.goto(new GoalFollow(target as never, 1), { costVolumes: [forbidden(WALL)] }), WALL)
+    expect(r.resolved, String(r.error)).to.equal(true)
+    expect(r.entered).to.equal(false)
+  })
+
+  it('a goal with volumes, then a plain goal on the same snapshot: the plain one gets the plain path', async () => {
+    const { bot, pf } = setup(floor())
+    const firsts: Array<Array<{ x: number, y: number, z: number }>> = []
+    const { gens } = await solvers(async () => {
+      let seen = 0
+      const onUpdate = (r: ComputedPathResult): void => {
+        if (r.status === 'success' && seen++ === 0) firsts.push(r.path.map(n => ({ x: n.x, y: n.y, z: n.z })))
+      }
+      bot.on('path_update', onUpdate as never)
+      const a = pf.goto(new GoalBlock(9, 0, 0), { costVolumes: [forbidden(WALL)] })
+      a.catch(() => {})
+      expect(seen).to.equal(1)
+      seen = 0
+      const b = pf.goto(new GoalBlock(9, 0, 0))
+      expect(seen).to.equal(1)
+      expect((await drive(bot, b)).resolved).to.equal(true)
+      bot.removeListener('path_update', onUpdate as never)
+    })
+    expect(firsts.length).to.equal(2)
+    expect(gens.length).to.be.greaterThan(1)
+    expect(gens[1], 'the second goal searched the same snapshot').to.equal(gens[0])
+    expect(firsts[0].some(n => centreIn(WALL, n))).to.equal(false)
+    expect(firsts[1].some(n => centreIn(WALL, n)), 'plain path goes through').to.equal(true)
+  })
+
+  it('computePath plans around a forbidden box, and its shortcut around a priced one', async () => {
+    const { pf } = setup(floor(), {}, shortcuts)
+    pf.enablePathShortcut = true
+    const plain = await pf.computePath(new GoalBlock(9, 0, 0))
+    expect(lineCrosses(BLOCK, [{ x: 0.5, y: 0, z: 0.5 }, ...plain.path])).to.equal(true)
+    const walled = await pf.computePath(new GoalBlock(9, 0, 0), { costVolumes: [forbidden(WALL)] })
+    expect(walled.status).to.equal('success')
+    expect(walled.path.some(n => centreIn(WALL, n))).to.equal(false)
+    const cheap = await pf.computePath(new GoalBlock(9, 0, 0), { costVolumes: [priced(BLOCK)] })
+    expect(cheap.status).to.equal('success')
+    expect(lineCrosses(BLOCK, [{ x: 0.5, y: 0, z: 0.5 }, ...cheap.path])).to.equal(false)
+    // The default profile's volumes count for queries too.
+    pf.movements.costVolumes = [forbidden(WALL)]
+    const profiled = await pf.computePath(new GoalBlock(9, 0, 0))
+    expect(profiled.path.some(n => centreIn(WALL, n))).to.equal(false)
+  })
+
+  it('getPathFromTo takes costVolumes', () => {
+    const { bot, pf } = setup(floor())
+    const gen = pf.getPathFromTo(pf.movements, bot.entity.position, new GoalBlock(9, 0, 0), { costVolumes: [forbidden(WALL)] })
+    let last: ComputedPathResult | null = null
+    for (const step of gen) last = step.result
+    expect(last?.status).to.equal('success')
+    expect(last?.path.some(n => centreIn(WALL, n))).to.equal(false)
+  })
+
+  it('skipTouches: a skip is refused when a non-zero cell is in its nodes\' box, feet to head, grown by 1', () => {
+    const meta = { x0: -8, y0: -4, z0: -8, w: 24, h: 12, l: 24 }
+    const nodes = [0, 1, 2, 3, 4].map(x => ({ cell: [x, 0, 0] }))
+    const body = { x: 0.5, y: 0, z: 0.5 }
+    const at = (x: number, y: number, z: number): Uint16Array =>
+      (rasterizeVolumes(meta, [{ cost: 1, cells: [{ x, y, z }] }]) as { data: Uint16Array }).data
+    expect(skipTouches(null, meta, body, nodes, 4)).to.equal(false)
+    expect(skipTouches(at(5, 0, 0), meta, body, nodes, 4), 'one past the last node').to.equal(true)
+    expect(skipTouches(at(5, 0, 0), meta, body, nodes, 3), 'two past').to.equal(false)
+    expect(skipTouches(at(-1, 0, 0), meta, body, nodes, 1), 'one behind the body').to.equal(true)
+    expect(skipTouches(at(2, 0, 1), meta, body, nodes, 4), 'one aside').to.equal(true)
+    expect(skipTouches(at(2, 0, 2), meta, body, nodes, 4), 'two aside').to.equal(false)
+    expect(skipTouches(at(2, 2, 0), meta, body, nodes, 4), 'one over the head').to.equal(true)
+    expect(skipTouches(at(2, 3, 0), meta, body, nodes, 4), 'two over the head').to.equal(false)
+    expect(skipTouches(at(2, -1, 0), meta, body, nodes, 4), 'the floor').to.equal(true)
+  })
+
+  for (const core of ['wasm', 'js'] as const) {
+    it(`goto and computePath with volumes stay on the worker's ${core} core`, async function () {
+      if (!existsSync(workerEntry)) this.skip()
+      const hp = SolverWorkerHost.prototype as unknown as { solve: (req: unknown) => Promise<WorkerSolveHandle | null> }
+      const sp = Solver.prototype as unknown as { compute: (ms: number) => RawSolveResult }
+      const realSolve = hp.solve
+      const realCompute = sp.compute
+      const engines: string[] = []
+      let mainComputes = 0
+      hp.solve = async function (this: unknown, req: unknown) {
+        const handle = await realSolve.call(this, req)
+        if (handle !== null) handle.promise = handle.promise.then(r => { engines.push(r.engine ?? 'js'); return r })
+        return handle
+      }
+      sp.compute = function (this: Solver, ms: number) {
+        mainComputes++
+        return realCompute.call(this, ms)
+      }
+      try {
+        const onWorker = (): { bot: DriveableBot, pf: Pathfinder } =>
+          setup(floor(), { useWorkerThreads: true, workerEntryPath: workerEntry, core })
+        if (core === 'wasm') {
+          for (let i = 0; i < 100 && engines.at(-1) !== 'wasm'; i++) {
+            await onWorker().pf.computePath(new GoalBlock(3, 0, 0))
+            if (engines.at(-1) !== 'wasm') await new Promise(resolve => setTimeout(resolve, 50))
+          }
+          expect(engines.at(-1), 'the wasm core loaded').to.equal('wasm')
+        }
+        const { bot, pf } = onWorker()
+        engines.length = 0
+        mainComputes = 0
+        const r = await walk(bot, pf.goto(new GoalBlock(9, 0, 0), { costVolumes: [forbidden(WALL)] }), WALL)
+        expect(r.resolved, String(r.error)).to.equal(true)
+        expect(r.entered).to.equal(false)
+        expect(engines.length, 'served by the worker').to.be.greaterThan(0)
+        expect(new Set(engines)).to.deep.equal(new Set([core]))
+        expect(mainComputes, 'no search on this thread').to.equal(0)
+
+        const q = onWorker()
+        engines.length = 0
+        const res = await q.pf.computePath(new GoalBlock(9, 0, 0), { costVolumes: [forbidden(WALL)] })
+        expect(res.status).to.equal('success')
+        expect(res.path.some(n => centreIn(WALL, n))).to.equal(false)
+        expect(new Set(engines)).to.deep.equal(new Set([core]))
+        expect(mainComputes).to.equal(0)
+      } finally {
+        hp.solve = realSolve
+        sp.compute = realCompute
+      }
+    })
+  }
+})
