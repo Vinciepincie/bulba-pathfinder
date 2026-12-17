@@ -3332,7 +3332,7 @@ impl SolverState {
                 }
                 if dy == 1 {
                     let above = self.flags_at(x, y + 2, z);
-                    if !self.is_safe(above) {
+                    if !self.is_safe(above) || (!self.vol.is_empty() && self.vol_forbidden(x, y + 2, z)) {
                         dy -= 1;
                         continue;
                     }
@@ -3354,6 +3354,12 @@ impl SolverState {
     }
 
     fn corner_open(&mut self, cx: i32, cz: i32, y: i32, dy: i32) -> bool {
+        // The body sweeps the corner column: a forbidden cell there closes it (moveGen.ts cornerOpen).
+        if !self.vol.is_empty()
+            && self.fall_forbidden(cx, cz, (if dy > 0 { y + dy } else { y }) + 1, if dy < 0 { y + dy } else { y })
+        {
+            return false;
+        }
         let a = self.flags_at(cx, y, cz);
         let b = self.flags_at(cx, y + 1, cz);
         if !self.is_safe(a) || !self.is_safe(b) {

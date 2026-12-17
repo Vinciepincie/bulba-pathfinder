@@ -741,7 +741,8 @@ export class MoveGen {
                 if (!this.isSafe(this.flagsAt(tx, ty + 1, tz)))
                     continue;
                 // Climbing out of the top of this cell lifts the head a cell higher.
-                if (dy === 1 && !this.isSafe(this.flagsAt(x, y + 2, z)))
+                if (dy === 1 && (!this.isSafe(this.flagsAt(x, y + 2, z)) ||
+                    (this.vol !== null && this.volForbidden(x, y + 2, z))))
                     continue;
                 if (dx !== 0 && dz !== 0 &&
                     !this.cornerOpen(tx, z, y, dy) && !this.cornerOpen(x, tz, y, dy))
@@ -758,6 +759,9 @@ export class MoveGen {
     /** Both body cells of a corner column passable at the start level and,
      * for a rise or a drop, at the destination level too. */
   private cornerOpen (cx: number, cz: number, y: number, dy: number): boolean {
+        // The body sweeps the corner column: a forbidden cell there closes it.
+        if (this.vol !== null && this.fallForbidden(cx, cz, (dy > 0 ? y + dy : y) + 1, dy < 0 ? y + dy : y))
+            return false;
         if (!this.isSafe(this.flagsAt(cx, y, cz)) || !this.isSafe(this.flagsAt(cx, y + 1, cz)))
             return false;
         if (dy === 0)

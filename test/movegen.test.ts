@@ -57,13 +57,19 @@ interface GenCtx {
 // margin): the zero-margin fallback (allowParkourTight) is off unless a test
 // turns it on, or every "this jump is out of reach" assertion would meet the
 // dearer tight edge that is offered in its place.
-function makeGen (world: VoxelWorld, overrides: Record<string, unknown> = {}): GenCtx {
+function makeGen (world: VoxelWorld, overrides: Record<string, unknown> = {}, volumes: CostVolume[] = []): GenCtx {
   const bot = makeFakeBot(world)
   const movements = makeOurMovements(bot, { allowParkourTight: false, ...overrides })
   const lut = lutFor(bot, movements)
   const snap = snapshotFromWorld(world, lut)
+  snap.volume = rasterizeVolumes(snap.meta, volumes)?.data ?? null
   const gen = new MoveGen(snap, movements.toConfig(), null)
   return { gen, snap }
+}
+
+/** One forbidden cell, as a volume list. */
+function forbid (x: number, y: number, z: number): CostVolume[] {
+  return [{ cost: 'forbidden', cells: [{ x, y, z }] }]
 }
 
 /** Same but with sparse entity weights injected before MoveGen construction. */
@@ -622,6 +628,10 @@ describe('MoveGen', () => {
       expect(drop).to.have.length(1)
       expect(drop[0].cost).to.be.closeTo(KNIGHT, 1e-12)
       expect(drop[0].meta).to.equal(META_PARKOUR)
+      // A forbidden flight cell (feet or head) or landing-column cell removes the jump.
+      for (const v of [forbid(1, 4, 0), forbid(1, 5, 0), forbid(2, 3, 1)]) {
+        expect(at(movesOf(makeGen(world, FLAG, v), 0, 4, 0), 2, 1, 1)).to.have.length(0)
+      }
 
       const capped = movesOf(makeGen(world, { ...FLAG, maxDropDown: 2 }), 0, 4, 0)
       expect(at(capped, 2, 1, 1)).to.have.length(0)
@@ -724,6 +734,9 @@ describe('MoveGen', () => {
       const enter = at(moves, -1, 1, -1)
       expect(enter).to.have.length(1)
       expect(enter[0].cost).to.be.closeTo(Math.SQRT2, 1e-9)
+      // A forbidden head cell in the only open corner column closes it.
+      const blocked = makeGen(cornerWorld([1, 2]), FLAG, forbid(0, 2, -1))
+      expect(at(movesOf(blocked, 0, 1, 0), -1, 1, -1)).to.have.length(0)
     })
 
     it('no diagonal hop up into a ladder: its along-wall speed slides off the column (the hop layer verifies those)', () => {
@@ -977,6 +990,11 @@ describe('MoveGen', () => {
       expect(at(movesOf(gen, 0, 3, 1), 1, 4, 0)).to.have.length(1)
       // Flag off: no transfer.
       expect(at(movesOf(makeGen(world), 0, 1, -1), -1, 2, 0)).to.have.length(0)
+      // A forbidden cell in the open corner column, or over the head while climbing out: no transfer.
+      for (const v of [forbid(-1, 3, -1), forbid(-1, 1, -1), forbid(0, 3, -1)]) {
+        expect(at(movesOf(makeGen(world, FLAG, v), 0, 1, -1), -1, 2, 0), JSON.stringify(v)).to.have.length(0)
+      }
+      expect(at(movesOf(makeGen(world, FLAG, forbid(1, 3, -1)), 0, 1, -1), -1, 2, 0)).to.have.length(1)
       // Both corner columns blocked: no way round.
       world.fill(-1, 1, -1, -1, 3, -1, STONE)
       expect(at(movesOf(makeGen(world, FLAG), 0, 1, -1), -1, 2, 0)).to.have.length(0)
@@ -998,6 +1016,10 @@ describe('MoveGen', () => {
       expect(chain[0].meta).to.equal(META_PARKOUR | META_CHAIN | META_RUN)
       expect(chain[0].via).to.equal(ctx.snap.index(3, 1, 0))
       expect(chain[0].cost).to.be.closeTo(3.5 + Math.hypot(5, 2) + 0.5, 1e-12)
+      // The stone is the via: forbidding it removes the chain; prices on stone and landing add once each.
+      expect(at(movesOf(makeGen(world, FLAG, forbid(3, 1, 0)), 0, 1, 0), 8, 0, 2)).to.have.length(0)
+      const paid = makeGen(world, FLAG, [{ cost: 2, cells: [{ x: 3, y: 1, z: 0 }] }, { cost: 4, cells: [{ x: 8, y: 1, z: 2 }] }])
+      expect(at(movesOf(paid, 0, 1, 0), 8, 0, 2)[0].cost).to.equal(chain[0].cost + 6)
       // B itself is a plain parkour landing, and its own expansion cannot reach C.
       expect(at(moves, 3, 1, 0)[0].meta).to.equal(META_PARKOUR)
       expect(at(movesOf(ctx, 3, 1, 0), 8, 0, 2)).to.have.length(0)
@@ -1031,6 +1053,10 @@ describe('MoveGen', () => {
       const bounces = (ms: GenMove[]): GenMove[] => ms.filter(mv => (mv.meta & META_BOUNCE) !== 0)
       const bounce = bounces(at(moves, 2, 2, 0))
       expect(bounce).to.have.length(1)
+      // A forbidden slime stand removes the bounce, not the plain drop-jump.
+      const blocked = movesOf(makeGen(world, FLAG, forbid(1, 0, 0)), 0, 3, 0)
+      expect(bounces(blocked)).to.have.length(0)
+      expect(at(blocked, 2, 2, 0)).to.have.length(1)
       expect(bounce[0].meta).to.equal(META_PARKOUR | META_BOUNCE)
       expect(bounce[0].cost).to.be.closeTo(2 + 1 + 1, 1e-12) // octile(2,0) + |dy| + 1
       expect(bounce[0].via).to.equal(ctx.snap.index(1, 0, 0))
