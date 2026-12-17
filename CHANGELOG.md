@@ -112,6 +112,9 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 - A `goto` whose install throws (a `goal_updated` listener, or a callback of the goal or the profile) rejects and ends
   its goal. Before, the goal and the `goto`'s listeners stayed behind.
 - A goal set from the `onNoPath` hook is no longer failed by the result of the search that called the hook.
+- The wasm core looks entity cells up in a hash table and, like the JS core, uses the weight listed last for a cell.
+  Before, it used the first one, so a take-off ban on a cell that also held an entity was no ban on wasm, and a
+  search with many entity cells was slow (about 15 times slower at 1,000 cells).
 - With `allowParkourExtended`, an open fence gate is no longer floor. Open gates have no collision box, but the
   extended profile kept them as supports, so a path could walk across open gates over a pit and fall. Oak gates did
   this before, and the registry gates would have spread it to every newer wood.
