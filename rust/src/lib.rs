@@ -606,6 +606,9 @@ struct SolverState {
     ent_vals: Vec<i32>,
     ent_shift: u32,
     ent_count: usize,
+    /// One bit per cell holding an entity, so most lookups end at one load; ent_list resets it.
+    ent_bits: Vec<u64>,
+    ent_list: Vec<i32>,
     cfg: Config,
     goal: MultiGoal,
     max_cost: f64,
@@ -745,6 +748,8 @@ impl SolverState {
             ent_vals: Vec::new(),
             ent_shift: 32,
             ent_count: 0,
+            ent_bits: Vec::new(),
+            ent_list: Vec::new(),
             cfg: Config::default(),
             goal: MultiGoal { specs: Vec::new() },
             max_cost: -1.0,
@@ -1362,6 +1367,9 @@ impl SolverState {
         if idx < 0 {
             return 0.0;
         }
+        if (self.ent_bits[(idx >> 6) as usize] >> (idx & 63)) & 1 == 0 {
+            return 0.0;
+        }
         let mask = self.ent_keys.len() - 1;
         let mut h = ent_hash(idx, self.ent_shift);
         loop {
@@ -1377,7 +1385,16 @@ impl SolverState {
     }
 
     /// Build the entity table from (cell, weight) pairs; a repeated cell keeps its last weight.
-    fn ent_build(&mut self, ents: &[i32]) {
+    fn ent_build(&mut self, ents: &[i32], n_cells: usize) {
+        let words = (n_cells + 63) >> 6;
+        if self.ent_bits.len() != words {
+            self.ent_bits = vec![0; words];
+        } else {
+            for &k in self.ent_list.iter() {
+                self.ent_bits[(k >> 6) as usize] = 0;
+            }
+        }
+        self.ent_list.clear();
         let count = ents.len() / 2;
         self.ent_count = count;
         if count == 0 {
@@ -1392,10 +1409,12 @@ impl SolverState {
         let mask = size - 1;
         for i in 0..count {
             let key = ents[i * 2];
-            // A negative cell never matches a lookup.
-            if key < 0 {
+            // A cell outside the box never matches a lookup.
+            if key < 0 || key as usize >= n_cells {
                 continue;
             }
+            self.ent_bits[(key >> 6) as usize] |= 1u64 << (key & 63);
+            self.ent_list.push(key);
             let mut h = ent_hash(key, self.ent_shift);
             while self.ent_keys[h] >= 0 && self.ent_keys[h] != key {
                 h = (h + 1) & mask;
@@ -3925,7 +3944,8 @@ pub unsafe extern "C" fn solve_init(params: *const u8) -> i32 {
 
     if entity_count > 0 {
         let ents = core::slice::from_raw_parts(entity_ptr as *const i32, entity_count * 2);
-        st.ent_build(ents);
+        let n_cells = (st.w * st.h * st.l) as usize;
+        st.ent_build(ents, n_cells);
     } else {
         st.ent_count = 0;
     }
