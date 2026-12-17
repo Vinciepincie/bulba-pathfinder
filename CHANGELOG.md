@@ -56,6 +56,23 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   `computePath` with no `movements` plans with the installed profile, never a running goal's own. A goal object that
   is installed again with another profile counts as a new goal: the earlier `goto` rejects with `GoalChanged`. Two
   `goto` calls without the option still share one goal object as before.
+- Cost volumes: shapes (box, sphere, cylinder, capsule, a list of cells) the planner prices or keeps out of, given
+  on a profile (`movements.costVolumes`), per goal (`goto(goal, { costVolumes })`, a list or a function called before
+  every search of the goal) or per query (`computePath`, `getPathFromTo`). A number is added once per path node in the
+  volume, `'forbidden'` keeps every node and move out (walks, jumps, drops and falls), and `'clear'` frees the cells
+  of earlier volumes, for a passage through a forbidden room. A bot standing in a forbidden volume walks out at its
+  `whenInside` price. Volumes are data, so the search stays on the worker and in wasm, unlike `exclusionAreasStep`.
+  The path shortcut and the corner cut never take a line across a priced or forbidden cell, jump skips and sprint hops
+  are not tried next to one, a back-off before a jump never backs into one, and free motion to an entity is off while
+  the goal has volumes. A replan whose volumes newly forbid cells on the path still being walked stops the walk short
+  of them until the new path arrives. The worker's physics hop search is off while a volume paints a cell in the
+  search's box. A bad list rejects with `InvalidCostVolume` (a `RangeError`, `code` `'invalid_cost_volume'`, with
+  `index` and `id`) before the goal changes; a volume function that throws stops the goal with `PathStopped`, reason
+  `volumes_failed`, and the thrown value as `cause` (in the air, `goto` rejects at once and the goal ends once the bot
+  lands). `setMovements` and `setGoal` throw `InvalidCostVolume` for a profile whose list is bad. Two `goto` calls of
+  one goal object share it only when neither gives `movements` or `costVolumes`. The `onNoPath` dump has the search's
+  `volume` grid. Types `CostVolume`, `CostVolumes`, `CostVolumeShape`, `XYZ` and `InvalidCostVolumeError`. Without
+  volumes nothing changes.
 
 ### Changed
 

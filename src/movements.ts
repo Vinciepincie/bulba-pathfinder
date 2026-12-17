@@ -4,6 +4,7 @@ import type { Bot } from 'mineflayer'
 import prismarineBlockLoader from 'prismarine-block'
 import type { Block } from 'prismarine-block'
 import type { MovementsConfig } from './types.js'
+import type { CostVolume } from './volumes.js'
 import { interactableBlocks as interactableJson } from './interactableBlocks.js'
 import { passableEntities as passableEntitiesJson } from './passableEntities.js'
 import { handOpenableKind } from './doorTypes.js'
@@ -180,6 +181,9 @@ export class Movements {
   exclusionAreasStep: ExclusionArea[]
   exclusionAreasBreak: ExclusionArea[]
   exclusionAreasPlace: ExclusionArea[]
+  /** Cost volumes of every search with this profile, painted before a goal's own (default []). Plain data, so the
+   * search stays on the worker and in wasm: prefer them to exclusionAreasStep. */
+  costVolumes: CostVolume[]
 
   maxDropDown: number
   infiniteLiquidDropdownDistance: boolean
@@ -309,6 +313,7 @@ export class Movements {
     this.exclusionAreasStep = []
     this.exclusionAreasBreak = []
     this.exclusionAreasPlace = []
+    this.costVolumes = []
 
     this.maxDropDown = 4
     this.infiniteLiquidDropdownDistance = true

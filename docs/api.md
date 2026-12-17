@@ -3,6 +3,7 @@
 - [Loading the plugin](#loading-the-plugin)
 - [bot.pathfinder](#botpathfinder): [properties](#properties), [methods](#methods), [errors](#errors), [events](#events)
 - [Movements](#movements)
+- [Cost volumes](#cost-volumes)
 - [Goals](#goals)
 - [Actions](#actions)
 - [Interrupts](#interrupts)
@@ -36,7 +37,8 @@ bot.loadPlugin(createPathfinder({ useWorkerThreads: true }))
   block boundary. 1.21 servers reject the next move from there and teleport the bot back
   ([mineflayer#3911](https://github.com/PrismarineJS/mineflayer/issues/3911)).
 - `logger` (default `console`): where warnings go. Any object with `warn(message)`.
-- `onNoPath(dump)`: called with the planner's inputs when a goal has no path, for offline debugging.
+- `onNoPath(dump)`: called with the planner's inputs when a goal has no path, for offline debugging. With cost volumes
+  the dump also has the search's grid (`volume`, 2 bytes per snapshot cell) and its `volumeKey`.
 - `routeHosting` (default `false`): allow [`followRoute`](#botpathfinderfollowroutehost-options). It needs
   `hitboxPrecisionFix: false` and `useWorkerThreads: false`; with either left on, loading the plugin throws before it
   changes anything. Left off, the pathfinder walks, pauses and stops exactly as without route hosting, and
@@ -174,6 +176,12 @@ also ends the goal. If the bot is in the air at that moment, the goal ends once 
   kind, when another goal replaces it, and after a failed goal's landing. `setMovements` during such a goal changes
   only the default. The profile is used by reference, so do not change its fields while the goal runs. A profile made
   for another bot rejects with `InvalidMovements`.
+- `costVolumes`: [cost volumes](#cost-volumes) of this goal, painted after the profile's. A list is checked and copied
+  when `goto` is called, so a bad one rejects with `InvalidCostVolume` before the goal changes, and later edits to it
+  change nothing. A function is called before every search of the goal (each replan too) and may return a new list
+  each time. If it throws or returns anything but a valid array, the goal stops: `goto` rejects with `PathStopped`,
+  reason `volumes_failed`, and `err.cause` is what it threw (or the `InvalidCostVolume`). In the air, `goto` rejects at
+  once and the goal ends once the bot lands, with no further search.
 
 #### bot.pathfinder.setGoal(goal, [dynamic])
 
@@ -215,11 +223,12 @@ route once they move or expire. Otherwise a route may exist. The same flags are 
 - `timeout`: search budget in ms. Default: `thinkTimeout`.
 - `searchRadius`: default `searchRadius`.
 - `signal`: cancels the search.
+- `costVolumes`: [cost volumes](#cost-volumes) of this search, painted after the profile's.
 
 #### bot.pathfinder.getPathTo(movements, goal, [timeout]), bot.pathfinder.getPathFromTo(movements, startPos, goal, [options])
 
 The mineflayer-pathfinder ways to plan without moving. They search on the main thread and block it. Prefer
-`computePath`.
+`computePath`. `getPathFromTo` takes `costVolumes` in its options, as `computePath` does.
 
 #### bot.pathfinder.dig(target, [options])
 
@@ -368,10 +377,11 @@ hand is not compared.
 |---|---|
 | `NoPath` | No route through the world the bot has loaded. Chunks it has not received count as blocked. `err.boundaryLimited`, `err.unloadedLimited` and `err.radiusLimited` are the final search's flags (see [`computePath`](#botpathfindercomputepathgoal-options)): all false means the goal is unreachable with this profile and with the entities and failed take-offs in the way at that moment. `err.result` is that search's result, with the partial path toward the closest point. |
 | `Timeout` | No path was found within `thinkTimeout`. |
-| `GoalChanged` | Another goal replaced this one, or `setGoal(null)` cleared it. A replacing goal stays. The same goal object installed again counts as another goal when either install gave `movements`. |
+| `GoalChanged` | Another goal replaced this one, or `setGoal(null)` cleared it. A replacing goal stays. The same goal object installed again counts as another goal when either install gave `movements` or `costVolumes`. |
 | `PathStopped` | The goal was stopped. `err.reason` says why. |
 | `AbortError` | The `signal` fired with no `Error` as its reason. With one, `goto` rejects with that error, so `AbortSignal.timeout()` gives a `TimeoutError`. |
 | `InvalidMovements` | The `movements` option is not a `Movements` of this bot. A `TypeError` with `err.code` `'invalid_movements'`, raised before the goal changes. |
+| `InvalidCostVolume` | `costVolumes` is not an array, or a volume in it (the option or the profile's) has no shape or several, a cost that is negative or not finite, a radius or height of 0 or less, or a box whose `max` is below its `min`. A `RangeError` with `err.code` `'invalid_cost_volume'`, `err.index` (its place in its list) and `err.id`, raised before the goal changes. `computePath` rejects with it too, and `setMovements` and `setGoal` throw it for a profile whose list is bad. |
 
 `PathStopped` reasons, also passed to the `path_stop` event:
 
@@ -383,6 +393,7 @@ hand is not compared.
 | `disconnected` | The connection ended |
 | `disposed` | `dispose()` |
 | `unsupported` | The `Movements` cannot be planned with |
+| `volumes_failed` | A `costVolumes` function threw or returned a bad list, or the profile's list is bad. `err.cause` is what was thrown. |
 
 `path_stop` has three more: `aborted` (a `goto` signal), and `no_path` and `timeout` (a `goto` that failed with
 `NoPath` or `Timeout`). The same outcome is spelled `NoPath` as an error name, `noPath` as a `computePath` status, and
@@ -453,7 +464,8 @@ Set the movement flags of a preset, and return the `Movements`. Other settings a
 | `clutchCost` | `3` | Cost of a clutch drop on top of its height, for the stop to take the water back. |
 | `blocksToAvoid` | fire, cobweb, lava | A `Set` of block ids a path never enters. |
 | `blocksCantBreak` | chest and unbreakable blocks | A `Set` of block ids a digging path leaves alone. |
-| `exclusionAreasStep`, `exclusionAreasBreak` | `[]` | Functions from a block to an extra cost for stepping on it or breaking it. A break cost of `100` or more forbids the break. `exclusionAreasStep` makes the search run on the main thread, and so does `exclusionAreasBreak` when `canDig` is on. |
+| `costVolumes` | `[]` | [Cost volumes](#cost-volumes) of every search with this profile, painted before a goal's own. |
+| `exclusionAreasStep`, `exclusionAreasBreak` | `[]` | Functions from a block to an extra cost for stepping on it or breaking it. A break cost of `100` or more forbids the break. `exclusionAreasStep` makes the search run on the main thread, and so does `exclusionAreasBreak` when `canDig` is on. To price or keep out of places, use `costVolumes` instead. |
 | `useBubbleColumns` | `false` | Ride bubble columns up and down. |
 | `parkourSafetyMargin` | `0.1` | Blocks of jump reach held back for timing and lag. |
 | `digCost`, `liquidCost`, `entityCost` | `1` | Extra cost of digging, swimming and walking through entities. |
@@ -465,6 +477,69 @@ The flags behind the `parkour` preset, all off by default: `allowParkourExtended
 `allowParkourPhysics`, `allowSprintHop`, `allowLowCeilingHop`, `allowRunUp`, `allowLandingRetire`, `allowHopIntoJump`,
 `allowStrafe`. `allowParkourTight` (on) offers frame-perfect jumps at a higher cost. Each is described in
 [src/movements.ts](../src/movements.ts).
+
+## Cost volumes
+
+A cost volume is a shape the planner prices or keeps out of. Give them on a profile (`movements.costVolumes`), per
+goal (`goto(goal, { costVolumes })`) or per query (`computePath(goal, { costVolumes })`, `getPathFromTo`). They are
+plain data, so the search stays on the worker and in wasm. Use them instead of `exclusionAreasStep`, whose callback
+moves every search to the main thread.
+
+```js
+await bot.pathfinder.goto(new goals.GoalBlock(40, 64, 12), {
+  costVolumes: [
+    { cost: 'forbidden', box: { min: { x: 10, y: 60, z: 0 }, max: { x: 20, y: 70, z: 8 } }, id: 'base' },
+    { cost: 'clear', box: { min: { x: 14, y: 64, z: 0 }, max: { x: 15, y: 65, z: 8 } } },
+    { cost: 8, sphere: { center: zombie.position, radius: 4 } }
+  ]
+})
+```
+
+Each volume has a `cost`, one shape, and optionally `whenInside` and an `id` (reported by `InvalidCostVolume`):
+
+| Shape | Cells |
+|---|---|
+| `box: { min, max }` | Every cell from `min` to `max`, both included. Coordinates are floored. |
+| `sphere: { center, radius }` | Cells whose centre (x + 0.5, y + 0.5, z + 0.5) lies within `radius`. |
+| `cylinder: { base, radius, height }` | Upright: cells whose centre lies within `radius` horizontally and that overlap `base.y` to `base.y + height`. |
+| `capsule: { from, to, radius }` | A sphere swept from `from` to `to`, such as a mob's predicted track (same centre rule). |
+| `cells: [{ x, y, z }, ...]` | These cells (floored). |
+
+- A number from 0 to 255.99 is added once for every path node whose feet or head cell is inside, the larger of the two
+  when both are. A plain step costs about 1, so `cost: 4` makes a cell worth a detour of about four steps. Costs and
+  `whenInside` are kept in steps of 1/256, rounded to the nearest: `0.01` costs 3/256, and a cost under 1/512 is 0.
+  A list that paints only zeros counts as no volumes for the search and the executor's gates; free motion stays off
+  while the goal has any volume.
+- `'forbidden'` keeps every node and every move out: no node stands there, and no walk, jump, drop or fall passes
+  through it. A goal inside one has no path, so leave the goal's own room out or carve it free.
+- `'clear'` frees the cells of volumes listed before it, forbidden ones included: a door or a passage through a
+  forbidden room.
+- Volumes are painted in order: the profile's, then the goal's. Costs add up and stop at 255.99. A forbidden cell stays
+  forbidden whatever cost comes later, until a `'clear'` frees it.
+- A forbidden volume that holds the start of a search (the bot's feet or head cell) costs `whenInside` per node for that
+  search instead (default `100`), so a bot standing in one can always walk out.
+
+The walk keeps to the planned cells near volumes too: the path shortcut (`enablePathShortcut`) and the corner cut never
+take a line that touches a priced or forbidden cell (nor does a new path's start skip to a node across one), the
+executor's jump skips and sprint hops are not tried next to one (a hop's head rises about 3.05 blocks over its feet),
+a back-off before a jump never backs into a volume cell the body does not touch at its last node, and free motion to
+an entity (`allowFreeMotion`) is off while the goal has volumes. When a replan's volumes newly forbid cells that the
+path still being walked goes through (a function returned a new list), the walk stops short of them until the new
+path arrives (it checks feet to two above, a jump's headroom); a flight already under way still lands, and a goal
+whose volume function failed in the air is not reached on the way down. A sprint hop refused next to a volume leaves
+the step to the plain jump gates. The volumes take 2 bytes per snapshot cell and are painted on the main thread in
+well under a millisecond for rooms and spheres.
+
+Limits:
+
+- Pad forbidden volumes by one cell. The planner checks the cells a body stands and moves in, not every edge of its
+  hitbox: a diagonal step can brush a forbidden corner cell by up to 0.3 blocks, and a vanilla jump's head rises about
+  0.05 blocks into the third cell above its feet (more from a fence top).
+- The worker's search for physics-checked hops (`allowParkourPhysics`, part of the `parkour` preset) is off while a
+  volume paints a non-zero cell in the search's box, since those flights are not checked against the volumes. Planner
+  jumps are still searched and checked.
+- The fall recovery and the wedge escape (a nudge back when the body is stuck) do not look at the volumes.
+- A cost is a price, not a ban: even `100` or `255` can be paid when the detour is longer. Use `'forbidden'` to ban.
 
 ## Goals
 
@@ -795,9 +870,9 @@ not eat.
 ## Where the search runs
 
 The search runs on the worker thread unless it has to call your code, which the worker cannot. It runs on the main
-thread, in `tickTimeout` slices, for a custom `Goal` subclass, with `exclusionAreasStep`, with `canDig` and
-`exclusionAreasBreak` together, with `useWorkerThreads: false`, or after the worker has failed. That search finds fewer
-parkour routes: the physics-checked jumps are only searched for on the worker.
+thread, in `tickTimeout` slices, for a custom `Goal` subclass, with `exclusionAreasStep` (cost volumes do not need
+it), with `canDig` and `exclusionAreasBreak` together, with `useWorkerThreads: false`, or after the worker has failed.
+That search finds fewer parkour routes: the physics-checked jumps are only searched for on the worker.
 
 Taking the snapshot of the world always happens on the main thread. Its size is bounded by `maxSnapshotCells`.
 

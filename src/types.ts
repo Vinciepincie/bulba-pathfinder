@@ -228,6 +228,9 @@ export interface GotoOptions {
    * (`setMovements`) is left alone and drives again once the goal ends. A profile of another bot rejects with
    * `InvalidMovements`. */
   movements?: import('./movements.js').Movements
+  /** Cost volumes of this goal, painted after the profile's. A function is called before every search of the goal; a
+   * throw stops the goal (`PathStopped`, reason `volumes_failed`). An invalid list rejects with `InvalidCostVolume`. */
+  costVolumes?: import('./volumes.js').CostVolumes | (() => import('./volumes.js').CostVolumes)
 }
 
 /** Options for `bot.pathfinder.computePath(goal, options)`. */
@@ -242,6 +245,8 @@ export interface ComputePathOptions {
   searchRadius?: number
   /** Cancel the search. The promise rejects with the signal's reason. */
   signal?: AbortSignal
+  /** Cost volumes of this search, painted after the profile's. An invalid list rejects with `InvalidCostVolume`. */
+  costVolumes?: import('./volumes.js').CostVolumes
 }
 
 /** Serializable solver inputs passed to PathfinderOptions.onNoPath. */
@@ -255,6 +260,9 @@ export interface NoPathDump {
   /** The solve's movements profile (Movements.toConfig()). */
   cfg: MovementsConfig
   visitedNodes: number
+  /** The search's cost-volume grid (Snapshot.volume) and its key; absent when it had no volumes. */
+  volume?: Uint16Array
+  volumeKey?: string
 }
 
 /** The sprint/jump decision surface the executor consumes. */
