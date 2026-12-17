@@ -3,10 +3,9 @@ import type { Goal } from './goals.js'
 import type { Movements } from './movements.js'
 import type { Move } from './move.js'
 import type { InvalidMovementsError } from './api.js'
+import type { CostVolume, CostVolumes } from './volumes.js'
 
-// Placeholders until cost volumes (U1) and the path check (U3) land; those units narrow them.
-type CostVolumeLike = object
-type CostVolumesLike = ReadonlyArray<CostVolumeLike>
+// Placeholder until the path check (U3) lands; that unit narrows it.
 type PathCheckLike = (path: ReadonlyArray<Readonly<Move>>, info: never) => unknown
 
 /** Replans a path check may ask for before the goal fails. */
@@ -19,12 +18,12 @@ export interface GoalPlan {
   /** The goal's own profile; undefined drives with the installed default. */
   readonly movements?: Movements
   /** Per-goal cost volumes, painted after the profile's. */
-  readonly costVolumes?: CostVolumesLike | (() => CostVolumesLike)
+  readonly costVolumes?: CostVolumes | (() => CostVolumes)
   /** Sees every path before the bot walks it. */
   readonly check?: PathCheckLike
   readonly maxPathReplans: number
   /** Volumes the check's replans added, in order. */
-  avoid: CostVolumeLike[]
+  avoid: CostVolume[]
   /** Replans with `avoid` so far. */
   rounds: number
   /** A `keep` verdict: the goal ends at this node. */
