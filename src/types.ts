@@ -275,7 +275,8 @@ export interface ReachableOptions {
 
 /** One target's answer, in the order the targets were given. */
 export interface ReachTarget {
-  /** reached: a path exists. unreachable: proven none with this profile now. unknown: the search could not tell. */
+  /** reached: a path exists. unreachable: proven none with this profile and volumes now. unknown: the search could not
+   * tell. */
   state: 'reached' | 'unreachable' | 'unknown'
   /** Path cost to the target (reached only). Exact with `exact`, else the cost of the path the search found. */
   cost?: number

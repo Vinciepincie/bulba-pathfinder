@@ -208,7 +208,8 @@ default drives once it ends.
 Search again for the running goal, for example when something the goal's `costVolumes` function or `checkPath` reads
 has changed. The bot walks the old path meanwhile (with `keepPathDuringRecompute`); if it had a path, it emits
 `path_reset` with `'replan'`. With `{ hold: true }` it drops the old path at once, lets go of the controls and waits
-for the new one instead, free motion to an entity (`allowFreeMotion`) included; a bot in the air still lands. With no
+for the new one instead, free motion to an entity (`allowFreeMotion`) included; a bot in the air still lands. Free
+motion walks no path, so without `hold` the search runs once free motion ends, as after any other path reset. With no
 goal it does nothing. While a route is open it throws `RouteRefused`.
 
 #### bot.pathfinder.stop()
@@ -228,10 +229,13 @@ Three flags say what the search could not see, all from its final attempt (after
 - `unloadedLimited`: it touched a chunk next to an unloaded one, whose cells count as blocked.
 - `radiusLimited`: `searchRadius` pruned moves.
 
-When all three are false, the search covered everything reachable from the start with this profile, so the goal is
-unreachable at that moment. Players, mobs and other entities in the way count as walls (with `allowEntityDetection`,
-the default), and so does a jump take-off the bot failed in the last two minutes, so such a `noPath` can turn into a
-route once they move or expire. Otherwise a route may exist. The same flags are on `path_update` results.
+When the status is `'noPath'` and all three are false, the search covered everything reachable from the start with this
+profile, so the goal is unreachable at that moment. All three are also false on a success and can be on a timeout,
+which prove nothing. Players, mobs and other entities in the way count as walls (with `allowEntityDetection`, the
+default), and so does a jump take-off the bot failed in the last two minutes, so such a `noPath` can turn into a route
+once they move or expire. Forbidden [cost volumes](#cost-volumes) of the search count as walls too: the profile's, the
+query's, and for `goto` the goal's own and its check's avoids. Otherwise a route may exist. The same flags are on
+`path_update` results.
 
 - `from`: where the path starts. Default: the bot's position.
 - `movements`: the `Movements` to plan with. Default: the installed one (`movements`), never a running goal's own.
@@ -248,8 +252,8 @@ array of goals or positions; a position stands for `GoalBlock` of its cell. Retu
 - `targets`: one answer per target, in input order, with `state`:
   - `'reached'`: a path exists. `cost` is its cost and `end` the cell where the target was met.
   - `'unreachable'`: no path with this profile at that moment. This is a proof: the search hit no box edge, no
-    unloaded chunk and no cost limit. As with `computePath`, entities in the way and take-offs failed in the last two
-    minutes count as walls.
+    unloaded chunk and no cost limit. As with `computePath`, entities in the way, take-offs failed in the last two
+    minutes and forbidden cost volumes (the profile's and the query's) count as walls.
   - `'unknown'`: the search could not tell. `why` is `'timeout'`, `'outside'` (the target lies outside the box, or
     the block an inverted raycast goal looks for does),
     `'boundary'`, `'unloaded'` or `'cost'` (`maxCost` cut paths short).
@@ -280,8 +284,8 @@ slices of `tickTimeout`.
 An empty list resolves at once without a search. It rejects with `InvalidReachability` (a `RangeError`) for a target
 that is no goal or position or has a coordinate that is not a finite number (`code` `'invalid_target'`, `index`),
 more than 4,096 goals counting each goal inside a `GoalCompositeAny`, `GoalCompositeAll` or `GoalInvert`
-(`'invalid_target'`), or a `maxCost` that is not a finite number of at least 0
-(`'invalid_max_cost'`); with `InvalidCostVolume` for a bad volume; and with `RouteRefused` while a route is open.
+(`'invalid_target'`), a `maxCost` that is not a finite number of at least 0 (`'invalid_max_cost'`), or a `from`
+with a coordinate that is not a finite number (`'invalid_from'`); with `InvalidCostVolume` for a bad volume; and with `RouteRefused` while a route is open.
 
 #### bot.pathfinder.getPathTo(movements, goal, [timeout]), bot.pathfinder.getPathFromTo(movements, startPos, goal, [options])
 
@@ -433,7 +437,7 @@ hand is not compared.
 
 | `err.name` | Meaning |
 |---|---|
-| `NoPath` | No route through the world the bot has loaded. Chunks it has not received count as blocked. `err.boundaryLimited`, `err.unloadedLimited` and `err.radiusLimited` are the final search's flags (see [`computePath`](#botpathfindercomputepathgoal-options)): all false means the goal is unreachable with this profile and with the entities and failed take-offs in the way at that moment. `err.result` is that search's result, with the partial path toward the closest point. |
+| `NoPath` | No route through the world the bot has loaded. Chunks it has not received count as blocked. `err.boundaryLimited`, `err.unloadedLimited` and `err.radiusLimited` are the final search's flags (see [`computePath`](#botpathfindercomputepathgoal-options)): all false means the goal is unreachable with this profile and with the entities, failed take-offs and forbidden cost volumes (the profile's, the goal's and its check's avoids) in the way at that moment. `err.result` is that search's result, with the partial path toward the closest point. |
 | `Timeout` | No path was found within `thinkTimeout`. |
 | `GoalChanged` | Another goal replaced this one, or `setGoal(null)` cleared it. A replacing goal stays. The same goal object installed again counts as another goal when either install gave `movements`, `costVolumes` or `checkPath`. |
 | `PathStopped` | The goal was stopped. `err.reason` says why. |
@@ -571,7 +575,8 @@ Each volume has a `cost`, one shape, and optionally `whenInside` and an `id` (re
   A list that paints only zeros counts as no volumes for the search and the executor's gates; free motion stays off
   while the goal has any volume.
 - `'forbidden'` keeps every node and every move out: no node stands there, and no walk, jump, drop or fall passes
-  through it. A goal inside one has no path, so leave the goal's own room out or carve it free.
+  through it. A node on a block lower than a full one (a bottom slab, soul sand, farmland) stands with its feet in
+  that block's cell, so a forbidden cell there keeps the node out too. A goal inside one has no path, so leave the goal's own room out or carve it free.
 - `'clear'` frees the cells of volumes listed before it, forbidden ones included: a door or a passage through a
   forbidden room.
 - Volumes are painted in order: the profile's (a goal's own `movements` when it gives one, else the installed
@@ -588,7 +593,9 @@ a back-off before a jump never backs into a volume cell the body does not touch 
 an entity (`allowFreeMotion`) is off while the goal has volumes. When a replan's volumes newly forbid cells that the
 path still being walked goes through (a function returned a new list), the walk stops short of them until the new
 path arrives (it checks feet to two above, a jump's headroom); a flight already under way still lands, and a goal
-whose volume function failed in the air is not reached on the way down. A sprint hop refused next to a volume leaves
+whose volume function failed in the air is not reached on the way down. A path cut short this way ends the goal only
+where the goal itself holds. A path that arrives after the body was moved (a server correction) across a forbidden
+cell from it is dropped, and the goal searches again from where the body is. A sprint hop refused next to a volume leaves
 the step to the plain jump gates. The volumes take 2 bytes per snapshot cell and are painted on the main thread in
 well under a millisecond for rooms and spheres.
 

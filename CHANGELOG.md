@@ -41,9 +41,9 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   Changed and Fixed, which apply to every instance.
 - Honest no-path results. `computePath` results and `path_update` results carry `boundaryLimited` (the search reached
   the edge of its box), `unloadedLimited` (it touched a chunk next to an unloaded one) and `radiusLimited`
-  (`searchRadius` pruned moves), all from the final attempt after any larger boxes. With all three false the goal is
-  unreachable with that profile at that moment: entities in the way and take-offs failed in the last two minutes count
-  as walls, so it can become reachable later. The `NoPath` error of `goto` carries the same three flags and
+  (`searchRadius` pruned moves), all from the final attempt after any larger boxes. With a `noPath` status and all three
+  false the goal is unreachable with that profile at that moment: entities in the way, take-offs failed in the last
+  two minutes and forbidden cost volumes of the search count as walls, so it can become reachable later. The `NoPath` error of `goto` carries the same three flags and
   `result`, the final search's result with its partial path. Type `NoPathError`.
 - A movement profile per goal: `goto(goal, { movements })` plans and walks that goal with its own `Movements`, through
   replans, execution and fall recovery, and leaves the installed profile alone. The installed one drives again when
@@ -95,13 +95,13 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   `path_reset` says `'replan'` when a path was dropped. Refused with `RouteRefused` while a route is open.
 - `bot.pathfinder.reachable(targets, options)`: one snapshot and one search answer for many goals or positions. Each
   target comes back `'reached'` (with `cost` and the `end` cell), `'unreachable'` (a proof for that profile at that
-  moment: no box edge, unloaded chunk or cost limit in the way) or `'unknown'` with `why` (`'timeout'`, `'outside'`,
+  moment: no box edge, unloaded chunk or cost limit in the way; forbidden cost volumes count as walls) or `'unknown'` with `why` (`'timeout'`, `'outside'`,
   `'boundary'`, `'unloaded'`, `'cost'`). The default search goes to the nearest open target first; `exact: true`
   runs Dijkstra for the cheapest costs. Options `from`, `movements` (default the installed profile), `costVolumes`,
   `timeout` (snapshot build included), `maxCost` and `signal`. The box covers the start and all targets and never
   grows; no paths are returned and physics hops are not searched. Coordinate goals run on the worker's wasm core
   (new exports `reach_init`, `reach_run`, `reach_finalize`; the solve path is unchanged). Bad input rejects with
-  `InvalidReachability` (`invalid_target`, `invalid_max_cost`), and a bad volume list with `InvalidCostVolume`. Types `ReachableOptions`, `ReachableResult`,
+  `InvalidReachability` (`invalid_target`, `invalid_max_cost`, `invalid_from` for a start that is not finite), and a bad volume list with `InvalidCostVolume`. Types `ReachableOptions`, `ReachableResult`,
   `ReachTarget`, `InvalidReachabilityError`.
 
 ### Changed
@@ -159,6 +159,8 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 - A `goto` whose install throws (a `goal_updated` listener, or a callback of the goal or the profile) rejects and ends
   its goal. Before, the goal and the `goto`'s listeners stayed behind.
 - A goal set from the `onNoPath` hook is no longer failed by the result of the search that called the hook.
+- With a start that is not a finite number, `computePath` rejects and `getPathFromTo` throws a `RangeError`. Before,
+  the snapshot box never fitted and the call hung the main thread.
 - The wasm core looks entity cells up in a hash table and, like the JS core, uses the weight listed last for a cell.
   Before, it used the first one, so a take-off ban on a cell that also held an entity was no ban on wasm, and a
   search with many entity cells was slow (about 15 times slower at 1,000 cells).

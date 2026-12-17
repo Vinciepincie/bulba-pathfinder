@@ -94,7 +94,8 @@ export interface ComputedPathResult {
   boundaryLimited: boolean
   /** The search touched a chunk next to an unloaded column, whose cells count as blocked. */
   unloadedLimited: boolean
-  /** Moves were pruned by `searchRadius`. All three false: unreachable now (entities and take-off bans count as walls). */
+  /** Moves were pruned by `searchRadius`. All three false on a noPath: unreachable now (entities, take-off bans and
+   * forbidden cost volumes count as walls). */
   radiusLimited: boolean
 }
 
