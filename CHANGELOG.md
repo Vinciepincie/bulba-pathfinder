@@ -57,8 +57,11 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
   `computePath` and `reachable` with no `movements` plan with the installed profile, never a running goal's own. A goal object that
   is installed again with another profile counts as a new goal: the earlier `goto` rejects with `GoalChanged`. Two
   `goto` calls without the option still share one goal object as before. `goto` still installs its goal through
-  `bot.pathfinder.setGoal`, so a wrapper of it sees every goal; the goal's own options go with it only when the
-  original `setGoal` installs that same goal during the call.
+  `bot.pathfinder.setGoal`, so a wrapper of it sees every goal; the goal's own options go with it when the original
+  `setGoal` installs that same goal object while the `goto` is pending, also when a wrapper calls through later.
+  Through a wrapper, a stop pending for the old goal and flushed by the install no longer rejects the new `goto`, a
+  `goto` aborted inside the wrapper stops the goal the wrapper then installs, and a wrapper that throws after calling
+  through stops the goal.
 - Cost volumes: shapes (box, sphere, cylinder, capsule, a list of cells) the planner prices or keeps out of, given
   on a profile (`movements.costVolumes`), per goal (`goto(goal, { costVolumes })`, a list or a function called before
   every search of the goal) or per query (`computePath`, `reachable`, `getPathFromTo`). A number is added once per path node in the

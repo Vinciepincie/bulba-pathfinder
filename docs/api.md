@@ -198,9 +198,15 @@ A goal set this way stays set after a failed search, and the bot walks the parti
 long trip that is useful: the goal is planned again as new chunks arrive.
 
 `goto` installs its goal through this property too, so code that wraps or replaces `bot.pathfinder.setGoal` sees every
-`goto`'s goal. A `goto`'s own `movements`, `costVolumes` and `checkPath` go with its goal only when the original
-`setGoal` installs that same goal object during the call; another goal (or a later call) gets none of them, and a
-wrapper that never calls through leaves the `goto` waiting until a goal is set or its signal aborts.
+`goto`'s goal. A `goto`'s own `movements`, `costVolumes` and `checkPath` go with its goal when the original
+`setGoal` installs that same goal object while the `goto` is still pending, also when a wrapper calls through later
+(the latest pending `goto` of that object, once). Another goal gets none of them, nor does a `setGoal` from a
+`goal_updated` listener or one after the `goto` has settled: that is an ordinary goal with the installed profile.
+A wrapper that never calls through installs nothing, and the `goto` settles as before on the events of whatever
+goal runs: its arrival, no path, timeout or `stop()`, a goal change, or the `goto`'s signal. Three cases differ from
+before: a stop still pending for the old goal, flushed by this goal's install, does not reject this `goto`; a
+`goto` aborted inside the wrapper, which then calls through, stops the goal it installs; and a wrapper that throws
+after calling through rejects the `goto` and stops its goal.
 
 #### bot.pathfinder.setMovements(movements)
 
@@ -236,10 +242,12 @@ Three flags say what the search could not see, all from its final attempt (after
 
 When the status is `'noPath'` and all three are false, the search covered everything reachable from the start with this
 profile, so the goal is unreachable at that moment. All three are also false on a success and can be on a timeout,
-which prove nothing. Entities are a price, not a wall: with `allowEntityDetection` (the default) each player, mob or
-other entity in a cell adds `entityCost` to a move through it (100 times that for `entitiesToAvoid`), and a jump
-take-off the bot failed in the last two minutes adds 200 times `entityCost`. A move is refused only where such a price
-pushes a cell past 100, and a few moves are refused at an entity's cell (pillaring up into it, digging under it). So
+which prove nothing. Entities are a price, not a wall: with `allowEntityDetection` (the default) each entity
+other than the `passableEntities` weighs 1 in every cell its box touches (100 for `entitiesToAvoid`), the landing
+cell of a jump the bot failed in the last two minutes weighs 200, and a move pays `entityCost` times the weight of
+each cell it passes. Most moves are refused once their cost so far passes 100, so a price can still refuse one: two
+cells at `entityCost` 50 do. A few moves are refused outright at an entity: climbing up from a cell it is in,
+digging a block it stands on (with `dontMineUnderFallingBlock`), and a jump up that must break a block under it. So
 such a `noPath` is a proof only for the entities, their costs and the failed take-offs of that moment, and can turn
 into a route once they move or expire. Forbidden [cost volumes](#cost-volumes) of the search are walls: the profile's,
 the query's, and for `goto` the goal's own and its check's avoids. Otherwise a route may exist. The same flags are on

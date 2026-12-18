@@ -171,7 +171,7 @@ describe('goto through a wrapped pf.setGoal', function () {
     expect((await drive(bot, going))?.name).to.equal('GoalChanged')
   })
 
-  it('a wrapper that swallows a scoped goto leaves no plan active; a later plain setGoal of that goal ends it', async () => {
+  it('a wrapper that swallows a scoped goto leaves no plan active; installing that goal later takes the plan', async () => {
     const { bot, pf, base, original } = setup()
     wrapSetGoal(pf, () => {})
     const own = profile(bot, { allowSprinting: false })
@@ -180,19 +180,141 @@ describe('goto through a wrapped pf.setGoal', function () {
     const before = counts(bot)
     const going = pf.goto(goal, { movements: own, costVolumes: [forbid(5, 0, 0)], checkPath: () => { checked++; return { action: 'accept' } } })
     expect(await pendingAfter(bot, going, 30)).to.equal(true)
-    expect(pf.goal).to.equal(null)
-    expect(pf.activeMovements).to.equal(base)
-    // The same goal object, installed plain, is not the scoped goto's goal.
+    expect(pf.goal === null).to.equal(true)
+    expect(pf.activeMovements === base).to.equal(true)
+    // The pending goto's goal object, installed later, is the goto's call let through late.
     original(goal)
-    expect(pf.activeMovements).to.equal(base)
-    expect((await drive(bot, going))?.name).to.equal('GoalChanged')
+    expect(pf.activeMovements === own).to.equal(true)
+    expect(await drive(bot, going)).to.equal(null)
+    expect(checked).to.be.greaterThan(0)
     expect(counts(bot)).to.deep.equal(before)
-    for (let i = 0; i < 600 && pf.goal !== null; i++) {
-      bot.tick()
-      await new Promise(resolve => setTimeout(resolve, 1))
+    expect(pf.activeMovements === base).to.equal(true)
+  })
+
+  it('a wrapper that calls through in a microtask keeps the goto\'s forbidden volumes', async () => {
+    const { bot, pf } = setup()
+    wrapSetGoal(pf, (g, original, d) => queueMicrotask(() => original(g, d)))
+    const wall: CostVolume = { cost: 'forbidden', box: { min: { x: 4, y: 0, z: -3 }, max: { x: 5, y: 2, z: 4 } } }
+    let inWall = false
+    let detour = 0
+    const going = pf.goto(new GoalBlock(8, 0, 0), { costVolumes: [wall] })
+    expect(await drive(bot, going, () => {
+      const p = bot.entity.position
+      // Past a corner the body can lean about 0.37 into a forbidden cell: only the wall's core counts.
+      if (p.x > 4.4 && p.x < 4.6 && p.z > -2 && p.z < 3) inWall = true
+      detour = Math.max(detour, Math.abs(p.z - 0.5))
+    })).to.equal(null)
+    expect(inWall).to.equal(false)
+    expect(detour).to.be.greaterThan(3)
+    expect(bot.entity.position.distanceTo(new Vec3(8.5, 0, 0.5))).to.be.lessThan(0.5)
+  })
+
+  it('a wrapper that calls through after the goto settled installs an ordinary goal', async () => {
+    const { bot, pf, base, original } = setup()
+    const later: Array<() => void> = []
+    wrapSetGoal(pf, (g, o, d) => later.push(() => o(g, d)))
+    const controller = new AbortController()
+    const goal = new GoalBlock(9, 0, 0)
+    const going = pf.goto(goal, { movements: profile(bot, { allowSprinting: false }), signal: controller.signal })
+    controller.abort()
+    expect((await drive(bot, going))?.name).to.equal('AbortError')
+    later[0]()
+    expect(pf.goal === goal).to.equal(true)
+    expect(pf.activeMovements === base).to.equal(true)
+    original(null)
+  })
+
+  it('a wrapper that aborts the goto and then calls through: the abort stops the goal it installs', async () => {
+    for (const scoped of [false, true]) {
+      const { bot, pf, base } = setup()
+      const controller = new AbortController()
+      wrapSetGoal(pf, (g, original, d) => { controller.abort(); original(g, d) })
+      const before = counts(bot)
+      const start = bot.entity.position.clone()
+      const options = scoped ? { signal: controller.signal, costVolumes: [forbid(5, 0, 0)] } : { signal: controller.signal }
+      const going = pf.goto(new GoalBlock(9, 0, 0), options)
+      expect(pf.goal === null).to.equal(true)
+      expect(pf.activeMovements === base).to.equal(true)
+      expect((await drive(bot, going))?.name).to.equal('AbortError')
+      for (let i = 0; i < 40; i++) bot.tick()
+      expect(bot.entity.position.distanceTo(start)).to.be.lessThan(0.01)
+      expect(counts(bot)).to.deep.equal(before)
     }
-    expect(checked).to.equal(0)
-    expect(pf.goal).to.equal(null)
+  })
+
+  it('a wrapper that stops the old goal and then calls through: that stop is not the new goto\'s', async () => {
+    const { bot, pf, original } = setup()
+    original(new GoalBlock(0, 0, 9))
+    for (let i = 0; i < 6; i++) bot.tick()
+    const stops: unknown[] = []
+    bot.on('path_stop' as never, ((r: unknown) => stops.push(r)) as never)
+    wrapSetGoal(pf, (g, o, d) => { pf.stop(); o(g, d) })
+    const own = profile(bot, { allowSprinting: false })
+    const going = pf.goto(new GoalBlock(6, 0, 0), { movements: own, costVolumes: [forbid(3, 0, 3)] })
+    expect(stops).to.deep.equal(['stop'])
+    expect(pf.activeMovements === own).to.equal(true)
+    expect(await drive(bot, going)).to.equal(null)
+    expect(bot.entity.position.distanceTo(new Vec3(6.5, 0, 0.5))).to.be.lessThan(0.5)
+  })
+
+  it('a goto started inside the wrapper and swallowed there leaves the outer goto\'s plan alone', async () => {
+    const { bot, pf, base } = setup()
+    const outer = new GoalBlock(9, 0, 0)
+    const inner = new GoalBlock(0, 0, 9)
+    const own = profile(bot, { allowSprinting: false })
+    let innerGoing: Promise<void> | null = null
+    wrapSetGoal(pf, (g, original, d) => {
+      if (g === inner) return
+      if (innerGoing === null) innerGoing = pf.goto(inner, { movements: profile(bot) })
+      original(g, d)
+    })
+    let checked = 0
+    const going = pf.goto(outer, { movements: own, costVolumes: [forbid(5, 0, 0)], checkPath: () => { checked++; return { action: 'accept' } } })
+    expect(pf.goal === outer).to.equal(true)
+    expect(pf.activeMovements === own).to.equal(true)
+    expect((await drive(bot, innerGoing as unknown as Promise<void>))?.name).to.equal('GoalChanged')
+    expect(await drive(bot, going)).to.equal(null)
+    expect(checked).to.be.greaterThan(0)
+    expect(pf.activeMovements === base).to.equal(true)
+  })
+
+  it('a stub that only emits goal_updated and goal_reached resolves a plain goto, as on main', async () => {
+    const { bot, pf } = setup()
+    wrapSetGoal(pf, (g) => {
+      bot.emit('goal_updated' as never, g as never, false as never)
+      bot.emit('goal_reached' as never, g as never)
+    })
+    const before = counts(bot)
+    expect(await drive(bot, pf.goto(new GoalBlock(9, 0, 0)))).to.equal(null)
+    expect(pf.goal === null).to.equal(true)
+    expect(counts(bot)).to.deep.equal(before)
+  })
+
+  it('a throwing wrapper: a goal set while the goto cleans up gets none of its plan', async () => {
+    const { bot, pf, base, original } = setup()
+    const goal = new GoalBlock(9, 0, 0)
+    wrapSetGoal(pf, () => { throw new Error('not now') })
+    let once = true
+    bot.on('removeListener', (event: string) => {
+      if (event === 'goal_reached' && once) {
+        once = false
+        original(goal)
+      }
+    })
+    const err = await pf.goto(goal, { movements: profile(bot, { allowSprinting: false }), costVolumes: [forbid(5, 0, 0)] }).then(() => null, (e: Error) => e)
+    expect(err?.message).to.equal('not now')
+    expect(pf.goal === goal).to.equal(true)
+    expect(pf.activeMovements === base).to.equal(true)
+    original(null)
+  })
+
+  it('a wrapper that throws a falsy value rejects the goto with it', async () => {
+    for (const value of [null, undefined, 0, false]) {
+      const { pf } = setup()
+      wrapSetGoal(pf, () => { throw value })
+      const out = await pf.goto(new GoalBlock(9, 0, 0)).then(() => ({ resolved: true }), (e: unknown) => ({ resolved: false, e }))
+      expect(out).to.deep.equal({ resolved: false, e: value })
+    }
   })
 
   it('a swallowed scoped goto still ends on its abort', async () => {

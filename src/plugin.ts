@@ -3235,16 +3235,22 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     }
 
 
-    /** goto's plan for the call it makes through pf.setGoal, so wrappers of setGoal see goto's goals. */
-    let handoff: GoalPlan | null = null
+    /** Plans of pending gotos, offered to the setGoal that installs that goal object: a wrapper may call through late. */
+    const offers: GoalPlan[] = []
     /** Plans setGoal took from a goto. */
     const tookPlans = new WeakSet<GoalPlan>()
+    /** The plan whose install is flushing the old goal's pending stop: that stop is not its goto's. */
+    let flushingFor: GoalPlan | null = null
+    /** Counts installs, so a goto can tell its goal was installed after its abort. */
+    let installs = 0
 
     pf.setGoal = (goal: Goal | null, dynamic = false) => {
       refuseInRoute('setGoal')
-      // Only goto's own goal takes its plan, once: a wrapper's other goal or a re-entrant setGoal gets none.
-      const plan = handoff !== null && handoff.goal === goal ? handoff : null
-      handoff = null
+      // The latest pending goto of this goal object hands over its plan, once: another goal or a re-entrant setGoal
+      // gets none.
+      let at = offers.length - 1
+      while (at >= 0 && offers[at].goal !== goal) at--
+      const plan = at >= 0 ? offers.splice(at, 1)[0] : null
       // A bad profile list is refused before the goal changes; every search checks it again. goto checked its own.
       if (goal !== null && plan === null) normalizeVolumes(baseMovements.costVolumes as CostVolumes | undefined)
       if (plan !== null) tookPlans.add(plan)
@@ -3269,8 +3275,13 @@ export function createPathfinder (options: PathfinderOptions = {}) {
 
     /** setGoal and goto: `plan` (goto's) is in place before goal_updated, the reset and the first solve. */
     function installGoal (goal: Goal | null, dynamic: boolean, plan: GoalPlan | null): void {
-      // A stop still pending belongs to the old goal, not this one.
-      if (stopPathing) internalStop()
+      installs++
+      // A stop still pending belongs to the old goal, not this one (nor its goto).
+      if (stopPathing) {
+        const outer = flushingFor
+        flushingFor = plan
+        try { internalStop() } finally { flushingFor = outer }
+      }
       pendingStop = null
       failedStop = null
       switchPlan(plan)
@@ -3566,13 +3577,16 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         }
 
         function goalChangedListener (newGoal: Goal): void {
-          // The same goal object installed again with another profile is another goal too.
-          if (newGoal !== goal || !owns()) {
+          // The same goal object installed again with another profile is another goal too. An emit with no install
+          // (a stub's) is judged by the goal alone, as before plans.
+          if (newGoal !== goal || (stateGoal === goal && !owns())) {
             cleanup(makeError('GoalChanged', 'The goal was changed before it could be completed!'))
           }
         }
 
         function pathStopped (reason: PathStopReason = 'stop'): void {
+          // The old goal's stop, flushed by this goto's own install (a wrapper may have asked for it).
+          if (flushingFor === plan) return
           cleanup(pathStoppedError(reason, reason === 'volumes_failed' ? toldCause : undefined))
         }
 
@@ -3587,16 +3601,24 @@ export function createPathfinder (options: PathfinderOptions = {}) {
 
         function onAbort (): void {
           if (settled) return
-          cleanup(abortReason(signal as AbortSignal))
-          // A goal that has already replaced this one is someone else's to stop.
-          if (!owns()) return
+          cleanup(abortReason(signal as AbortSignal), true)
+          // A goal that has already replaced this one is someone else's to stop. One a wrapper installs later in this
+          // goto's own call is this goto's.
+          if (!owns()) {
+            if (inCall) abortedAt = installs
+            return
+          }
           stopReason = 'aborted'
           internalStop()
         }
 
-        function cleanup (err?: Error): void {
+        /** `failed`: rejects with `err` whatever it is, as a throw of `null` must. */
+        function cleanup (err?: unknown, failed = err !== undefined): void {
           if (settled) return
           settled = true
+          // First: a callback below may set this goal object, and a settled goto's plan goes with no goal.
+          const at = offers.indexOf(plan)
+          if (at >= 0) offers.splice(at, 1)
           bot.removeListener('goal_reached' as never, goalReached as never)
           bot.removeListener('path_update' as never, noPathListener as never)
           bot.removeListener('goal_updated' as never, goalChangedListener as never)
@@ -3605,11 +3627,13 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           pathRejecters.delete(pathRejected)
           signal?.removeEventListener('abort', onAbort)
           setTimeout(() => {
-            if (err) reject(err)
+            if (failed) reject(err)
             else resolve()
           }, 0)
         }
 
+        let inCall = true
+        let abortedAt = -1
         bot.on('path_stop' as never, pathStopped as never)
         bot.on('goal_reached' as never, goalReached as never)
         bot.on('path_update' as never, noPathListener as never)
@@ -3617,18 +3641,24 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         volumeFailers.add(volumesFailed)
         if (checkPath !== undefined) pathRejecters.add(pathRejected)
         signal?.addEventListener('abort', onAbort, { once: true })
-        // Through the public setGoal, as before plans: a wrapper sees (or swallows) the goal; the original takes the plan.
-        handoff = plan
+        // Through the public setGoal, as before plans: a wrapper sees (or swallows) the goal. The original installing
+        // this goal object takes the plan while the goto is pending, also when a wrapper calls through later.
+        offers.push(plan)
         try {
           ;(pf.setGoal as (g: Goal | null, dynamic?: boolean) => void)(goal)
         } catch (error) {
           // A throwing callback (goal_updated, the profile's, the goal's) must not leave a rejected goal running.
           // A wrapper that throws before calling through installed nothing of this goto's.
           const owned = tookPlans.has(plan) && owns()
-          cleanup(error as Error)
+          cleanup(error, true)
           if (owned) internalStop()
         } finally {
-          handoff = null
+          inCall = false
+          // Aborted in the wrapper, which then installed the goal anyway: the abort still stops it.
+          if (abortedAt >= 0 && installs > abortedAt && stateGoal === goal) {
+            stopReason = 'aborted'
+            internalStop()
+          }
         }
       })
     }
