@@ -164,6 +164,10 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 - Doors: a path through a door aims at the middle of the free part of the doorway, on the floor. Before, a closed door
   and every node behind it kept the block's corner as their target, so the bot walked into the doorpost, and an open
   door was aimed at the top of its panel, so the bot jumped at it.
+- Doors: the bot clicks a door only when its panel is in the way. A door that stands sideways is passed closed, and
+  closed first when it is open. Before, every closed door was clicked and no open one.
+- Doors: no diagonal step into, out of or past a doorway (with `canOpenDoors` and `canOpenRealDoors`), where a body
+  does not fit beside the wall. A bot that stands in a doorway behind its closed panel opens that door first.
 - A goal set while the bot already stands on it, on top of a slab or another partial block, now ends with
   `goal_reached`. Before, `goto` resolved but the goal stayed installed.
 - A `goto` that failed in the air still ends its goal at the landing when the bot dies and respawns first with

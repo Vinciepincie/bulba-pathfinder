@@ -1218,6 +1218,9 @@ export class MoveGen {
         this.beginMove();
         let cost = Math.SQRT2;
         const fC = this.flagsAt(x + dx, y, z + dz);
+        // A doorway is entered and left straight: beside its panel and jambs a diagonal has no room.
+        if (this.doorMode && ((fC | this.flagsAt(x, y, z) | this.flagsAt(x + dx, y, z) | this.flagsAt(x, y, z + dz)) & (DOOR_CLOSED | DOOR_OPEN)) !== 0)
+            return;
         // Ladder-top edges are not diagonal hop targets; enter or catch the cell instead.
         if (this.parkourExtended && (fC & (PHYSICAL | CLIMBABLE)) === (PHYSICAL | CLIMBABLE))
             return;

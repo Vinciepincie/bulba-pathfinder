@@ -1992,6 +1992,12 @@ impl SolverState {
         let mut cost = SQRT_2;
 
         let f_c = self.flags_at(x + dx, y, z + dz);
+        // A doorway is entered and left straight: beside its panel and jambs a diagonal has no room.
+        if self.cfg.door_mode
+            && ((f_c | self.flags_at(x, y, z) | self.flags_at(x + dx, y, z) | self.flags_at(x, y, z + dz)) & (DOOR_CLOSED | DOOR_OPEN)) != 0
+        {
+            return;
+        }
         // A ladder's top edge cannot support a diagonal landing.
         if self.ext_on() && (f_c & (PHYSICAL | CLIMBABLE)) == (PHYSICAL | CLIMBABLE) {
             return;

@@ -44,7 +44,8 @@ import { defaultFallItems } from './fall/items.js'
 import { sideStandoff, wallSlide, againstWall as wallAhead, SPRINT_WALL_MARGIN, STEP_UP_MIN, WALK_STEP_REACH } from './wallSteer.js'
 import type { Heading as SteerHeading } from './wallSteer.js'
 import type { HopProgram } from './hopOracle.js'
-import { doorwayAim } from './doorway.js'
+import { doorway } from './doorway.js'
+import type { Side } from './doorway.js'
 import { StepYaw } from './stepYaw.js'
 import { getSharedWorkerHost } from './worker/host.js'
 import * as geometry from './geometry.js'
@@ -2453,6 +2454,18 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       vol: VolumeView | null = null): Move[] {
       // Preserve node cells before landing aims move away from their centres.
       const cellXZ = thePath.map(m => [Math.floor(m.x), Math.floor(m.z)] as [number, number])
+      const start: [number, number] = [Math.floor(from.x), Math.floor(from.z)]
+      const side = (at: readonly [number, number] | undefined, of: readonly [number, number]): Side | null =>
+        at !== undefined && Math.abs(at[0] - of[0]) + Math.abs(at[1] - of[1]) === 1 ? [at[0] - of[0], at[1] - of[1]] : null
+      // Standing in a doorway already, with the panel on the side it leaves by: that door is clicked first.
+      const out = thePath.length > 0 && movements.canOpenDoors && movements.canOpenRealDoors ? side(cellXZ[0], start) : null
+      if (out !== null) {
+        const at = new Vec3(from.x, from.y, from.z).floored()
+        const own = bot.blockAt(at) as BlockLike | null
+        if (own !== null && movements.doors.has(own.type) && doorway(own, null, out).click && thePath[0].toPlace.length === 0) {
+          thePath[0].toPlace.push({ x: at.x, y: at.y, z: at.z, dx: 0, dy: 0, dz: 0, useOne: true })
+        }
+      }
       for (let i = 0; i < thePath.length; i++) {
         const curPoint = thePath[i]
         // Digging changes what the nodes behind it stand on. Opening a door does not: they are aimed as usual.
@@ -2462,7 +2475,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         // A door is walked through on the floor beside its panel; its shape is no place to stand on.
         const door = b !== null && movements.doors.has(b.type)
         if (door || opens) {
-          const aim = door ? doorwayAim(b) : { x: 0.5, z: 0.5 }
+          const [cx, cz] = cellXZ[i]
+          const aim = door ? doorway(b, side(i > 0 ? cellXZ[i - 1] : start, cellXZ[i]), side(cellXZ[i + 1], cellXZ[i])) : { click: true, x: 0.5, z: 0.5 }
+          // The planner clicks every closed door and no open one; which way it stands decides.
+          if (!aim.click) curPoint.toPlace.length = 0
+          else if (!opens) curPoint.toPlace.push({ x: cx, y: Math.floor(curPoint.y), z: cz, dx: 0, dy: 0, dz: 0, useOne: true })
           const floor = getPositionOnTopOf(bot.blockAt(new Vec3(curPoint.x, curPoint.y - 1, curPoint.z)) as BlockLike | null)
           if (floor !== null) curPoint.y = floor.y
           curPoint.x = Math.floor(curPoint.x) + aim.x

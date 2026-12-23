@@ -1,5 +1,6 @@
-// Where a body walks through an open door. The open panel takes 3/16 of the doorway: a 0.6 wide body on the cell's
-// centre line clears it by 0.0125 blocks, so it walks the middle of what the panel leaves.
+// How a body walks through a door. The panel takes 3/16 of the doorway, on one side of the cell: closed on the side
+// opposite its facing, open a quarter turn from there. Beside it a 0.6 wide body on the cell's centre line clears it
+// by 0.0125 blocks, so it walks the middle of what the panel leaves.
 
 /** What this reads of a door block. */
 export interface DoorBlock {
@@ -7,32 +8,48 @@ export interface DoorBlock {
   getProperties?: () => Record<string, unknown>
 }
 
-/** The side of the cell an opened panel stands on, hinge left; hinge right is the opposite side. */
-const OPEN_LEFT: Readonly<Record<string, readonly [number, number]>> = {
-  north: [-1, 0], south: [1, 0], west: [0, 1], east: [0, -1]
-}
+/** A side of a cell as [x, z], one of them 0. */
+export type Side = readonly [number, number]
+
+const FACING: Readonly<Record<string, Side>> = { north: [0, -1], south: [0, 1], west: [-1, 0], east: [1, 0] }
 /** Panel thickness of every door. */
 const PANEL = 3 / 16
 
-/** The side ([x, z], one of them 0) the panel stands on once the door is open, or null when the block cannot tell. */
-export function openPanelSide (door: DoorBlock): readonly [number, number] | null {
-  const props = door.getProperties?.() ?? {}
-  if (props.open === true || props.open === 'true') {
-    const s = door.shapes[0]
-    if (s === undefined) return null
-    if (s[3] - s[0] < 0.5) return [s[0] > 0.5 ? 1 : -1, 0]
-    if (s[5] - s[2] < 0.5) return [0, s[2] > 0.5 ? 1 : -1]
-    return null
-  }
-  const left = OPEN_LEFT[String(props.facing)]
-  if (left === undefined || (props.hinge !== 'left' && props.hinge !== 'right')) return null
-  // `|| 0` turns -0 into 0.
-  return props.hinge === 'left' ? left : [-left[0] || 0, -left[1] || 0]
+// `|| 0` turns -0 into 0.
+const opposite = (s: Side): Side => [-s[0] || 0, -s[1] || 0]
+const same = (a: Side | null, b: Side | null): boolean => a !== null && b !== null && a[0] === b[0] && a[1] === b[1]
+
+export const isOpen = (door: DoorBlock): boolean => {
+  const open = door.getProperties?.().open
+  return open === true || open === 'true'
 }
 
-/** The point in the cell (0..1) to walk through once the door is open: the middle of the free part. */
-export function doorwayAim (door: DoorBlock): { x: number, z: number } {
-  const side = openPanelSide(door)
-  if (side === null) return { x: 0.5, z: 0.5 }
-  return { x: 0.5 - side[0] * PANEL / 2, z: 0.5 - side[1] * PANEL / 2 }
+/** The side the panel stands on in that state, or null when the block cannot tell. */
+export function panelSide (door: DoorBlock, open: boolean): Side | null {
+  const props = door.getProperties?.() ?? {}
+  const facing = FACING[String(props.facing)]
+  if (facing === undefined) return null
+  if (!open) return opposite(facing)
+  // Hinge left: the panel swings to the left of the facing.
+  const left: Side = [facing[1] || 0, -facing[0] || 0]
+  return props.hinge === 'left' ? left : props.hinge === 'right' ? opposite(left) : null
+}
+
+/**
+ * Whether the door must be clicked to walk through, and the point in its cell (0..1) to walk at: the middle of the
+ * free part. `enter` and `leave` are the sides the body comes in and goes out by, null when unknown. The panel is in
+ * the way on either of them only, so a door that stands sideways is passed closed, and closed first when it is open.
+ */
+export function doorway (door: DoorBlock, enter: Side | null, leave: Side | null): { click: boolean, x: number, z: number } {
+  const open = isOpen(door)
+  const blocks = (state: boolean): boolean => {
+    const side = panelSide(door, state)
+    return same(side, enter) || same(side, leave)
+  }
+  const known = panelSide(door, open) !== null && (enter !== null || leave !== null)
+  // Turning a corner inside the doorway either state may be in the way: then open is as good as it gets.
+  const click = !known || (blocks(open) && blocks(!open)) ? !open : blocks(open)
+  const side = panelSide(door, click ? !open : open)
+  if (side === null) return { click, x: 0.5, z: 0.5 }
+  return { click, x: 0.5 - side[0] * PANEL / 2, z: 0.5 - side[1] * PANEL / 2 }
 }
