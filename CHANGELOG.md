@@ -7,6 +7,8 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 
 ### Added
 
+- `movements.closeDoorsBehind` (off by default): the bot closes each door and gate its walk opened, once it is out of it.
+  A door it found open stays open.
 - Route hosting, opt-in with `createPathfinder({ routeHosting: true, hitboxPrecisionFix: false, useWorkerThreads: false })`
   (route hosting needs the other two off): `bot.pathfinder.followRoute(host)` stands
   aside while your own code drives the bot, for example step programs run in your own physics wrapper. While the route

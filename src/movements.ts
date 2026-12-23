@@ -175,6 +175,9 @@ export class Movements {
   /** Also activate closed non-iron doors when canOpenDoors is enabled. Default true;
    * mineflayer-pathfinder handles only fence gates. */
   canOpenRealDoors: boolean
+  /** Close each door or gate the walk opened once the body is out of it. One found open stays open. Executor only;
+   * default false. */
+  closeDoorsBehind: boolean
   /** Non-iron door block ids (traversed via activate when doors are enabled). */
   doors: Set<number>
 
@@ -309,6 +312,7 @@ export class Movements {
 
     this.canOpenDoors = false
     this.canOpenRealDoors = true
+    this.closeDoorsBehind = false
 
     this.exclusionAreasStep = []
     this.exclusionAreasBreak = []

@@ -47,6 +47,7 @@ import type { HopProgram } from './hopOracle.js'
 import { doorway } from './doorway.js'
 import type { Side } from './doorway.js'
 import { StepYaw } from './stepYaw.js'
+import { DoorsBehind } from './doorsBehind.js'
 import { getSharedWorkerHost } from './worker/host.js'
 import * as geometry from './geometry.js'
 import { InterruptController } from './interrupt.js'
@@ -871,6 +872,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
 
     const physics = options.physicsFactory ? options.physicsFactory(bot) : new PhysicsSim(bot)
     const lockUseBlock = new Lock()
+    const doorsBehind = new DoorsBehind(bot)
+    /** The door being closed, and the ticks until its click: the turn to it goes out first. */
+    let closing: { door: Vec3, wait: number } | null = null
+    /** Ticks the last node was kept until the body is out of the doorway. */
+    let leavingTicks = 0
     // Exact block-boundary alignment can trigger repeated server corrections on 1.21.x.
     // A 1e-5 size increase breaks that alignment; only stock dimensions are changed
     // so an application's existing adjustment is preserved.
@@ -2772,8 +2778,57 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       }
     }
 
+    /** `closeDoorsBehind`: stops, turns to the door the body has just left, clicks it and lets the walk go on. */
+    function closeDoorBehind (): boolean {
+      if (!stateMovements.closeDoorsBehind) {
+        doorsBehind.clear()
+        return false
+      }
+      if (closing !== null && placing && placingBlock === null) {
+        if (closing.wait-- > 0) return true
+        const { door } = closing
+        const block = bot.blockAt(door)
+        if (block === null) {
+          closing = null
+          placing = false
+          return false
+        }
+        if (!lockUseBlock.tryAcquire()) return true
+        closing.wait = Infinity
+        const pathToken = path
+        const over = (): void => {
+          lockUseBlock.release()
+          // A click cut short by a new path is made again on that one, while the door still stands open.
+          if (path !== pathToken) return
+          doorsBehind.drop(door)
+          closing = null
+          placing = false
+          lastNodeTime = performance.now()
+        }
+        counted(actions.activate(block as never, { approach: false, retries: 1, settle: false, signal: execSignal() })).then(over, (err: unknown) => {
+          warn(`[bulba-pathfinder] closing a door failed: ${String(err)}`)
+          over()
+        })
+        return true
+      }
+      closing = null
+      // Never between a run-up and its jump, nor in the air.
+      if (doorsBehind.none || placing || digging || (bot.entity as { onGround?: boolean }).onGround !== true || progNode !== null || jumpScript !== null ||
+          chainNode !== null || bounceNode !== null || runUpNode !== null || (path[0] as Move).chain === true) return false
+      const door = doorsBehind.due(path.map(cellOf), d => inReach(bot as unknown as never, d, actions.config.reach))
+      if (door === undefined) return false
+      placing = true
+      placingBlock = null
+      closing = { door, wait: 1 }
+      fullStop({ allowStopSnap: false })
+      const eye = bot.entity.position.offset(0, (bot.entity as { eyeHeight?: number }).eyeHeight ?? 1.62, 0)
+      const to = door.offset(0.5, 0.5, 0.5).minus(eye)
+      stepYaw.turn(Math.atan2(-to.x, -to.z), Math.atan2(to.y, Math.hypot(to.x, to.z)), true)
+      return true
+    }
+
     /** `profile`: an ended goal's own, for its last stop. */
-    function fullStop (profile: Movements = stateMovements): void {
+    function fullStop (profile: Pick<Movements, 'allowStopSnap'> = stateMovements): void {
       dropReleasedFloat()
       dropUnfiredPrefix()
       hopHold = false
@@ -4558,6 +4613,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         console.log(`[pf-timing] first drive tick sinceGoal=${(performance.now() - goalSetAt).toFixed(1)} inTick=${inTick}`)
       }
 
+      if (closeDoorBehind()) {
+        execBranch = 'door-behind'
+        return
+      }
+
       if (digging || nextPoint.toBreak.length > 0) {
         if (!digging && bot.entity.onGround) {
           digging = true
@@ -4604,10 +4664,12 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           }
           // Async callbacks must not modify a path installed while activation is pending.
           const pathToken = path
+          const opened = stateMovements.closeDoorsBehind ? doorsBehind.opening(block as never) : undefined
           // Use the action table so application overrides also apply to doors.
           // Disable settling because re-aiming during traversal can stall at the door.
           counted(actions.activate(block as never, { approach: false, retries: 1, settle: false, signal: execSignal() })).then(() => {
             lockUseBlock.release()
+            if (opened !== undefined) doorsBehind.add(opened)
             if (path !== pathToken) return
             placingBlock = nextPoint.toPlace.shift() ?? null
             if (!placingBlock) {
@@ -4705,6 +4767,9 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           if (!caught && (stoneOfChain || holeBeyond(nextPoint, p))) break
         }
         if (airborneHold) break
+        // The goal right behind a door: first out of the doorway, so that the door can be closed.
+        if (path.length > 1 || !stateMovements.closeDoorsBehind || !doorsBehind.leaving([cellOf(nextPoint)])) leavingTicks = 0
+        else if (leavingTicks++ < 20) break
         // Retiring a scripted jump mid-air drops its script and steers toward the following node.
         if (jumpScript !== null && jumpScriptNode === nextPoint &&
             (bot.entity as { onGround?: boolean }).onGround !== true) break
