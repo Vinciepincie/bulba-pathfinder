@@ -44,6 +44,8 @@ import { defaultFallItems } from './fall/items.js'
 import { sideStandoff, wallSlide, againstWall as wallAhead, SPRINT_WALL_MARGIN, STEP_UP_MIN, WALK_STEP_REACH } from './wallSteer.js'
 import type { Heading as SteerHeading } from './wallSteer.js'
 import type { HopProgram } from './hopOracle.js'
+import { doorwayAim } from './doorway.js'
+import { StepYaw } from './stepYaw.js'
 import { getSharedWorkerHost } from './worker/host.js'
 import * as geometry from './geometry.js'
 import { InterruptController } from './interrupt.js'
@@ -902,6 +904,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     const eagerStart = process.env.PF_NO_EAGER !== '1'
     /** True while monitorMovement is running (reentrancy guard for the eager drive). */
     let inTick = false
+    /** Every turn that steers the walk goes through here. */
+    const stepYaw = new StepYaw(bot)
     /** Wall time of the last tick handler, for the exec trace. */
     let lastTickMs = 0
     /** Enables diagonal squeeze attempts before jump gates on refused flat steps. */
@@ -1925,7 +1929,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       // A path update is not a node arrival and must not extend correction grace.
       // Drive the first path immediately between ticks; streamed replacements keep the normal cadence.
       if (eagerStart && wasEmpty && path.length > 0 && !inTick && stateGoal !== null) {
-        monitorMovement()
+        monitorMovement(true)
       }
     }
 
@@ -2451,8 +2455,20 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const cellXZ = thePath.map(m => [Math.floor(m.x), Math.floor(m.z)] as [number, number])
       for (let i = 0; i < thePath.length; i++) {
         const curPoint = thePath[i]
-        if (curPoint.toBreak.length > 0 || curPoint.toPlace.length > 0) break
+        // Digging changes what the nodes behind it stand on. Opening a door does not: they are aimed as usual.
+        const opens = curPoint.toPlace.length > 0 && curPoint.toPlace.every(e => e.useOne === true)
+        if (curPoint.toBreak.length > 0 || (curPoint.toPlace.length > 0 && !opens)) break
         const b = bot.blockAt(new Vec3(curPoint.x, curPoint.y, curPoint.z)) as BlockLike | null
+        // A door is walked through on the floor beside its panel; its shape is no place to stand on.
+        const door = b !== null && movements.doors.has(b.type)
+        if (door || opens) {
+          const aim = door ? doorwayAim(b) : { x: 0.5, z: 0.5 }
+          const floor = getPositionOnTopOf(bot.blockAt(new Vec3(curPoint.x, curPoint.y - 1, curPoint.z)) as BlockLike | null)
+          if (floor !== null) curPoint.y = floor.y
+          curPoint.x = Math.floor(curPoint.x) + aim.x
+          curPoint.z = Math.floor(curPoint.z) + aim.z
+          continue
+        }
         if (b && (b.type === waterType || b.type === bubbleColumnId ||
             ((climbableIds.has(b.type)) && i + 1 < thePath.length && thePath[i + 1].y < curPoint.y))) {
           curPoint.x = Math.floor(curPoint.x) + 0.5
@@ -2954,7 +2970,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const cx = best !== null ? best[0] + 0.5 - p.x : 0
       const cz = best !== null ? best[2] + 0.5 - p.z : 0
       const dd = Math.hypot(cx, cz)
-      if (dd > 1e-9) bot.look(Math.atan2(-cx, -cz), 0, true)
+      if (dd > 1e-9) stepYaw.turn(Math.atan2(-cx, -cz), 0, true)
       bot.setControlState('forward', dd > 0.2)
       bot.setControlState('back', false)
       bot.setControlState('left', false)
@@ -2979,7 +2995,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       // End the retreat's walking and sneaking controls before the suffix jump.
       const prefix = LIVE_PREFIX ? prog.groundPrefix?.[progTick] : undefined
       if (prefix !== undefined) {
-        bot.look(prefix.yaw, 0, true)
+        stepYaw.turn(prefix.yaw, 0, true)
         bot.setControlState('forward', true)
         bot.setControlState('back', false)
         bot.setControlState('left', false)
@@ -2997,7 +3013,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (prog.seq !== undefined) {
         // Replay beam controls exactly and hold the last input beyond the sequence.
         const k = Math.min(progTick, (prog.seq.length >> 1) - 1) << 1
-        if (!Number.isNaN(prog.seq[k])) bot.look(prog.seq[k], 0, true)
+        if (!Number.isNaN(prog.seq[k])) stepYaw.turn(prog.seq[k], 0, true)
         const flags = prog.seq[k + 1]
         bot.setControlState('forward', (flags & F_FWD) !== 0)
         bot.setControlState('back', false)
@@ -3010,7 +3026,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         return
       }
       const hd = headingDir(programHeading(prog, progFired, progAir, progRebounds, progTick), p.x, p.z)
-      if (hd !== null) bot.look(Math.atan2(-hd[0], -hd[1]), 0, true)
+      if (hd !== null) stepYaw.turn(Math.atan2(-hd[0], -hd[1]), 0, true)
       bot.setControlState('forward', true)
       bot.setControlState('back', false)
       bot.setControlState('left', false)
@@ -3027,7 +3043,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           const cx = prog.tx + 0.5 - p.x
           const cz = prog.tz + 0.5 - p.z
           const dd = Math.hypot(cx, cz)
-          if (dd > 1e-9) bot.look(Math.atan2(-cx, -cz), 0, true)
+          if (dd > 1e-9) stepYaw.turn(Math.atan2(-cx, -cz), 0, true)
           bot.setControlState('forward', dd > CLIMB_ON_SLACK)
           bot.setControlState('sprint', false)
           bot.setControlState('jump', true)
@@ -3060,7 +3076,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         return false
       }
       biasFlight = true
-      bot.look(Math.atan2(-dx, -dz) + headingBias, 0)
+      stepYaw.turn(Math.atan2(-dx, -dz) + headingBias, 0)
       bot.setControlState('forward', true)
       bot.setControlState('back', false)
       bot.setControlState('left', false)
@@ -4223,7 +4239,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const ex = tx - pos.x
       const ez = tz - pos.z
       const away = Math.hypot(ex, ez) > 1e-3
-      if (away) bot.look(Math.atan2(-ex, -ez), 0, true)
+      if (away) stepYaw.turn(Math.atan2(-ex, -ez), 0, true)
       bot.setControlState('forward', away)
       bot.setControlState('back', false)
       bot.setControlState('left', false)
@@ -4239,7 +4255,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       return true
     }
 
-    function monitorMovement (): void {
+    function monitorMovement (betweenTicks?: true): void {
       // Reentrancy guard: the eager first drive (handleDriveResult) may call
       // this between ticks, and a path_update listener may set a new goal
       // from inside it — never run two tick bodies nested.
@@ -4247,6 +4263,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       // Disposed by an earlier listener of this same tick: Node still calls this one.
       if (disposed) return
       inTick = true
+      // A turn made between ticks steers the next step: its packet follows that step.
+      if (betweenTicks !== true) stepYaw.begin()
       if (route !== null) {
         // The program drives this tick: before anything here rotates, caches, searches or writes.
         try { routeTick(route) } finally { inTick = false }
@@ -4263,6 +4281,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       } finally {
         climbHeldPrev = false
         geometry.endTick()
+        if (betweenTicks !== true) stepYaw.end()
         inTick = false
         lastTickMs = performance.now() - t0
       }
@@ -4902,7 +4921,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           const settleBrake = SETTLE_BRAKE && Math.hypot(sv.x, sv.z) > BRAKE_SLOW && physics.holdsOn !== undefined &&
             physics.brakeHolds !== undefined && !physics.holdsOn({ sneak: true }, undefined, 0, 0.1) && physics.brakeHolds()
           if (settleBrake) {
-            bot.look(Math.atan2(-sv.x, -sv.z), 0)
+            stepYaw.turn(Math.atan2(-sv.x, -sv.z), 0)
             execBranch = 'settle-brake'
           }
           bot.setControlState('sneak', !settleBrake)
@@ -5156,7 +5175,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           if (feetB !== null && (climbableIds.has(feetB.type))) {
             const wall = climbWall(feetB, p)
             if (p.y < prog.sy - PROG_CLIMB_TOL && wall !== null) {
-              bot.look(Math.atan2(-wall[0], -wall[1]), 0, true)
+              stepYaw.turn(Math.atan2(-wall[0], -wall[1]), 0, true)
               bot.setControlState('forward', true)
               bot.setControlState('back', false)
               bot.setControlState('left', false)
@@ -5238,7 +5257,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           const letGo = (): void => { release(); futile(swimming) }
           const pressAt = (yaw: number): void => {
             release()
-            bot.look(yaw, 0, true)
+            stepYaw.turn(yaw, 0, true)
             bot.setControlState('forward', true)
             futile(swimming)
           }
@@ -5362,7 +5381,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           } else {
             // Press toward the start only when the predicted coasting rest misses tolerance
             // and one press improves it; pressing on a nearer miss causes repeated overshoots.
-            if (d > 1e-3) bot.look(Math.atan2(-ex, -ez), 0, true)
+            if (d > 1e-3) stepYaw.turn(Math.atan2(-ex, -ez), 0, true)
             // Keep sneak throughout an approach the kernel cannot walk at the start's level;
             // the edge guard stops the body at any intervening gap.
             const sneakZone = d < PROG_SNEAK_ZONE || (kernelTakeoff && Math.abs(prog.sy - p.y) <= 0.6 &&
@@ -5388,7 +5407,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             if (PROG_LINEUP_BRAKE && grounded && physics.holdsOn !== undefined && Math.abs(prog.sy - p.y) <= 0.6 &&
                 Math.hypot(v.x, v.z) >= HOLD_STILL && !physics.holdsOn(null)) {
               const yaw0 = bot.entity.yaw
-              bot.look(Math.atan2(-v.x, -v.z), 0, true)
+              stepYaw.turn(Math.atan2(-v.x, -v.z), 0, true)
               if (physics.holdsOn({ back: true, sneak: false }, undefined, PROG_BRAKE_TICKS)) {
                 bot.setControlState('forward', false)
                 bot.setControlState('back', true)
@@ -5397,7 +5416,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
                 holdKeyed = true
                 execBranch = 'prog-brake'
               } else {
-                bot.look(yaw0, 0, true)
+                stepYaw.turn(yaw0, 0, true)
                 if (holdSupport()) execBranch = 'hold'
               }
             }
@@ -5414,7 +5433,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
               (!REGION_SETTLE || prog.seq !== undefined || ((progSettle === 0 || progSettle >= STAY_TICKS) && (prog.land === undefined || Math.abs(p.y - prog.land.y) < 0.5))) &&
               Math.abs(p.x - prog.tx - 0.5) < 0.8 - LAND_OVERLAP && Math.abs(p.z - prog.tz - 0.5) < 0.8 - LAND_OVERLAP &&
               p.y >= prog.ty - 1.001 && p.y < prog.ty + 1) {
-            bot.look(Math.atan2(-(prog.tx + 0.5 - p.x), -(prog.tz + 0.5 - p.z)), 0, true)
+            stepYaw.turn(Math.atan2(-(prog.tx + 0.5 - p.x), -(prog.tz + 0.5 - p.z)), 0, true)
             bot.setControlState('forward', true)
             bot.setControlState('back', false)
             bot.setControlState('left', false)
@@ -5613,7 +5632,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             } else {
             chainDrivenAt = physTicks
             chainJumpTicks = (bot as unknown as { jumpTicks?: number }).jumpTicks
-            bot.look(Math.atan2(-dx, -dz), 0)
+            stepYaw.turn(Math.atan2(-dx, -dz), 0)
             bot.setControlState('forward', true)
             bot.setControlState('sprint', true)
             bot.setControlState('jump', true)
@@ -5629,7 +5648,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             const sz = chainVia.z + 0.5 - p.z
             execBranch = 'chain-settle'
             const sd = Math.hypot(sx, sz)
-            if (sd > 0.05) bot.look(Math.atan2(-sx, -sz), 0)
+            if (sd > 0.05) stepYaw.turn(Math.atan2(-sx, -sz), 0)
             bot.setControlState('forward', sd > 0.2)
             bot.setControlState('sprint', false)
             bot.setControlState('jump', false)
@@ -5661,7 +5680,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         const az = bounceRisen ? dz : vz - p.z
         execBranch = bounceRisen ? 'bounce-rise' : 'bounce-drop'
         const horiz = Math.hypot(ax, az)
-        if (horiz > 0.05) bot.look(Math.atan2(-ax, -az), 0)
+        if (horiz > 0.05) stepYaw.turn(Math.atan2(-ax, -az), 0)
         bot.setControlState('forward', horiz > 0.1)
         bot.setControlState('sprint', false)
         bot.setControlState('jump', false)
@@ -5693,7 +5712,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             const ex = nextPoint.x - (p.x + v.x * sum)
             const ez = nextPoint.z - (p.z + v.z * sum)
             const err = Math.hypot(ex, ez)
-            if (err > 1e-4) bot.look(Math.atan2(-ex, -ez), 0, true)
+            if (err > 1e-4) stepYaw.turn(Math.atan2(-ex, -ez), 0, true)
             bot.setControlState('forward', err > (0.02 * 0.98 * sum) / 2)
             bot.setControlState('back', false)
             bot.setControlState('left', false)
@@ -6084,7 +6103,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             xferNode = nextPoint
             xferWall = wall
             hopHold = false
-            bot.look(Math.atan2(-r.hx, -r.hz), 0, true)
+            stepYaw.turn(Math.atan2(-r.hx, -r.hz), 0, true)
             bot.setControlState('forward', true)
             bot.setControlState('back', false)
             bot.setControlState('left', false)
@@ -6114,7 +6133,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             !(TOPOUT_GATE && physics.exitCarries?.(nextPoint) === true)) {
           const wall = climbWall(below, new Vec3(p.x, fy - 1, p.z))
           if (wall !== null) {
-            bot.look(Math.atan2(-wall[0], -wall[1]), 0, true)
+            stepYaw.turn(Math.atan2(-wall[0], -wall[1]), 0, true)
             bot.setControlState('forward', true)
             bot.setControlState('back', false)
             bot.setControlState('left', false)
@@ -6157,7 +6176,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
               hz += az * Math.sign(along)
             }
           }
-          if (Math.hypot(hx, hz) > 1e-9) bot.look(Math.atan2(-hx, -hz), 0, true)
+          if (Math.hypot(hx, hz) > 1e-9) stepYaw.turn(Math.atan2(-hx, -hz), 0, true)
           kernelHop = false
           hopHold = false
           biasFlight = false
@@ -6235,7 +6254,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (biasFlight && (bot.entity as { onGround?: boolean }).onGround !== true &&
           headingBias !== null) {
         execBranch = 'bias-flight'
-        bot.look(Math.atan2(-nodeDx, -nodeDz) + headingBias, 0)
+        stepYaw.turn(Math.atan2(-nodeDx, -nodeDz) + headingBias, 0)
         bot.setControlState('forward', true)
         bot.setControlState('sprint', headingSprint)
         futile(swimming)
@@ -6421,7 +6440,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           const onGroundNow = (bot.entity as { onGround?: boolean }).onGround === true
           if (jumpScriptAir > 0 || (!onGroundNow && bot.entity.velocity.y > 0)) jumpScriptAir++
           const turned = jumpScriptAir > jumpScript.turnTick
-          bot.look(turned ? jumpScript.yawB : jumpScript.yawA, 0, true)
+          stepYaw.turn(turned ? jumpScript.yawB : jumpScript.yawA, 0, true)
           bot.setControlState('forward', true)
           bot.setControlState('back', false)
           bot.setControlState('left', false)
@@ -6456,7 +6475,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
                 hx += ax * Math.sign(along)
                 hz += az * Math.sign(along)
               }
-              bot.look(Math.atan2(-hx, -hz), 0, true)
+              stepYaw.turn(Math.atan2(-hx, -hz), 0, true)
             }
             kernelHop = false
             bot.setControlState('forward', true)
@@ -6490,7 +6509,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           air = r.control
         }
         if (air !== null) {
-          bot.look(Math.atan2(-dx, -dz), 0)
+          stepYaw.turn(Math.atan2(-dx, -dz), 0)
           bot.setControlState('forward', air.forward)
           bot.setControlState('back', air.back)
           bot.setControlState('sprint', air.sprint)
@@ -6513,8 +6532,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           // Preserve the scheduled yaw until the sequence ends.
           khopTick++
           const taped = khopFlight !== null && khopTick < khopFlight.length
-          if (taped) bot.look((khopFlight as number[])[khopTick], 0, true)
-          else bot.look(Math.atan2(-nodeDx, -nodeDz), 0)
+          if (taped) stepYaw.turn((khopFlight as number[])[khopTick], 0, true)
+          else stepYaw.turn(Math.atan2(-nodeDx, -nodeDz), 0)
           // An eased flight coasts from its scheduled tick onward.
           const eased = khopTick >= khopEase
           bot.setControlState('forward', !eased)
@@ -6533,7 +6552,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
 
       // Ground movement gates reject a ladder traverse and fall through to a stationary sneak.
       if (traverse) {
-        bot.look(Math.atan2(-dx, -dz), 0)
+        stepYaw.turn(Math.atan2(-dx, -dz), 0)
         bot.setControlState('forward', !descend)
         bot.setControlState('back', false)
         bot.setControlState('sneak', false)
@@ -6582,7 +6601,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             khopEase = drive.ease
           }
           gaitStrafed = drive.flight === null && drive.strafe
-          bot.look(drive.yaw, 0, true)
+          stepYaw.turn(drive.yaw, 0, true)
           bot.setControlState('forward', true)
           bot.setControlState('back', false)
           bot.setControlState('left', gaitStrafed)
@@ -6601,7 +6620,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       // once the lower node is behind the body.
       if (!groundedNow && kernelLed && !kernelHop && !climbing && !swimming && stateMovements.allowHopIntoJump) {
         const to = gatePath[fallAim(gatePath, 0, p.x, p.z, bot.entity.velocity.x, bot.entity.velocity.z)]
-        bot.look(Math.atan2(-(to.x - p.x), -(to.z - p.z)), 0, true)
+        stepYaw.turn(Math.atan2(-(to.x - p.x), -(to.z - p.z)), 0, true)
         bot.setControlState('forward', true)
         bot.setControlState('back', false)
         bot.setControlState('left', false)
@@ -6628,7 +6647,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           const lat = ll > 1e-6 ? Math.abs(ex * lz - ez * lx) / ll : Math.hypot(ex, ez)
           const along = ll > 1e-6 ? (ex * lx + ez * lz) / ll : 0
           if (lat > SHIFT_LINE_TOL && along < 0.3) {
-            bot.look(Math.atan2(ex, ez), 0)
+            stepYaw.turn(Math.atan2(ex, ez), 0)
             bot.setControlState('forward', true)
             bot.setControlState('back', false)
             bot.setControlState('jump', false)
@@ -6646,7 +6665,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         if (driveRecovery(nextPoint)) { execBranch = 'recovery'; futile(swimming); return }
       }
 
-      bot.look(Math.atan2(-dx, -dz), 0)
+      stepYaw.turn(Math.atan2(-dx, -dz), 0)
       bot.setControlState('forward', true)
       bot.setControlState('jump', false)
       // Flat steps can use an angled walk before the jump gates try them.
@@ -6688,8 +6707,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         // offset each tick so straight walking resumes as soon as it fits.
         hopHold = false
         // Use the chord's heading during a cut.
-        if (cutTarget !== null) bot.look(Math.atan2(-dx, -dz) + walkBias, 0)
-        else bot.look(Math.atan2(-nodeDx, -nodeDz) + walkBias, 0)
+        if (cutTarget !== null) stepYaw.turn(Math.atan2(-dx, -dz) + walkBias, 0)
+        else stepYaw.turn(Math.atan2(-nodeDx, -nodeDz) + walkBias, 0)
         bot.setControlState('jump', false)
         bot.setControlState('sprint', maySprint)
         execBranch = 'walk-angled'
@@ -6852,7 +6871,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
               if (c === null || Math.abs(c.y - p.y) > 0.6 || Math.hypot(c.x - p.x, c.z - p.z) > 1.2) continue
               const sprint = physics.relatch(c)
               if (sprint === null) continue
-              bot.look(Math.atan2(-(c.x - p.x), -(c.z - p.z)), 0)
+              stepYaw.turn(Math.atan2(-(c.x - p.x), -(c.z - p.z)), 0)
               bot.setControlState('forward', true)
               bot.setControlState('back', false)
               bot.setControlState('left', false)
@@ -6866,7 +6885,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
               return
             }
           }
-          bot.look(Math.atan2(-landVel.x, -landVel.z), 0)
+          stepYaw.turn(Math.atan2(-landVel.x, -landVel.z), 0)
           bot.setControlState('forward', false)
           bot.setControlState('back', true)
           bot.setControlState('sneak', false)
@@ -6911,7 +6930,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
                 hx += ax * Math.sign(along)
                 hz += az * Math.sign(along)
               }
-              bot.look(Math.atan2(-hx, -hz), 0, true)
+              stepYaw.turn(Math.atan2(-hx, -hz), 0, true)
             }
           }
         }
@@ -7033,7 +7052,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             const az = cz0 + uz * t
             const lookX = runBack ? 2 * p.x - ax : ax
             const lookZ = runBack ? 2 * p.z - az : az
-            bot.look(Math.atan2(-(lookX - p.x), -(lookZ - p.z)), 0)
+            stepYaw.turn(Math.atan2(-(lookX - p.x), -(lookZ - p.z)), 0)
           }
         }
 

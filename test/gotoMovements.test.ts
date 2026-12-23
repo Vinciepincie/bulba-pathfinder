@@ -139,7 +139,7 @@ describe('goto with its own movements', function () {
     }
     const first = updates.find(u => u.status === 'success')
     expect(first, 'a path through the door').to.not.equal(undefined)
-    expect(first!.path.some(n => n.x === 4 && n.z === 0)).to.equal(true)
+    expect(first!.path.some(n => Math.floor(n.x) === 4 && Math.floor(n.z) === 0)).to.equal(true)
     // A query during the goal plans with the default, never with the goal's profile.
     expect((await pf.computePath(BEHIND_DOOR)).status).to.equal('noPath')
     expect((await pf.computePath(BEHIND_DOOR, { movements: own })).status).to.equal('success')
