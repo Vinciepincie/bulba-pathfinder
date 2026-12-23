@@ -16,7 +16,15 @@ export class StepYaw {
   private turned: number | null = null
   private speeds: { yaw: number, pitch: number } | null = null
 
-  constructor (private readonly host: object) {}
+  /**
+   * The look as it was at load. end() turns nobody, so it stays out of wrappers put on later: a limiter there would
+   * count it as a second look a tick, and drop the real turn that waits in it.
+   */
+  private readonly ownLook: TurnBot['look'] | undefined
+
+  constructor (private readonly host: object) {
+    this.ownLook = (host as Partial<TurnBot>).look
+  }
 
   /** First in physicsTick, before anything turns: what the step just made was made with. */
   begin (): void {
@@ -48,7 +56,7 @@ export class StepYaw {
     const { yaw, pitch } = e
     // Mineflayer skips a look at the yaw it already has, so its last sent yaw is set from the other side.
     e.yaw = this.stepYaw + Math.PI
-    void bot.look(this.stepYaw, this.stepPitch, true)
+    void (this.ownLook ?? bot.look).call(bot, this.stepYaw, this.stepPitch, true)
     e.yaw = yaw
     e.pitch = pitch
     // No smoothing towards the new yaw in this one packet.

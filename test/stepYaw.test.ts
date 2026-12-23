@@ -14,7 +14,7 @@ const DEGREES = (yaw: number): number => 180 - yaw * 180 / Math.PI
 const apart = (a: number, b: number): number => Math.abs(((a - b) % 360 + 540) % 360 - 180)
 
 /** Walks forward on a flat floor for `ticks` ticks, turning as `turns` says. Pairs of [step yaw, sent yaw] in degrees. */
-async function walk (ticks: number, turns: (tick: number, step: StepYaw, bot: any) => void, pin = true): Promise<{ pairs: Array<[number, number]>, bot: any }> {
+async function walk (ticks: number, turns: (tick: number, step: StepYaw, bot: any) => void, pin = true, wrap?: (bot: any) => void): Promise<{ pairs: Array<[number, number]>, bot: any }> {
   const client: any = new EventEmitter()
   const bot: any = new EventEmitter()
   const pairs: Array<[number, number]> = []
@@ -45,6 +45,7 @@ async function walk (ticks: number, turns: (tick: number, step: StepYaw, bot: an
   pairs.length = 0
   bot.setControlState('forward', true)
   const step = new StepYaw(bot)
+  wrap?.(bot)
   let n = 0
   await new Promise<void>(resolve => {
     bot.on('physicsTick', () => {
@@ -72,6 +73,22 @@ describe('stepYaw: a movement packet carries the yaw of its own step', () => {
   it('the check above sees a turn that went out a step early', async () => {
     const { pairs } = await walk(4, (t, step) => { step.turn(1.9, 0, true) }, false)
     expect(worst(pairs)).to.be.above(45)
+  })
+
+  it('a look limiter put on later sees one look a tick, and keeps the turn that waits in it', async () => {
+    let calls = 0
+    let waiting: [number, number, boolean?] | null = null
+    const turns = 12
+    const { pairs, bot } = await walk(turns, (t, step) => { step.turn(0.2 + t * 0.1, 0, true) }, true, bot => {
+      const look = bot.look
+      // Lets a look through every other tick; the newest one that waits replaces the one before it.
+      bot.look = async (...args: [number, number, boolean?]) => { calls++; waiting = args }
+      let n = 0
+      bot.on('physicsTick', () => { if (n++ % 2 === 0 && waiting !== null) { void look(...waiting); waiting = null } })
+    })
+    expect(calls).to.equal(turns)
+    expect(apart(DEGREES(bot.entity.yaw), DEGREES(0.2 + (turns - 1) * 0.1)), 'the last turn arrived').to.be.below(0.2)
+    expect(pairs.length).to.be.above(turns)
   })
 
   it('a look someone else makes after ours in the tick goes out as made', async () => {

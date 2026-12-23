@@ -160,7 +160,9 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 
 - A movement packet carries the yaw its step was made with, as the vanilla client's does. Before, a turn went out one
   step early, and most turns were smoothed over several ticks on top, so an anticheat that simulates the player saw
-  steps in a direction the bot was not facing. The walk itself is unchanged.
+  steps in a direction the bot was not facing. The walk itself is unchanged. It costs one `bot.look` a tick, as
+  before: the extra one that sets the packet uses the look the bot had when the pathfinder loaded, so a look limiter
+  put on later does not count it.
 - Doors: a path through a door aims at the middle of the free part of the doorway, on the floor. Before, a closed door
   and every node behind it kept the block's corner as their target, so the bot walked into the doorpost, and an open
   door was aimed at the top of its panel, so the bot jumped at it.
