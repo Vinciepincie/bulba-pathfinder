@@ -898,17 +898,19 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     /** Iron doors that did not open for this goal, by lower half and side, and until when that side counts as a wall. */
     const shutDoors = new Map<string, number>()
     /** Tries without getting through, by the same key. */
-    const ironTries = new Map<string, { door: Vec3, n: number, from: string }>()
+    const ironTries = new Map<string, { door: Vec3, n: number, from: string, inside: boolean }>()
     /** What the current solve searches for: the goal, or first the cell in front of the iron door the body is shut in. */
     let solveGoal: Goal | null = null
     let retreating = false
     /** Shut in there are two ways to try: when this search finds nothing, `otherLeft`, the next one tries the other, `otherWay`. */
     let otherLeft = false
     let otherWay = false
+    /** The last node of a way back: standing there, the goal itself is still to come. */
+    let backEnd: Move | null = null
     /** Which click holds lockUseBlock: one that a new path has overtaken must not let go of the next one's. */
     let useTurn = 0
     /** A button being aimed at and pressed. That takes ticks: a new path of the same goal may still want it. */
-    let press: { door: Vec3, state: number | undefined, from: string, button: Vec3, buttonState: number | undefined, abort: AbortController, at: number, endedAt: number } | null = null
+    let press: { door: Vec3, state: number | undefined, from: string, button: Vec3, abort: AbortController, at: number, endedAt: number } | null = null
     // Exact block-boundary alignment can trigger repeated server corrections on 1.21.x.
     // A 1e-5 size increase breaks that alignment; only stock dimensions are changed
     // so an application's existing adjustment is preserved.
@@ -1697,6 +1699,9 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         return
       }
 
+      // Kept until here, so that a search with a grown box goes on the same way.
+      if (final) otherWay = false
+
       // Capture solver inputs before queued patches mutate the snapshot.
       if (final && raw.status === 'noPath' && opts.onNoPath && cachedSnapshot && lastSolveGoal !== null && lastSolveCfg !== null) {
         try {
@@ -1964,6 +1969,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         }
       }
       path = results.path
+      backEnd = retreating && path.length > 0 ? path[path.length - 1] as Move : null
       heldGoal = null
       pathPartial = !final
       pathGen = generation
@@ -2259,7 +2265,6 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const back = wayBack(startPos)
       retreating = back !== null && back.sideways === otherWay
       otherLeft = back !== null && !otherWay
-      otherWay = false
       solveGoal = back !== null && retreating ? new GoalBlock(back.front.x, back.front.y, back.front.z) : stateGoal
       const start = computeStartMove(startPos)
       if (growAttempts === 0) growStartedAt = performance.now()
@@ -3092,15 +3097,20 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     /** Counts a try at this iron door from the side `from`. */
     function countTry (door: Vec3, from: string): void {
       const key = sideKey(door, from)
-      ironTries.set(key, { door, n: (ironTries.get(key)?.n ?? 0) + 1, from })
+      const t = ironTries.get(key)
+      ironTries.set(key, { door, n: (t?.n ?? 0) + 1, from, inside: t?.inside === true })
     }
 
-    /** The walk has reached this cell: a door right before it, seen from where it was tried, has been passed. */
-    function passedDoor (cell: readonly [number, number, number]): void {
-      for (const [key, { door, from }] of ironTries) {
-        const [dx, dz] = from.split(',').map(Number)
-        const [x, z] = [cell[0] - door.x, cell[2] - door.z]
-        if (x * dx + z * dz < 0 && Math.abs(x) <= 2 && Math.abs(z) <= 2) ironTries.delete(key)
+    /** Each tick while tries count: a body that was in that doorway and is out of it by another side has passed it. */
+    function watchDoorways (): void {
+      const at = bot.entity.position.floored()
+      for (const [key, t] of ironTries) {
+        if (at.equals(t.door)) t.inside = true
+        else if (t.inside) {
+          const [dx, dz] = t.from.split(',').map(Number)
+          if ((at.x - t.door.x) * dx + (at.z - t.door.z) * dz > 0) t.inside = false
+          else ironTries.delete(key)
+        }
       }
     }
 
@@ -3133,10 +3143,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       return false
     }
 
-    /** Whether the button being aimed at is still to be pressed: it and its door as they were, and the door on the path. */
+    /** Whether the button being aimed at is still to be pressed: it opens that door from that side, which is as it was and on the path. */
     function pressWanted (): boolean {
       if (press === null || press.endedAt > 0 || stateGoal === null || !opensDoors(stateMovements)) return false
-      if (doorAt(press.door)?.stateId !== press.state || doorAt(press.button)?.stateId !== press.buttonState) return false
+      const [dx, dz] = press.from.split(',').map(Number)
+      if (doorAt(press.door)?.stateId !== press.state || openerOf(doorAt, press.door, [dx, dz])?.block.position.equals(press.button) !== true) return false
       const at = press.door
       const here = (e: { x: number, y: number, z: number } | null): boolean => e !== null && e.x === at.x && e.y === at.y && e.z === at.z
       return here(placingBlock) || path.some(n => n.toPlace.some(here))
@@ -4668,6 +4679,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     }
 
     function monitorMovementInner (): void {
+      if (ironTries.size > 0) watchDoorways()
       // A fall recovery drives the body: nothing here writes, not even this tick's releases.
       if (guardOwns()) {
         execBranch = 'recover'
@@ -4959,7 +4971,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           const opened = stateMovements.closeDoorsBehind && !iron ? doorsBehind.opening(block as never) : undefined
           const state = (block as { stateId?: number }).stateId
           let clicked = true
-          const mine = iron ? { door: block.position, state, from, button: target.position, buttonState: (target as RedstoneBlock).stateId, abort: new AbortController(), at: performance.now(), endedAt: 0 } : null
+          const mine = iron ? { door: block.position, state, from, button: target.position, abort: new AbortController(), at: performance.now(), endedAt: 0 } : null
           if (mine !== null) press = mine
           // From now on, so that an answer that comes before the call ends is not waited for again.
           const mark = door !== null ? { door: block.position, state, at: performance.now(), stale: false } : null
@@ -5187,7 +5199,6 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         lastNodeTime = performance.now()
         lastNodeArrival = lastNodeTime
         prevRetired = { x: nextPoint.x, y: nextPoint.y, z: nextPoint.z, cell: (nextPoint as Move).cell }
-        if (ironTries.size > 0) passedDoor((nextPoint as Move).cell)
         // Stitch only a leg streamed by the current solve; an older solve's landing
         // can constrain a new path that does not contain its own start cell.
         if (pathPartial && (nextPoint as Move & { streamGen?: number }).streamGen === solveGeneration) streamedLanding = (nextPoint as Move).cell
@@ -5199,7 +5210,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           /** An arrived goal's own profile: its stop brakes with it after the plan ended. */
           let stopWith: Movements | undefined
           // A checked or volume-cut path can end short of the goal (a keep, a replan's cut): only a real arrival counts.
-          const strictEnd = activePlan?.check !== undefined || nextPoint === volCutEnd || retreating
+          const strictEnd = activePlan?.check !== undefined || nextPoint === volCutEnd || nextPoint === backEnd
           if (!dynamicGoal && stateGoal && !goalFailing() &&
               (stateGoal.isEnd(p.floored()) || (strictEnd ? liftedEnd(p.floored(), stateGoal) : stateGoal.isEnd(p.floored().offset(0, 1, 0))))) {
             // Cancel the pending soft replan so its late result cannot install a path after the goal clears.

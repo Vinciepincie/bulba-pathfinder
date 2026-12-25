@@ -143,7 +143,7 @@ export function markIronDoors (snap: Snapshot, lut: BlockLut, blockAt: BlockAt, 
     // No diagonal leaves a doorway.
     if (inside) flags |= LutFlags.DOOR_CLOSED
     const panel = inside && !upper ? panelSide(lower as RedstoneBlock, isOpen(lower as RedstoneBlock)) : null
-    if (panel !== null && !solid(x + panel[0], y, z + panel[1])) {
+    if (panel !== null && !(solid(x + panel[0], y, z + panel[1]) && solid(x + panel[0], y + 1, z + panel[1]))) {
       // The panel stands ahead: no step, jump or drop goes out that way.
       for (let k = 1; k <= JUMP; k++) {
         for (let j = -JUMP; j <= JUMP; j++) {

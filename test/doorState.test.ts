@@ -500,6 +500,10 @@ describe('doors that move by themselves', () => {
         for (const world of [undefined, hole(7), cliff]) expect(await answers({ start: DOOR, world })).to.deep.equal(NO)
         // From inside an open one that stands across the way.
         expect(await answers({ open: true, start: DOOR, facing: 'south' })).to.deep.equal(NO)
+        // Nor up onto a block behind the panel.
+        const ledge = (w: VoxelWorld): void => { w.set(DOOR + 1, 0, 0, STONE); w.fill(DOOR, 2, 0, DOOR, 4, 0, 0) }
+        expect(await answers({ open: true, start: DOOR, facing: 'south', world: ledge })).to.deep.equal(NO)
+        expect(await answers({ start: DOOR, world: ledge })).to.deep.equal(NO)
         // Standing open the right way, the same drop is fine.
         expect(await answers({ open: true, world: w => { w.fill(DOOR + 1, -1, -6, DOOR + 1, -1, 6, 0); w.fill(DOOR + 1, -2, -6, DOOR + 1, -2, 6, STONE) } })).to.deep.equal(YES)
       })
@@ -572,6 +576,51 @@ describe('doors that move by themselves', () => {
       s.pf.goto(new GoalBlock(12, 0, 0)).then(() => { end = 'there' }, (e: Error) => { end = e.name })
       await advance(s, 1100, () => end !== '')
       expect([end, tries]).to.deep.equal(['NoPath', 3])
+    })
+
+    it('a button that goes in but opens nothing, with a call that ends late: no endless pressing', async () => {
+      const s = iron({ buttons: WEST, wired: false })
+      const { activate } = s.pf.actions
+      s.pf.actions.activate = async (...a: unknown[]) => { await activate(...a); await (s.bot as any).waitForTicks(14) }
+      expect(await walk(s, 12)).to.equal('NoPath')
+      expect(s.clicks.length).to.be.at.most(3)
+    })
+
+    it('there and back many times with one goal: a press that worked is no failed try', async () => {
+      const s = iron({ buttons: [...WEST, ...EAST] })
+      const goal = new GoalBlock(12, 0, 0)
+      s.pf.setGoal(goal, true)
+      for (let i = 0; i < 10; i++) {
+        const x = i % 2 === 0 ? 12 : 1
+        Object.assign(goal, { x })
+        s.pf.replan({ hold: true })
+        await advance(s, 90, () => Math.abs(s.bot.entity.position.x - x - 0.5) < 0.4)
+        expect(Math.abs(s.bot.entity.position.x - x - 0.5), `walk ${i}`).to.be.below(0.5)
+        await advance(s, 25)
+      }
+      expect(s.clicks.length).to.equal(10)
+    })
+
+    it('a detour past the door is no way through it: the tries stay counted', async () => {
+      let tries = 0
+      const s = iron({ buttons: WEST, world: w => { w.fill(DOOR, 0, 2, DOOR, 1, 2, 0) } })
+      s.pf.actions.activate = async () => { tries++; throw new Error('out of reach') }
+      const goal = new GoalBlock(12, 0, 0)
+      s.pf.setGoal(goal, true)
+      for (let i = 0; i < 5; i++) {
+        const [n, before] = [tries, s.bot.entity.position.x]
+        Object.assign(goal, { x: 12, z: 0 })
+        s.pf.replan({ hold: true })
+        await advance(s, 60, () => tries > n || s.bot.entity.position.x > 11)
+        Object.assign(goal, { x: 7, z: 2 })
+        s.pf.replan({ hold: true })
+        await advance(s, 60, () => s.bot.entity.position.x > 7 && s.bot.entity.position.x < 7.9)
+        Object.assign(goal, { x: 1, z: 0 })
+        s.pf.replan({ hold: true })
+        await advance(s, 90, () => s.bot.entity.position.x < 1.9)
+        expect(s.bot.entity.position.x, `round ${i} from ${before}`).to.be.below(2)
+      }
+      expect(tries).to.equal(3)
     })
 
     it('a listener that sets the next goal on a refused press: that goal has all its tries', async () => {
@@ -657,6 +706,19 @@ describe('doors that move by themselves', () => {
       }
     })
 
+    it('the wall behind the button goes while the bot turns to it: the other button is pressed', async () => {
+      const s = iron({ buttons: [...WEST as [], { at: [DOOR - 1, 1, -1], facing: 'west' }] })
+      const pressed: string[] = []
+      const { activateBlock } = s.bot
+      s.bot.activateBlock = async (b: any) => { pressed.push(String(b.position)); return activateBlock.call(s.bot, b) }
+      const first = openerOf(p => s.bot.blockAt(p) as never, new Vec3(DOOR, 0, 0), [-1, 0])!.block.position
+      s.pf.setGoal(new GoalBlock(12, 0, 0))
+      await whileAiming(s, () => { s.world.set(DOOR, 1, first.z, mcData.blocksByName.glass.minStateId as number); s.pf.replan({ hold: true }) })
+      await advance(s, 60)
+      expect(pressed).to.deep.equal([String(new Vec3(first.x, first.y, -first.z))])
+      expect(s.bot.entity.position.x).to.be.above(11)
+    })
+
     it('a called-off press that never ends holds up neither the next goal nor a pause', async () => {
       const s = iron({ buttons: WEST })
       const { activate } = s.pf.actions
@@ -736,6 +798,42 @@ describe('doors that move by themselves', () => {
       s.pf.goto(new GoalBlock(5, 1, 0)).then(() => { end = 'there' }, (e: Error) => { end = e.name })
       await advance(s, 200, () => end !== '')
       expect(end).to.equal('NoPath')
+    })
+
+    it('shut in: nor after a new search during the step back', async () => {
+      const hp = SolverWorkerHost.prototype as unknown as Record<string, unknown>
+      const real = hp.solve as (q: unknown) => Promise<{ promise: Promise<unknown>, cancel: () => void }>
+      const s = iron({ buttons: WEST, start: DOOR, core: 'wasm' })
+      let solves = 0
+      hp.solve = async (q: unknown) => {
+        const late = ++solves > 1
+        const h = await real.call(hp, q)
+        return { ...h, promise: h.promise.then(async raw => { if (late) await (s.bot as any).waitForTicks(6); return raw }) }
+      }
+      try {
+        let end = ''
+        s.pf.goto(new GoalBlock(5, 1, 0)).then(() => { end = 'there' }, (e: Error) => { end = e.name })
+        await advance(s, 20, () => s.bot.entity.position.x < 6.4)
+        s.pf.replan()
+        await advance(s, 200, () => end !== '')
+        expect(end).to.equal('NoPath')
+      } finally { hp.solve = real }
+    })
+
+    it('shut in, with a map that is always too small: an end, not the two ways in turns for ever', async () => {
+      const hp = SolverWorkerHost.prototype as unknown as Record<string, unknown>
+      const real = hp.solve
+      let solves = 0
+      hp.solve = async (q: any) => {
+        const raw = wasm.solve(q.snapshot, q.cfg, { ...q.goal, x: 6, y: 5 }, q.start, null, { timeout: 5, searchRadius: 1, sliceMs: 1e9, cancelFlag: new Int32Array(1), onPartial: () => {} })
+        solves++
+        return { promise: Promise.resolve({ ...raw, path: [], status: 'noPath', boundaryLimited: true }), cancel: () => {} }
+      }
+      try {
+        const s = iron({ buttons: WEST, start: DOOR, core: 'wasm' })
+        expect(await walk(s, 12)).to.equal('NoPath')
+        expect(solves).to.be.at.most(12)
+      } finally { hp.solve = real }
     })
 
     it('shut in: a way back that was forbidden is tried again on a replan', async () => {
