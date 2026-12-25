@@ -132,7 +132,7 @@ export function makeDriveableBot (world: VoxelWorld, startPos: Vec3): DriveableB
       const cp = cand.getProperties()
       const candOpen = cp.open === true || cp.open === 'true'
       if (candOpen === wantOpen &&
-          cp.facing === props.facing && cp.half === props.half && cp.hinge === props.hinge) {
+          cp.facing === props.facing && cp.half === props.half && cp.hinge === props.hinge && cp.powered === props.powered) {
         world.set(b.position.x, b.position.y, b.position.z, s)
         return
       }

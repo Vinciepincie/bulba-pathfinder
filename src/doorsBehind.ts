@@ -1,7 +1,7 @@
 // The doors and gates a walk opened and has still to close (`Movements.closeDoorsBehind`). A door that was open already
 // is not in here: it is left as it was found.
 import { Vec3 } from 'vec3'
-import { isOpen } from './doorway.js'
+import { isOpen, isPowered } from './doorway.js'
 import type { DoorBlock } from './doorway.js'
 
 type XYZ = { x: number, y: number, z: number }
@@ -23,8 +23,8 @@ interface Host {
 const across = (p: XYZ, d: Vec3): number => Math.max(Math.abs(p.x - d.x - 0.5), Math.abs(p.z - d.z - 0.5))
 
 export class DoorsBehind {
-  /** `seen`: the door has read open since the click. */
-  private doors: Array<{ at: Vec3, clicked: number, seen: boolean }> = []
+  /** `seen`: the door has read open since the click. `held`: redstone keeps it open and shuts it itself. */
+  private doors: Array<{ at: Vec3, clicked: number, seen: boolean, held: boolean }> = []
 
   constructor (private readonly host: object) {}
 
@@ -37,7 +37,7 @@ export class DoorsBehind {
 
   add (door: Vec3): void {
     this.drop(door)
-    this.doors.push({ at: door, clicked: performance.now(), seen: false })
+    this.doors.push({ at: door, clicked: performance.now(), seen: false, held: false })
   }
 
   drop (door: Vec3): void {
@@ -55,11 +55,12 @@ export class DoorsBehind {
     this.doors = this.doors.filter(d => {
       const b = bot.blockAt(d.at) as DoorBlock | null
       if (b === null || d.at.offset(0.5, 0.5, 0.5).distanceTo(bot.entity.position) > LOST) return false
+      d.held = isPowered(b)
       if (isOpen(b)) d.seen = true
       else if (d.seen || performance.now() - d.clicked > UNANSWERED) return false
       return true
     })
-    return this.doors.filter(d => d.seen).map(d => d.at).filter(d => !ahead.some(([x, y, z]) => x === d.x && z === d.z && Math.abs(y - d.y) <= 1))
+    return this.doors.filter(d => d.seen && !d.held).map(d => d.at).filter(d => !ahead.some(([x, y, z]) => x === d.x && z === d.z && Math.abs(y - d.y) <= 1))
   }
 
   /** The door to close now: the body is out of it, in reach, and nobody else stands in it. */

@@ -29,6 +29,8 @@ export class Snapshot {
   thin: Uint8Array | null = null
   /** Chunk columns inside the box that were not loaded when it was built (their cells read as unsafe), as cx,cz keys. */
   missingColumns: Set<string> = new Set()
+  /** Cells that hold, or held, half an iron door (redstoneDoor.ts). */
+  readonly ironDoors: Array<readonly [number, number, number]> = []
   entityIdx: Int32Array = EMPTY_I32
   entityWeight: Int32Array = EMPTY_I32
   /** Cost-volume grid of the next solve (volumes.ts), same index as flags; null when it has none.
@@ -266,9 +268,14 @@ interface NoSpanBits {
   special: Uint8Array
   thin: Uint8Array
   states: Uint16Array
+  /** The section can hold an iron door. */
+  iron: boolean
 }
 
 const NO_SPECIAL = new Uint8Array(0)
+
+const isIron = (lut: BlockLut, state: number): boolean =>
+  lut.ironDoor !== undefined && state >= lut.ironDoor[0] && state <= lut.ironDoor[1]
 
 /** Resolve a BitArrayNoSpan palette once per section during a snapshot build.
  * Return null for unsupported layouts so callers can use the generic accessor. */
@@ -293,6 +300,7 @@ function noSpanBits (container: unknown, lut: BlockLut, cache: Map<unknown, NoSp
       const thin = new Uint8Array(n)
       const states = new Uint16Array(n)
       let ok = true
+      let iron = false
       for (let i = 0; i < n; i++) {
         const s = palette[i]
         if (typeof s !== 'number' || s < 0 || s > lut.maxStateId) { ok = false; break }
@@ -301,11 +309,12 @@ function noSpanBits (container: unknown, lut: BlockLut, cache: Map<unknown, NoSp
         special[i] = lut.special ? lut.special[s] : 0
         thin[i] = lut.thin ? lut.thin[s] : 0
         states[i] = s
+        if (isIron(lut, s)) iron = true
       }
       if (ok) {
         out = {
           words: ba.data, bitsPerValue: ba.bitsPerValue, valuesPerLong: ba.valuesPerLong, valueMask: ba.valueMask,
-          flags, heights, special, thin, states
+          flags, heights, special, thin, states, iron
         }
       }
     } else if (palette === undefined) {
@@ -318,7 +327,7 @@ function noSpanBits (container: unknown, lut: BlockLut, cache: Map<unknown, NoSp
       // Without a special grid this empty array is never indexed.
       out = {
         words: ba.data, bitsPerValue: ba.bitsPerValue, valuesPerLong: ba.valuesPerLong, valueMask: ba.valueMask,
-        flags: lut.flags, heights: lut.heights, special: lut.special ?? NO_SPECIAL, thin: lut.thin ?? NO_SPECIAL, states: directStates
+        flags: lut.flags, heights: lut.heights, special: lut.special ?? NO_SPECIAL, thin: lut.thin ?? NO_SPECIAL, states: directStates, iron: lut.ironDoor !== undefined
       }
     }
   }
@@ -470,6 +479,7 @@ export function buildSnapshot (bot: Bot, lut: BlockLut, box: Box, needStates: bo
                 if (states) states[idx] = pst[v]
                 if (special) special[idx] = ps[v]
                 if (thin) thin[idx] = pt[v]
+                if (bits.iron && isIron(lut, pst[v])) snap.ironDoors.push([x, y, z])
               }
             }
             continue
@@ -487,6 +497,7 @@ export function buildSnapshot (bot: Bot, lut: BlockLut, box: Box, needStates: bo
                   if (states) states[idx] = stateId
                   if (special) special[idx] = lutSpecial![stateId]
                   if (thin) thin[idx] = lutThin![stateId]
+                  if (isIron(lut, stateId)) snap.ironDoors.push([x, y, z])
                 }
               }
               continue
@@ -509,6 +520,7 @@ export function buildSnapshot (bot: Bot, lut: BlockLut, box: Box, needStates: bo
               if (states) states[idx] = stateId
               if (special) special[idx] = lutSpecial![stateId]
               if (thin) thin[idx] = lutThin![stateId]
+              if (isIron(lut, stateId)) snap.ironDoors.push([x, y, z])
             }
           }
         }
@@ -540,6 +552,7 @@ export function applySnapshotBlockUpdate (
     if (snap.states) snap.states[idx] = stateId
     if (snap.special) snap.special[idx] = lut.special ? lut.special[stateId] : 0
     if (snap.thin) snap.thin[idx] = lut.thin ? lut.thin[stateId] : 0
+    if (isIron(lut, stateId) && !snap.ironDoors.some(d => d[0] === x && d[1] === y && d[2] === z)) snap.ironDoors.push([x, y, z])
   } else {
     snap.flags[idx] = 0
     snap.heights[idx] = 0

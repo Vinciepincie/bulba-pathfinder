@@ -28,6 +28,8 @@ export interface BlockLut {
   /** Physics tables: slipperiness (0 = default) and SIM_* kind bits per state. */
   simSlip: Float64Array
   simKind: Uint8Array
+  /** First and last state of the iron door; absent on a version without one. */
+  ironDoor?: readonly [number, number]
 }
 
 const MAX_LUTS_PER_REGISTRY = 8
@@ -82,6 +84,7 @@ export function buildLut (bot: Bot, movements: Movements): BlockLut {
   const heights = new Uint8Array(maxStateId + 1)
   // Allocate special data only for features that need bubble, vine or slime rules.
   const vineBlock = registry.blocksArray.find(b => b.name === 'vine')
+  const iron = registry.blocksArray.find(b => b.name === 'iron_door')
   const vineClimb = vineBlock !== undefined && movements.climbables.has(vineBlock.id)
   const slimeMark = movements.allowParkourExtended
   const special = movements.useBubbleColumns || vineClimb || slimeMark ? new Uint8Array(maxStateId + 1) : null
@@ -203,6 +206,7 @@ export function buildLut (bot: Bot, movements: Movements): BlockLut {
     shapeData: Float32Array.from(shapeChunks),
     waterlogged,
     simSlip,
-    simKind
+    simKind,
+    ...(iron !== undefined ? { ironDoor: [iron.minStateId, iron.maxStateId] as const } : {})
   }
 }

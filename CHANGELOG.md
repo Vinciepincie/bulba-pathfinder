@@ -9,6 +9,8 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 
 - `movements.closeDoorsBehind` (off by default): the bot closes each door and gate its walk opened, once it is out of it.
   A door it found open stays open.
+- Iron doors, with `canOpenDoors`: a path goes through one that stands open, or that a pressure plate in front of it or
+  a button beside or above it opens. The bot steps on the plate or presses the button. All other iron doors stay walls.
 - Route hosting, opt-in with `createPathfinder({ routeHosting: true, hitboxPrecisionFix: false, useWorkerThreads: false })`
   (route hosting needs the other two off): `bot.pathfinder.followRoute(host)` stands
   aside while your own code drives the bot, for example step programs run in your own physics wrapper. While the route
@@ -160,6 +162,9 @@ This project follows [semantic versioning](https://semver.org/). Before 1.0, a m
 
 ### Fixed
 
+- Doors that move by themselves. A walk no longer clicks a door shut that a pressure plate or someone else has opened, and
+  it opens one that shuts on the way, where both stood still for 3.5 s before. `closeDoorsBehind` no longer opens a door
+  again that has just shut.
 - A movement packet carries the yaw its step was made with, as the vanilla client's does. Before, a turn went out one
   step early, and most turns were smoothed over several ticks on top, so an anticheat that simulates the player saw
   steps in a direction the bot was not facing. The walk itself is unchanged. It costs one `bot.look` a tick, as
