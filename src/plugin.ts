@@ -898,7 +898,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     /** Iron doors that did not open for this goal, by lower half and side, and until when that side counts as a wall. */
     const shutDoors = new Map<string, number>()
     /** Tries without getting through, by the same key. */
-    const ironTries = new Map<string, { door: Vec3, n: number, from: string, inside: boolean }>()
+    const ironTries = new Map<string, { door: Vec3, n: number, from: string, front: boolean, inside: boolean }>()
     /** What the current solve searches for: the goal, or first the cell in front of the iron door the body is shut in. */
     let solveGoal: Goal | null = null
     let retreating = false
@@ -3098,19 +3098,18 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     function countTry (door: Vec3, from: string): void {
       const key = sideKey(door, from)
       const t = ironTries.get(key)
-      ironTries.set(key, { door, n: (t?.n ?? 0) + 1, from, inside: t?.inside === true })
+      ironTries.set(key, { door, n: (t?.n ?? 0) + 1, from, front: true, inside: t?.inside === true })
     }
 
-    /** Each tick while tries count: a body that was in that doorway and is out of it by another side has passed it. */
+    /** Each tick while tries count: a body that went in by that side and is out by another one has passed the door. */
     function watchDoorways (): void {
       const at = bot.entity.position.floored()
       for (const [key, t] of ironTries) {
-        if (at.equals(t.door)) t.inside = true
-        else if (t.inside) {
-          const [dx, dz] = t.from.split(',').map(Number)
-          if ((at.x - t.door.x) * dx + (at.z - t.door.z) * dz > 0) t.inside = false
-          else ironTries.delete(key)
-        }
+        const [dx, dz] = t.from.split(',').map(Number)
+        if (at.equals(t.door)) t.inside = t.front
+        else if ((at.x - t.door.x) * dx + (at.z - t.door.z) * dz > 0) Object.assign(t, { front: true, inside: false })
+        else if (t.inside) ironTries.delete(key)
+        else t.front = false
       }
     }
 
@@ -3143,14 +3142,19 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       return false
     }
 
-    /** Whether the button being aimed at is still to be pressed: it opens that door from that side, which is as it was and on the path. */
+    /** Whether the button being aimed at is still to be pressed: it opens that door, which is as it was, from the side the path goes in by. */
     function pressWanted (): boolean {
       if (press === null || press.endedAt > 0 || stateGoal === null || !opensDoors(stateMovements)) return false
       const [dx, dz] = press.from.split(',').map(Number)
-      if (doorAt(press.door)?.stateId !== press.state || openerOf(doorAt, press.door, [dx, dz])?.block.position.equals(press.button) !== true) return false
       const at = press.door
+      const door = doorAt(at)
+      const opener = openerOf(doorAt, at, [dx, dz])
+      if (door === null || door.stateId !== press.state || opener === null || opener.plate || !opener.block.position.equals(press.button)) return false
       const here = (e: { x: number, y: number, z: number } | null): boolean => e !== null && e.x === at.x && e.y === at.y && e.z === at.z
-      return here(placingBlock) || path.some(n => n.toPlace.some(here))
+      if (!here(placingBlock) && !path.some(n => n.toPlace.some(here))) return false
+      const i = path.findIndex(n => { const c = cellOf(n); return here({ x: c[0], y: c[1], z: c[2] }) })
+      const side = i > 0 ? sideOf([cellOf(path[i - 1])[0], cellOf(path[i - 1])[2]], [at.x, at.z]) : entrySide(door)
+      return String(side) === press.from
     }
 
     /** `doorway` for a door in a path. A shut iron door that is left by an odd jump keeps its click: nobody walks into the panel. */

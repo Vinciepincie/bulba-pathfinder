@@ -463,8 +463,9 @@ describe('doors that move by themselves', () => {
 
     for (const core of ['js', 'wasm'] as const) {
       /** What computePath, getPathTo and reachable say about the way to x = 12. */
-      const answers = async (o: Options): Promise<unknown[]> => {
+      const answers = async (o: Options, setUp: (pf: any) => void = () => {}): Promise<unknown[]> => {
         const { pf } = iron({ core, ...o })
+        setUp(pf)
         const goal = new GoalBlock(12, 0, 0)
         const before = wasmSolves
         const { targets } = await pf.reachable([goal])
@@ -509,6 +510,13 @@ describe('doors that move by themselves', () => {
         const ledge = (w: VoxelWorld): void => { w.set(DOOR + 1, 0, 0, STONE); w.fill(DOOR, 2, 0, DOOR, 4, 0, 0) }
         expect(await answers({ open: true, start: DOOR, facing: 'south', world: ledge })).to.deep.equal(NO)
         expect(await answers({ start: DOOR, world: ledge })).to.deep.equal(NO)
+        // Nor over that block once the one on top of it is dug away.
+        const dig = (pf: any): void => {
+          pf.movements.canDig = true
+          for (const name of ['stone', 'iron_door']) pf.movements.blocksCantBreak.add(mcData.blocksByName[name].id)
+        }
+        const dirt = (w: VoxelWorld): void => { ledge(w); w.set(DOOR + 1, 1, 0, mcData.blocksByName.dirt.defaultState as number) }
+        for (const o of [{}, { open: true, facing: 'south' }]) expect(await answers({ start: DOOR, world: dirt, ...o }, dig)).to.deep.equal(NO)
         // Standing open the right way, the same drop is fine.
         expect(await answers({ open: true, world: w => { w.fill(DOOR + 1, -1, -6, DOOR + 1, -1, 6, 0); w.fill(DOOR + 1, -2, -6, DOOR + 1, -2, 6, STONE) } })).to.deep.equal(YES)
       })
@@ -684,6 +692,57 @@ describe('doors that move by themselves', () => {
       }
     })
 
+    it('in and out again on the far side is no way through it either: the tries stay counted', async () => {
+      let tries = 0
+      const s = iron({ buttons: WEST, world: w => { w.fill(DOOR, 0, 2, DOOR, 1, 2, 0) } })
+      s.pf.actions.activate = async () => { tries++; throw new Error('out of reach') }
+      const goal = new GoalBlock(12, 0, 0)
+      s.pf.setGoal(goal, true)
+      const p = s.bot.entity.position
+      const to = async (x: number, z: number): Promise<void> => {
+        Object.assign(goal, { x, z })
+        s.pf.replan({ hold: true })
+        await advance(s, 120, () => Math.hypot(p.x - x - 0.5, p.z - z - 0.5) < 0.35)
+        expect([Math.floor(p.x), Math.floor(p.z)]).to.deep.equal([x, z])
+      }
+      for (let i = 0; i < 5; i++) {
+        const n = tries
+        Object.assign(goal, { x: 12, z: 0 })
+        s.pf.replan({ hold: true })
+        await advance(s, 60, () => tries > n || p.x > 8)
+        await to(8, 2)
+        s.move(true, true)
+        await advance(s, 3)
+        await to(8, 0)
+        await to(DOOR, 0)
+        await to(8, 0)
+        s.move(false)
+        await advance(s, 3)
+        await to(8, 2)
+        await to(2, 0)
+      }
+      expect(tries).to.equal(3)
+    })
+
+    it('a new path goes in by another side while the bot turns to the button: that side\'s button is pressed', async () => {
+      // The way in from the north: a gap in the wall, with its button over the cell in front of the door.
+      const north: Options['buttons'] = [{ at: [DOOR, 1, -1], facing: 'east' }]
+      const s = iron({ buttons: [...WEST as [], ...north as []], world: w => { w.fill(DOOR, 0, -2, DOOR, 1, -1, 0) } })
+      const pressed: string[] = []
+      const { activateBlock } = s.bot
+      s.bot.activateBlock = async (b: any) => { pressed.push(String(b.position)); return activateBlock.call(s.bot, b) }
+      s.pf.setGoal(new GoalBlock(12, 0, 0))
+      await whileAiming(s, () => {
+        // The server puts the body elsewhere. The other gap leads nowhere but to the door.
+        s.world.fill(DOOR + 1, 0, -2, DOOR + 1, 1, -1, STONE)
+        s.bot.entity.position.set(DOOR + 0.5, 0, -0.5)
+        s.pf.replan({ hold: true })
+      })
+      await advance(s, 60)
+      expect(pressed).to.deep.equal([String(new Vec3(DOOR, 1, -1))])
+      expect(s.bot.entity.position.x).to.be.above(11)
+    })
+
     it('the button is replaced, or the profile stops opening doors, while the bot turns to it: nothing is clicked', async () => {
       const chest = mcData.blocksByName.chest.minStateId as number
       for (const change of [
@@ -709,6 +768,18 @@ describe('doors that move by themselves', () => {
         await whileAiming(s, () => { change(s) })
         expect(s.clicks).to.deep.equal([])
       }
+    })
+
+    it('a plate takes the place of the button while the bot turns to it: nothing is clicked', async () => {
+      const s = iron({ buttons: [{ at: [DOOR - 1, 0, 0], facing: 'west' }] })
+      s.pf.setGoal(new GoalBlock(12, 0, 0))
+      await whileAiming(s, () => {
+        const at = new Vec3(DOOR - 1, 0, 0)
+        const old = s.bot.blockAt(at)
+        s.world.set(at.x, at.y, at.z, stateOf('stone_pressure_plate', { powered: 'false' }))
+        s.bot.emit('blockUpdate', old, s.bot.blockAt(at))
+      })
+      expect(s.clicks).to.deep.equal([])
     })
 
     it('the wall behind the button goes while the bot turns to it: the other button is pressed', async () => {
