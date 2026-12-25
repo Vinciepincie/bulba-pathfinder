@@ -175,8 +175,8 @@ export class Movements {
   /** Also activate closed non-iron doors when canOpenDoors is enabled. Default true;
    * mineflayer-pathfinder handles only fence gates. */
   canOpenRealDoors: boolean
-  /** The iron doors a path may use, by their plate or button or standing open: all (default), none, or those this gives
-   * true for, asked with the lower half's position. The others are walls. Needs both options above. */
+  /** The iron doors the bot may open, by plate or button, and plan through: all (default), none, or those this gives
+   * true for, asked with the lower half's position. Needs both options above. */
   canOpenIronDoors: boolean | ((door: Vec3) => boolean)
   /** Close each door or gate the walk opened once the body is out of it. One found open stays open. Executor only;
    * default false. */

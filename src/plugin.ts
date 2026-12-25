@@ -1110,9 +1110,12 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     /** Routes opened so far, so also the last route's number: a search begun before one reads a world the route may
      * have changed. */
     let routeEpoch = 0
+    /** A `canOpenIronDoors` rule is answering now: it can start nothing here. */
+    let ruling = false
     /** Refuses a call of pf's own users while a route is open, before it does anything; with `since`, also a search
-     * whose next slice comes after a route that opened and ended since it began. */
+     * whose next slice comes after a route that opened and ended since it began. Also a call out of `canOpenIronDoors`. */
     function refuseInRoute (what: string, since?: number): void {
+      if (ruling) throw new Error(`canOpenIronDoors only answers yes or no: it cannot call ${what}`)
       if (route !== null || (since !== undefined && since !== routeEpoch)) throw routeRefusedError('route_active', what)
     }
     /** Synchronous search work of a query running now: a callback of its (an exclusion, a goal) can open no route. */
@@ -3062,12 +3065,20 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     function ironAllowed (movements: Movements, door: Vec3): boolean {
       const rule = movements.canOpenIronDoors
       if (typeof rule !== 'function') return rule === true
+      if (ruling) return false
+      ruling = true
       try {
-        return searchWork(() => rule(door.clone())) === true
+        const said: unknown = searchWork(() => rule(door.clone()))
+        // Nobody else handles the rejection of a promise it gives by mistake.
+        if (typeof said === 'object' && said !== null) Promise.resolve(said).catch(() => {})
+        return said === true
       } catch (err) {
-        if (!ironRuleFailed) warn(`[bulba-pathfinder] canOpenIronDoors threw, so that door is not used: ${String(err)}`)
+        if (ironRuleFailed) return false
         ironRuleFailed = true
+        try { warn(`[bulba-pathfinder] canOpenIronDoors threw, so that door is not used: ${printable(err) ?? 'a value that cannot be printed'}`) } catch {}
         return false
+      } finally {
+        ruling = false
       }
     }
 
@@ -3077,7 +3088,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     /** `from`: the body, or where a query starts. `drive`: the walk's own search, which knows the doors that failed. */
     function ironDoors (snap: Snapshot, lut: BlockLut, movements: Movements, from: Vec3, drive = false): void {
       snap.bannedEdges = null
-      const use = opensDoors(movements) && (movements.canOpenIronDoors === true || typeof movements.canOpenIronDoors === 'function')
+      const use = opensDoors(movements)
       // A profile that opens no doors never looks for them.
       if (!use && snap.ironDoors === null) return
       snap.ironDoors ??= findIronDoors(bot, lut, snap.meta)
@@ -3122,8 +3133,10 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const at = bot.entity.position.floored()
       for (const [key, t] of ironTries) {
         const [dx, dz] = t.from.split(',').map(Number)
-        if (at.equals(t.door)) t.inside = t.front
-        else if ((at.x - t.door.x) * dx + (at.z - t.door.z) * dz > 0) Object.assign(t, { front: true, inside: false })
+        if (at.x === t.door.x && at.z === t.door.z) {
+          // Up or down leaves a doorway by no side.
+          if (at.y === t.door.y || at.y === t.door.y + 1) t.inside = t.front
+        } else if ((at.x - t.door.x) * dx + (at.z - t.door.z) * dz > 0) Object.assign(t, { front: true, inside: false })
         else if (t.inside) ironTries.delete(key)
         else t.front = false
       }
@@ -4971,15 +4984,11 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             done()
             return
           }
-          if (door !== null && iron) {
-            const given = path
-            const allowed = ironAllowed(stateMovements, door.position)
-            if (!allowed || path !== given) {
-              freeUse(turn)
-              // Allowed when this path was made: the next one goes around. The rule may have set another goal.
-              if (path === given) resetPath('place_error')
-              return
-            }
+          if (door !== null && iron && !ironAllowed(stateMovements, door.position)) {
+            // Allowed when this path was made: the next one goes around.
+            lockUseBlock.release()
+            resetPath('place_error')
+            return
           }
           const from = door !== null && iron ? String(entrySide(door)) : ''
           const target = door === null ? block : doorTarget(door, from)

@@ -516,20 +516,68 @@ describe('doors that move by themselves', () => {
         expect([end, s.clicks]).to.deep.equal(['NoPath', []])
       })
 
-      it('a rule that sets another goal while the bot is at the door: that goal is walked, nothing is pressed', async () => {
-        for (const say of [true, false]) {
-          const s = iron({ buttons: WEST })
-          let turned = false
-          s.pf.movements.canOpenIronDoors = () => {
-            if (turned || s.bot.entity.position.x < DOOR - 1) return true
-            turned = true
-            s.pf.setGoal(new GoalBlock(1, 0, 0))
-            return say
+      it('a rule that calls the pathfinder is refused there: the door is not used, and nothing breaks', async () => {
+        const calls: Array<(pf: any) => unknown> = [
+          pf => pf.setGoal(null), pf => pf.setGoal(new GoalBlock(1, 0, 0)), pf => pf.setMovements(pf.movements), pf => pf.replan(),
+          pf => pf.getPathTo(pf.movements, new GoalBlock(1, 0, 0)), pf => pf.reachable([new GoalBlock(1, 0, 0)])
+        ]
+        const real = console.warn
+        console.warn = () => {}
+        try {
+          for (const [i, call] of calls.entries()) {
+            for (const start of [1, DOOR]) {
+              const s = iron({ buttons: WEST, start })
+              let deep = 0
+              let deepest = 0
+              s.pf.movements.canOpenIronDoors = () => {
+                deepest = Math.max(deepest, ++deep)
+                try { call(s.pf) } finally { deep-- }
+                return false
+              }
+              expect(await walk(s, 12), `call ${i} from ${start}`).to.equal('NoPath')
+              expect([deepest, s.clicks, s.pf.isBuilding()]).to.deep.equal([1, [], false])
+            }
           }
-          s.pf.setGoal(new GoalBlock(12, 0, 0))
-          await advance(s, 200, () => turned && s.bot.entity.position.x < 2)
-          expect([turned, Math.floor(s.bot.entity.position.x), s.clicks], String(say)).to.deep.equal([true, 1, []])
+        } finally {
+          console.warn = real
         }
+      })
+
+      it('a promise that fails, or a value that cannot be printed, thrown at the door: no crash, and the bot can click again', async () => {
+        const lost: unknown[] = []
+        const onLost = (e: unknown): void => { lost.push(e) }
+        const real = console.warn
+        process.on('unhandledRejection', onLost)
+        console.warn = () => { throw new Error('a logger that throws') }
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-throw-literal
+          for (const bad of [async () => { throw new Error('bad') }, () => { throw Object.create(null) }]) {
+            const s = iron({ buttons: WEST })
+            let bads = 0
+            s.pf.movements.canOpenIronDoors = () => s.bot.entity.position.x < DOOR - 1 ? true : (bads++, (bad as () => unknown)())
+            expect(await walk(s, 12)).to.equal('NoPath')
+            expect([bads > 0, s.clicks, s.pf.isBuilding()]).to.deep.equal([true, [], false])
+            s.pf.movements.canOpenIronDoors = true
+            expect(await walk(s, 12)).to.be.a('number')
+            expect(s.clicks).to.deep.equal(['stone_button'])
+          }
+          await new Promise(resolve => setTimeout(resolve, 20))
+        } finally {
+          process.off('unhandledRejection', onLost)
+          console.warn = real
+        }
+        expect(lost).to.deep.equal([])
+      })
+
+      it('the answer changes on the way to a plate: after replan() the bot goes no further that way', async () => {
+        const s = iron({ plates: [5, 7] })
+        let end = ''
+        s.pf.goto(new GoalBlock(12, 0, 0)).then(() => { end = 'there' }, (e: Error) => { end = e.name })
+        await advance(s, 60, () => s.bot.entity.position.x > 2.5)
+        s.pf.movements.canOpenIronDoors = () => false
+        s.pf.replan({ hold: true })
+        await advance(s, 100, () => end !== '')
+        expect([end, s.serverOpen(), s.bot.entity.position.x < 4.7]).to.deep.equal(['NoPath', false, true])
       })
 
       it('shut in behind a door that is not allowed: its button is not pressed', async () => {
@@ -589,6 +637,8 @@ describe('doors that move by themselves', () => {
           expect(await answers({ buttons: WEST }, pf => { pf.movements.canOpenIronDoors = rule })).to.deep.equal(answer)
           expect(await answers({ open: true }, pf => { pf.movements.canOpenIronDoors = rule })).to.deep.equal(answer)
         }
+        // Inside a shut one the panel is ahead, however it is refused.
+        for (const rule of [false, () => false]) expect(await answers({ start: DOOR }, pf => { pf.movements.canOpenIronDoors = rule })).to.deep.equal(NO)
         // Plates north and south of the door, walled off from the way in.
         const beside = (w: VoxelWorld): void => { w.set(DOOR, 0, 1, plate); w.set(DOOR, 0, -1, plate) }
         expect(await answers({ world: beside })).to.deep.equal(NO)
@@ -827,6 +877,23 @@ describe('doors that move by themselves', () => {
         await advance(s, 3)
         await to(8, 2)
         await to(2, 0)
+      }
+      expect(tries).to.equal(3)
+    })
+
+    it('a hop in the doorway is no way through it: the tries stay counted', async () => {
+      let tries = 0
+      const s = iron({ buttons: WEST, world: w => { w.fill(DOOR, 2, 0, DOOR, 4, 0, 0) } })
+      s.pf.actions.activate = async () => { tries++; throw new Error('out of reach') }
+      s.pf.setGoal(new GoalBlock(12, 0, 0), true)
+      const p = s.bot.entity.position
+      for (let i = 0; i < 5; i++) {
+        const n = tries
+        await advance(s, 60, () => tries > n)
+        for (const [x, y] of [[DOOR + 0.4, 0], [DOOR + 0.4, 1.1], [DOOR + 0.4, 0], [DOOR - 0.5, 0]]) {
+          p.set(x, y, 0.5)
+          await advance(s, 1)
+        }
       }
       expect(tries).to.equal(3)
     })
