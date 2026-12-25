@@ -28,7 +28,7 @@ export interface BlockLut {
   /** Physics tables: slipperiness (0 = default) and SIM_* kind bits per state. */
   simSlip: Float64Array
   simKind: Uint8Array
-  /** First and last state of the iron door; absent on a version without one. */
+  /** First and last state of the iron door; absent without one, or when the profile opens it by hand (`doors`). */
   ironDoor?: readonly [number, number]
 }
 
@@ -207,6 +207,6 @@ export function buildLut (bot: Bot, movements: Movements): BlockLut {
     waterlogged,
     simSlip,
     simKind,
-    ...(iron !== undefined ? { ironDoor: [iron.minStateId, iron.maxStateId] as const } : {})
+    ...(iron !== undefined && !movements.doors.has(iron.id) ? { ironDoor: [iron.minStateId, iron.maxStateId] as const } : {})
   }
 }

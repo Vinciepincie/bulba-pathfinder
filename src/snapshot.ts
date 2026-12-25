@@ -31,6 +31,8 @@ export class Snapshot {
   missingColumns: Set<string> = new Set()
   /** Cells that hold, or held, half an iron door (redstoneDoor.ts). */
   readonly ironDoors: Array<readonly [number, number, number]> = []
+  /** Moves no search makes, as (from cell, to cell) index pairs: how iron doors are crossed. Set before every solve. */
+  bannedEdges: Int32Array | null = null
   entityIdx: Int32Array = EMPTY_I32
   entityWeight: Int32Array = EMPTY_I32
   /** Cost-volume grid of the next solve (volumes.ts), same index as flags; null when it has none.
@@ -363,6 +365,7 @@ export function buildSnapshot (bot: Bot, lut: BlockLut, box: Box, needStates: bo
   const lutSpecial = lut.special
   const lutThin = lut.thin
   const maxStateId = lut.maxStateId
+  const [ironLo, ironHi] = lut.ironDoor ?? [maxStateId + 1, -1]
 
   const cx0 = box.x0 >> 4
   const cx1 = box.x1 >> 4
@@ -459,6 +462,7 @@ export function buildSnapshot (bot: Bot, lut: BlockLut, box: Box, needStates: bo
             const ps = bits.special
             const pt = bits.thin
             const pst = bits.states
+            const iron = bits.iron
             for (let x = bx0; x <= bx1; x++) {
               const ci = zPart | (x & 15)
               // Mirror of BitArrayNoSpan.get: values never straddle a long.
@@ -479,7 +483,7 @@ export function buildSnapshot (bot: Bot, lut: BlockLut, box: Box, needStates: bo
                 if (states) states[idx] = pst[v]
                 if (special) special[idx] = ps[v]
                 if (thin) thin[idx] = pt[v]
-                if (bits.iron && isIron(lut, pst[v])) snap.ironDoors.push([x, y, z])
+                if (iron && pst[v] >= ironLo && pst[v] <= ironHi) snap.ironDoors.push([x, y, z])
               }
             }
             continue
@@ -497,7 +501,7 @@ export function buildSnapshot (bot: Bot, lut: BlockLut, box: Box, needStates: bo
                   if (states) states[idx] = stateId
                   if (special) special[idx] = lutSpecial![stateId]
                   if (thin) thin[idx] = lutThin![stateId]
-                  if (isIron(lut, stateId)) snap.ironDoors.push([x, y, z])
+                  if (stateId >= ironLo && stateId <= ironHi) snap.ironDoors.push([x, y, z])
                 }
               }
               continue
@@ -520,7 +524,7 @@ export function buildSnapshot (bot: Bot, lut: BlockLut, box: Box, needStates: bo
               if (states) states[idx] = stateId
               if (special) special[idx] = lutSpecial![stateId]
               if (thin) thin[idx] = lutThin![stateId]
-              if (isIron(lut, stateId)) snap.ironDoors.push([x, y, z])
+              if (stateId >= ironLo && stateId <= ironHi) snap.ironDoors.push([x, y, z])
             }
           }
         }

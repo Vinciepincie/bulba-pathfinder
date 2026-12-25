@@ -121,6 +121,8 @@ export interface ActivateOptions extends BaseActionOptions {
   sneak?: boolean
   /** Wait for rotation before clicking (default true); the path executor skips this when already facing a door. */
   settle?: boolean
+  /** Asked right before the click, after the turn: false leaves the block alone, and the call still resolves. */
+  still?: () => boolean
 }
 
 /** How aggressively breaks and placements are spaced out. */

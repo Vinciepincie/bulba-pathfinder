@@ -197,7 +197,8 @@ export class SolverWorkerHost {
 
   /** Null when the worker is unavailable; the caller solves on the main thread. */
   async solve (req: WorkerSolveRequest): Promise<WorkerSolveHandle | null> {
-    // The caller sets the grid per solve and may reuse the snapshot before this resumes.
+    // The caller sets these per solve and may reuse the snapshot before this resumes.
+    const bannedEdges = req.snapshot.bannedEdges
     const volume = req.snapshot.volume
     const volumeKey = req.snapshot.volumeKey
     const aw = await this.ensureWorker()
@@ -240,7 +241,8 @@ export class SolverWorkerHost {
       startPos: req.startPos,
       vanillaJump: req.vanillaJump,
       // Only set with a grid, so a solve without volumes posts the same message as before.
-      ...(volume !== null ? { volumeBuf: sharedVolume(volume), volumeKey, volumeOn: true } : {})
+      ...(volume !== null ? { volumeBuf: sharedVolume(volume), volumeKey, volumeOn: true } : {}),
+      ...(bannedEdges !== null ? { bannedEdges } : {})
     })
 
     return {
@@ -254,6 +256,7 @@ export class SolverWorkerHost {
   /** Null when the worker is unavailable; the caller searches on the main thread. */
   async reach (req: WorkerReachRequest): Promise<WorkerReachHandle | null> {
     // Read before awaiting, as solve does: the caller may reuse the snapshot meanwhile.
+    const bannedEdges = req.snapshot.bannedEdges
     const volume = req.snapshot.volume
     const volumeKey = req.snapshot.volumeKey
     const aw = await this.ensureWorker()
@@ -289,7 +292,8 @@ export class SolverWorkerHost {
       cancelBuf,
       digFingerprint: req.dig ? req.dig.fingerprint : null,
       core: req.core,
-      ...(volume !== null ? { volumeBuf: sharedVolume(volume), volumeKey } : {})
+      ...(volume !== null ? { volumeBuf: sharedVolume(volume), volumeKey } : {}),
+      ...(bannedEdges !== null ? { bannedEdges } : {})
     })
     return { promise, cancel: () => { Atomics.store(cancelFlag, 0, 1) } }
   }

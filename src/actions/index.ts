@@ -109,6 +109,7 @@ function createActivate (ctx: ActionContext) {
           bot.setControlState('sneak', true)
           await waitTicks(bot, 2)
         }
+        if (options.still?.() === false) return
         await untilStopped(bot, () => bot.activateBlock(live, aim ? aim.face : undefined), options.signal)
         bot.emit('pathfinder:activate', pos, live)
         return

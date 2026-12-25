@@ -91,6 +91,40 @@ describe('worker round-trip', function () {
     }
   })
 
+  it('banned edges reach the worker: neither core makes those moves, in a solve or a reach, and they do not outlast it', async () => {
+    const world = new VoxelWorld({ x0: -4, y0: -2, z0: -4, x1: 20, y1: 8, z1: 20 })
+    world.fill(-4, -1, -4, 20, -1, 20, STONE)
+    const bot = makeFakeBot(world)
+    const movements = makeOurMovements(bot)
+    const lut = lutFor(bot, movements)
+    const snapshot = snapshotFromWorld(world, lut)
+    bakeEntityIndex(snapshot, movements)
+    // Every move into the goal's cell.
+    const into: number[] = []
+    for (let x = -4; x <= 20; x++) for (let y = -1; y <= 3; y++) for (let z = -4; z <= 20; z++) into.push(snapshot.index(x, y, z), snapshot.index(8, 0, 8))
+    const goal = serializeGoal(new GoalBlock(8, 0, 8))!
+    const host = new SolverWorkerHost()
+    host.setEntryPath(workerEntry)
+    const base = { snapshot, lut, cfg: movements.toConfig(), start: { x: 0, y: 0, z: 0 } }
+    const ask = async (core: 'wasm' | 'js'): Promise<[string | undefined, string, boolean]> => {
+      const solve = await (await host.solve({ ...base, goal, timeout: 5000, searchRadius: -1, sliceMs: 40, core, onPartial: () => {} }))!.promise
+      const reach = await (await host.reach({ ...base, targets: [goal], deadline: performance.now() + 5000, exact: false, maxCost: -1, core }))!.promise
+      expect(reach.engine).to.equal(solve.engine)
+      return [solve.engine, solve.status, reach.targets[0].reached]
+    }
+    try {
+      for (let i = 0; i < 100 && (await ask('wasm'))[0] !== 'wasm'; i++) await new Promise(resolve => setTimeout(resolve, 20))
+      for (const core of ['wasm', 'js'] as const) {
+        snapshot.bannedEdges = Int32Array.from(into)
+        expect(await ask(core)).to.deep.equal([core, 'noPath', false])
+        snapshot.bannedEdges = null
+        expect(await ask(core)).to.deep.equal([core, 'success', true])
+      }
+    } finally {
+      await host.terminate()
+    }
+  })
+
   it('two sequential solves reuse the worker; results stay independent', async () => {
     const { host, req } = makeScene()
     try {

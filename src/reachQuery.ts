@@ -35,7 +35,7 @@ export interface ReachHost {
   warn: (message: string) => void
   computeStartMove: (from: Vec3, profile: Movements) => XYZ
   applyBans: (snap: Snapshot) => void
-  ironDoors: (snap: Snapshot, lut: BlockLut, movements: Movements) => void
+  ironDoors: (snap: Snapshot, lut: BlockLut, movements: Movements, from: Vec3) => void
   solveConfig: (movements: Movements) => MovementsConfig
   digData: (movements: Movements) => DigData
   touchedMissing: (raw: { touchedChunks: Array<[number, number]> }, missing: Set<string>) => boolean
@@ -244,7 +244,7 @@ function prepare (host: ReachHost, targets: ReadonlyArray<Goal | XYZ>, options: 
   const snapshot = buildSnapshot(host.bot, lut, box, needStates, nextSnapshotGeneration())
   bakeEntityIndex(snapshot, movements)
   host.applyBans(snapshot)
-  host.ironDoors(snapshot, lut, movements)
+  host.ironDoors(snapshot, lut, movements, from)
   const grid = rasterizeVolumes(snapshot.meta, volumes, { start })
   snapshot.volume = grid?.data ?? null
   snapshot.volumeKey = grid?.key ?? ''

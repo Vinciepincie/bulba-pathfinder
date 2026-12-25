@@ -77,6 +77,8 @@ interface SolveMessage {
   volumeKey?: string
   /** Volumes are active: the physics-hop pipeline does not run. */
   volumeOn?: boolean
+  /** Moves the search never makes (Snapshot.bannedEdges), absent without any. */
+  bannedEdges?: Int32Array | null
 }
 
 /** Prewarm: size the wasm arena for a box of this many cells now. */
@@ -110,6 +112,7 @@ interface ReachMessage {
   core?: 'wasm' | 'js'
   volumeBuf?: SharedArrayBuffer | null
   volumeKey?: string
+  bannedEdges?: Int32Array | null
 }
 
 type InMessage = LutMessage | DigMessage | SolveMessage | ReserveMessage | ReachMessage
@@ -136,7 +139,7 @@ function runReach (msg: ReachMessage): RawReachResult {
     thin: msg.thinBuf ? new Uint8Array(msg.thinBuf) : null,
     entityIdx: msg.entityIdx,
     entityWeight: msg.entityWeight,
-    bannedEdges: null as Int32Array | null,
+    bannedEdges: msg.bannedEdges ?? null,
     volume: msg.volumeBuf != null ? new Uint16Array(msg.volumeBuf) : null
   }
   const states = msg.statesBuf ? new Uint16Array(msg.statesBuf) : null
@@ -404,7 +407,7 @@ port.on('message', (msg: InMessage) => {
         thin: msg.thinBuf ? new Uint8Array(msg.thinBuf) : null,
         entityIdx: msg.entityIdx,
         entityWeight: msg.entityWeight,
-        bannedEdges: null as Int32Array | null,
+        bannedEdges: msg.bannedEdges ?? null,
         volume: msg.volumeBuf != null ? new Uint16Array(msg.volumeBuf) : null
       }
       const cancelFlag = new Int32Array(msg.cancelBuf)
@@ -443,6 +446,7 @@ port.on('message', (msg: InMessage) => {
               thin: snap.thin,
               entityIdx: msg.entityIdx,
               entityWeight: msg.entityWeight,
+              bannedEdges: snap.bannedEdges,
               volume: snap.volume,
               volumeKey: msg.volumeKey
             },
@@ -467,7 +471,7 @@ port.on('message', (msg: InMessage) => {
             meta: msg.meta, flags: snap.flags, heights: snap.heights,
             states: msg.statesBuf ? new Uint16Array(msg.statesBuf) : null,
             special: snap.special, thin: snap.thin, entityIdx: msg.entityIdx, entityWeight: msg.entityWeight,
-            bannedEdges: null as Int32Array | null, volume: snap.volume, volumeKey: msg.volumeKey
+            bannedEdges: snap.bannedEdges, volume: snap.volume, volumeKey: msg.volumeKey
           }
           const hops = hopPipeline(msg, result, cancelFlag,
             (start, timeoutMs, goal) => ws.solve(wasmSnap, msg.cfg, goal ?? msg.goal, start, dig ? dig.data : null, {

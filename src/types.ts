@@ -312,6 +312,8 @@ export interface NoPathDump {
   /** The solve's movements profile (Movements.toConfig()). */
   cfg: MovementsConfig
   visitedNodes: number
+  /** Moves the search never made (Snapshot.bannedEdges): how iron doors are crossed. Absent without any. */
+  bannedEdges?: Int32Array
   /** The search's cost-volume grid (Snapshot.volume) and its key; absent when it had no volumes. */
   volume?: Uint16Array
   volumeKey?: string

@@ -13,7 +13,7 @@ export type Side = readonly [number, number]
 
 const FACING: Readonly<Record<string, Side>> = { north: [0, -1], south: [0, 1], west: [-1, 0], east: [1, 0] }
 /** Panel thickness of every door. */
-const PANEL = 3 / 16
+export const PANEL = 3 / 16
 
 // `|| 0` turns -0 into 0.
 const opposite = (s: Side): Side => [-s[0] || 0, -s[1] || 0]
