@@ -29,8 +29,8 @@ export class Snapshot {
   thin: Uint8Array | null = null
   /** Chunk columns inside the box that were not loaded when it was built (their cells read as unsafe), as cx,cz keys. */
   missingColumns: Set<string> = new Set()
-  /** Cells that hold, or held, half an iron door (redstoneDoor.ts). */
-  readonly ironDoors: Array<readonly [number, number, number]> = []
+  /** Cells that hold, or held, half an iron door; null until a search that opens doors looks for them (findIronDoors). */
+  ironDoors: Array<readonly [number, number, number]> | null = null
   /** Moves no search makes, as (from cell, to cell) index pairs: how iron doors are crossed. Set before every solve. */
   bannedEdges: Int32Array | null = null
   entityIdx: Int32Array = EMPTY_I32
@@ -270,14 +270,9 @@ interface NoSpanBits {
   special: Uint8Array
   thin: Uint8Array
   states: Uint16Array
-  /** The section can hold an iron door. */
-  iron: boolean
 }
 
 const NO_SPECIAL = new Uint8Array(0)
-
-const isIron = (lut: BlockLut, state: number): boolean =>
-  lut.ironDoor !== undefined && state >= lut.ironDoor[0] && state <= lut.ironDoor[1]
 
 /** Resolve a BitArrayNoSpan palette once per section during a snapshot build.
  * Return null for unsupported layouts so callers can use the generic accessor. */
@@ -302,7 +297,6 @@ function noSpanBits (container: unknown, lut: BlockLut, cache: Map<unknown, NoSp
       const thin = new Uint8Array(n)
       const states = new Uint16Array(n)
       let ok = true
-      let iron = false
       for (let i = 0; i < n; i++) {
         const s = palette[i]
         if (typeof s !== 'number' || s < 0 || s > lut.maxStateId) { ok = false; break }
@@ -311,12 +305,11 @@ function noSpanBits (container: unknown, lut: BlockLut, cache: Map<unknown, NoSp
         special[i] = lut.special ? lut.special[s] : 0
         thin[i] = lut.thin ? lut.thin[s] : 0
         states[i] = s
-        if (isIron(lut, s)) iron = true
       }
       if (ok) {
         out = {
           words: ba.data, bitsPerValue: ba.bitsPerValue, valuesPerLong: ba.valuesPerLong, valueMask: ba.valueMask,
-          flags, heights, special, thin, states, iron
+          flags, heights, special, thin, states
         }
       }
     } else if (palette === undefined) {
@@ -329,7 +322,7 @@ function noSpanBits (container: unknown, lut: BlockLut, cache: Map<unknown, NoSp
       // Without a special grid this empty array is never indexed.
       out = {
         words: ba.data, bitsPerValue: ba.bitsPerValue, valuesPerLong: ba.valuesPerLong, valueMask: ba.valueMask,
-        flags: lut.flags, heights: lut.heights, special: lut.special ?? NO_SPECIAL, thin: lut.thin ?? NO_SPECIAL, states: directStates, iron: lut.ironDoor !== undefined
+        flags: lut.flags, heights: lut.heights, special: lut.special ?? NO_SPECIAL, thin: lut.thin ?? NO_SPECIAL, states: directStates
       }
     }
   }
@@ -365,7 +358,6 @@ export function buildSnapshot (bot: Bot, lut: BlockLut, box: Box, needStates: bo
   const lutSpecial = lut.special
   const lutThin = lut.thin
   const maxStateId = lut.maxStateId
-  const [ironLo, ironHi] = lut.ironDoor ?? [maxStateId + 1, -1]
 
   const cx0 = box.x0 >> 4
   const cx1 = box.x1 >> 4
@@ -462,7 +454,6 @@ export function buildSnapshot (bot: Bot, lut: BlockLut, box: Box, needStates: bo
             const ps = bits.special
             const pt = bits.thin
             const pst = bits.states
-            const iron = bits.iron
             for (let x = bx0; x <= bx1; x++) {
               const ci = zPart | (x & 15)
               // Mirror of BitArrayNoSpan.get: values never straddle a long.
@@ -483,7 +474,6 @@ export function buildSnapshot (bot: Bot, lut: BlockLut, box: Box, needStates: bo
                 if (states) states[idx] = pst[v]
                 if (special) special[idx] = ps[v]
                 if (thin) thin[idx] = pt[v]
-                if (iron && pst[v] >= ironLo && pst[v] <= ironHi) snap.ironDoors.push([x, y, z])
               }
             }
             continue
@@ -501,7 +491,6 @@ export function buildSnapshot (bot: Bot, lut: BlockLut, box: Box, needStates: bo
                   if (states) states[idx] = stateId
                   if (special) special[idx] = lutSpecial![stateId]
                   if (thin) thin[idx] = lutThin![stateId]
-                  if (stateId >= ironLo && stateId <= ironHi) snap.ironDoors.push([x, y, z])
                 }
               }
               continue
@@ -524,7 +513,6 @@ export function buildSnapshot (bot: Bot, lut: BlockLut, box: Box, needStates: bo
               if (states) states[idx] = stateId
               if (special) special[idx] = lutSpecial![stateId]
               if (thin) thin[idx] = lutThin![stateId]
-              if (stateId >= ironLo && stateId <= ironHi) snap.ironDoors.push([x, y, z])
             }
           }
         }
@@ -536,6 +524,40 @@ export function buildSnapshot (bot: Bot, lut: BlockLut, box: Box, needStates: bo
     console.log(`[pf-timing] snapshot rows: fast=${rowsFast} uniform=${rowsUniform} get=${rowsGet} generic=${rowsGeneric} missingColumns=${colsMissing}`)
   }
   return snap
+}
+
+/** The box's cells that hold half an iron door, read from the world now. The section palettes rule out nearly all. */
+export function findIronDoors (bot: Bot, lut: BlockLut, m: SnapshotMeta): Array<readonly [number, number, number]> {
+  const out: Array<readonly [number, number, number]> = []
+  if (lut.ironDoor === undefined) return out
+  const [lo, hi] = lut.ironDoor
+  const isIron = (s: unknown): boolean => typeof s === 'number' && s >= lo && s <= hi
+  const world = bot.world as unknown as WorldLike
+  const [x1, y1, z1] = [m.x0 + m.w - 1, m.y0 + m.h - 1, m.z0 + m.l - 1]
+  for (let cx = m.x0 >> 4; cx <= x1 >> 4; cx++) {
+    for (let cz = m.z0 >> 4; cz <= z1 >> 4; cz++) {
+      let column: ColumnLike | null | undefined
+      try { column = world.getColumn(cx, cz) } catch { column = null }
+      if (!column) continue
+      const { sections, minY } = column
+      const known = Array.isArray(sections) && typeof minY === 'number' && (minY & 15) === 0
+      for (let y = m.y0; y <= y1; y = ((y >> 4) + 1) << 4) {
+        const data = known ? (sections[(y - (minY as number)) >> 4] as { data?: { value?: unknown, palette?: unknown } } | null | undefined)?.data : undefined
+        if (known && (data === undefined || data === null || (typeof data.value === 'number' && !isIron(data.value)) ||
+            (Array.isArray(data.palette) && !data.palette.some(isIron)))) continue
+        for (let by = y; by <= Math.min(y1, y | 15); by++) {
+          for (let z = Math.max(m.z0, cz << 4); z <= Math.min(z1, (cz << 4) + 15); z++) {
+            for (let x = Math.max(m.x0, cx << 4); x <= Math.min(x1, (cx << 4) + 15); x++) {
+              let s = -1
+              try { s = column.getBlockStateId({ x: x & 15, y: by, z: z & 15 }) } catch {}
+              if (isIron(s)) out.push([x, by, z])
+            }
+          }
+        }
+      }
+    }
+  }
+  return out
 }
 
 /** Patch one cell in place after a blockUpdate. Returns false if outside the box. */
@@ -556,7 +578,8 @@ export function applySnapshotBlockUpdate (
     if (snap.states) snap.states[idx] = stateId
     if (snap.special) snap.special[idx] = lut.special ? lut.special[stateId] : 0
     if (snap.thin) snap.thin[idx] = lut.thin ? lut.thin[stateId] : 0
-    if (isIron(lut, stateId) && !snap.ironDoors.some(d => d[0] === x && d[1] === y && d[2] === z)) snap.ironDoors.push([x, y, z])
+    if (snap.ironDoors !== null && lut.ironDoor !== undefined && stateId >= lut.ironDoor[0] && stateId <= lut.ironDoor[1] &&
+        !snap.ironDoors.some(d => d[0] === x && d[1] === y && d[2] === z)) snap.ironDoors.push([x, y, z])
   } else {
     snap.flags[idx] = 0
     snap.heights[idx] = 0

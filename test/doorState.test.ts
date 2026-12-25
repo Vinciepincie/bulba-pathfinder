@@ -5,11 +5,13 @@ import { Vec3 } from 'vec3'
 import { createPathfinder } from '../src/plugin.js'
 import { Movements } from '../src/movements.js'
 import { GoalBlock } from '../src/goals.js'
+import { createRequire } from 'node:module'
 import { markIronDoors, openerOf } from '../src/redstoneDoor.js'
+import { buildSnapshot, findIronDoors, applySnapshotBlockUpdate } from '../src/snapshot.js'
 import { LutFlags } from '../src/types.js'
 import { SolverWorkerHost } from '../src/worker/host.js'
 import { WasmSolver } from '../src/wasm/wasmSolver.js'
-import { VoxelWorld, STONE, Block, mcData, lutFor, snapshotFromWorld } from './helpers/voxelWorld.js'
+import { VoxelWorld, STONE, LAVA, Block, TEST_VERSION, makeFakeBot, makeOurMovements, mcData, lutFor, snapshotFromWorld } from './helpers/voxelWorld.js'
 import { makeDriveableBot, makeFakePhysics } from './helpers/fakeBot.js'
 import type { DriveableBot } from './helpers/fakeBot.js'
 
@@ -90,7 +92,7 @@ function scene (o: Options = {}): Scene {
   const { kind = 'oak_door', facing = 'west', lag = 1, plates = [], buttons = [], doorLate = 0 } = o
   let wired = o.wired !== false
   const gate = kind.endsWith('gate')
-  const world = new VoxelWorld({ x0: -1, y0: -2, z0: -6, x1: 15, y1: 6, z1: 6 })
+  const world = new VoxelWorld({ x0: -1, y0: -3, z0: -6, x1: 15, y1: 6, z1: 6 })
   world.fill(-1, -1, -6, 15, -1, 6, STONE)
   world.fill(DOOR, 0, -6, DOOR, 4, 6, STONE)
   if (gate) world.set(DOOR, 1, 0, 0)
@@ -280,7 +282,7 @@ describe('doors that move by themselves', () => {
   }
 
   it('a start on the plate, half a second from the server, or with the door a little behind its plate: still no click', async () => {
-    for (const o of [{ lag: 5 }, { lag: 1, doorLate: 2 }]) {
+    for (const o of [{ lag: 5 }, { lag: 1, doorLate: 2 }, { lag: 5, doorLate: 4 }]) {
       const s = scene({ plates: [5, 7], start: 5, ...o })
       expect(await walk(s, 12), JSON.stringify(o)).to.be.a('number')
       await settle(s)
@@ -313,6 +315,22 @@ describe('doors that move by themselves', () => {
     const s = scene({ plates: [5], wired: false })
     expect(await walk(s, 12)).to.be.below(PLAIN + 10)
     expect(s.clicks).to.deep.equal(['door'])
+  })
+
+  it('an answer that comes when no path waits for it: the next goal clicks at once', async () => {
+    for (const kind of ['oak_door', 'oak_fence_gate']) {
+      const s = scene({ kind, lag: 0, start: 5 })
+      s.pf.setGoal(new GoalBlock(12, 0, 0))
+      await advance(s, 20, () => s.clicks.length > 0)
+      s.pf.setGoal(null)
+      await advance(s, 1)
+      expect(s.serverOpen(), kind).to.equal(true)
+      s.move(false)
+      await advance(s, 1)
+      s.pf.setGoal(new GoalBlock(12, 0, 0))
+      await advance(s, 5)
+      expect(s.clicks, kind).to.deep.equal(['door', 'door'])
+    }
   })
 
   it('a slow answer to a click is waited for: a new path does not click a second time', async () => {
@@ -454,6 +472,31 @@ describe('doors that move by themselves', () => {
         const world = (w: VoxelWorld): void => { w.fill(DOOR, 0, 1, DOOR, 1, 2, 0); w.set(DOOR, 0, 1, plate); w.fill(DOOR + 1, 0, 1, DOOR + 1, 1, 3, STONE) }
         expect(await answers({ world, facing: 'east' })).to.deep.equal(YES)
       })
+
+      it(`no jump, drop or diagonal goes past a panel (${core})`, async () => {
+        const hole = (x: number) => (w: VoxelWorld): void => { w.fill(x, -1, -6, x, -1, 6, 0) }
+        const cliff = (w: VoxelWorld): void => { w.fill(DOOR + 1, -1, -6, 15, -1, 6, 0); w.fill(DOOR + 1, -2, -6, 15, -2, 6, STONE) }
+        for (const facing of ['north', 'south']) {
+          for (const world of [hole(5), hole(7), cliff]) expect(await answers({ open: true, facing, world }), facing).to.deep.equal(NO)
+        }
+        // From inside a shut door: the panel is ahead, and there is nothing else beside it.
+        for (const world of [undefined, hole(7), cliff]) expect(await answers({ start: DOOR, world })).to.deep.equal(NO)
+        // Standing open the right way, the same drop is fine.
+        expect(await answers({ open: true, world: w => { w.fill(DOOR + 1, -1, -6, DOOR + 1, -1, 6, 0); w.fill(DOOR + 1, -2, -6, DOOR + 1, -2, 6, STONE) } })).to.deep.equal(YES)
+      })
+
+      it(`a profile that digs still digs where a door opens from one side only (${core})`, async () => {
+        for (const [o, breaks, opens] of [[{}, 2, 0], [{ buttons: EAST }, 2, 0], [{ buttons: WEST }, 2, 0], [{ buttons: [...WEST, ...EAST] }, 0, 1]] as Array<[Options, number, number]>) {
+          const { pf } = iron({ core, ...o })
+          pf.movements.canDig = true
+          pf.movements.blocksCantBreak.add(mcData.blocksByName.stone.id)
+          // No pickaxe in this bag.
+          pf.movements.digCost = 0.1
+          const r = await pf.computePath(new GoalBlock(12, 0, 0))
+          const count = (key: string): number => r.path.reduce((n: number, m: any) => n + m[key].length, 0)
+          expect([r.status, count('toBreak'), count('toPlace')], JSON.stringify(o)).to.deep.equal(['success', breaks, opens])
+        }
+      })
     }
 
     it('a query without time never answers with a way through a door that does not open', async () => {
@@ -467,6 +510,42 @@ describe('doors that move by themselves', () => {
       s.pf.actions.activate = async () => { tries++; throw new Error('out of reach') }
       expect(await walk(s, 12)).to.equal('NoPath')
       expect(tries).to.equal(3)
+    })
+
+    it('a press that is refused late, each time: the tries still count', async () => {
+      const s = iron({ buttons: WEST })
+      let tries = 0
+      s.pf.actions.activate = async () => {
+        tries++
+        await (s.bot as any).waitForTicks(205)
+        throw new Error('out of reach')
+      }
+      let end = ''
+      s.pf.goto(new GoalBlock(12, 0, 0)).then(() => { end = 'there' }, (e: Error) => { end = e.name })
+      await advance(s, 750, () => end !== '')
+      expect([end, tries]).to.deep.equal(['NoPath', 3])
+    })
+
+    it('one side fails: the door is still used from another', async () => {
+      // A button to the west that cannot be pressed, and a plate south of the door.
+      const at: XYZ = [DOOR, 0, 1]
+      const s = iron({
+        buttons: WEST,
+        facing: 'east',
+        world: w => {
+          w.fill(DOOR, 0, 1, DOOR, 1, 2, 0)
+          w.set(...at, stateOf('oak_pressure_plate', { powered: 'false' }))
+          w.fill(DOOR + 1, 0, 1, DOOR + 1, 1, 3, STONE)
+        },
+        each: s => {
+          const p = s.bot.entity.position
+          if (!s.serverOpen() && Math.floor(p.x) === at[0] && Math.floor(p.z) === at[2]) s.move(true, true)
+        }
+      })
+      let tries = 0
+      s.pf.actions.activate = async () => { tries++; throw new Error('out of reach') }
+      expect(await walk(s, 12)).to.be.a('number')
+      expect(tries).to.be.at.most(3)
     })
 
     /** Runs until the bot turns to the button, calls `then`, and gives the scene some ticks after. */
@@ -488,6 +567,41 @@ describe('doors that move by themselves', () => {
         await whileAiming(s, () => { next(s) })
         expect(s.clicks).to.deep.equal([])
       }
+    })
+
+    it('the button is replaced, or the profile stops opening doors, while the bot turns to it: nothing is clicked', async () => {
+      const chest = mcData.blocksByName.chest.minStateId as number
+      for (const change of [
+        (s: Scene) => {
+          const at = new Vec3(...(WEST as Array<{ at: XYZ }>)[0].at)
+          const old = s.bot.blockAt(at)
+          s.world.set(at.x, at.y, at.z, chest)
+          s.bot.emit('blockUpdate', old, s.bot.blockAt(at))
+        },
+        (s: Scene) => { s.pf.movements.canOpenDoors = false; s.pf.replan({ hold: true }) }
+      ]) {
+        const s = iron({ buttons: WEST })
+        s.pf.setGoal(new GoalBlock(12, 0, 0))
+        await whileAiming(s, () => { change(s) })
+        expect(s.clicks).to.deep.equal([])
+      }
+    })
+
+    it('a called-off press that never ends holds up neither the next goal nor a pause', async () => {
+      const s = iron({ buttons: WEST })
+      const { activate } = s.pf.actions
+      let first = true
+      s.pf.actions.activate = async (...a: unknown[]) => {
+        if (!first) return activate(...a)
+        first = false
+        await new Promise(() => {})
+      }
+      s.pf.setGoal(new GoalBlock(12, 0, 0))
+      await advance(s, 100, () => !first)
+      s.pf.setGoal(null)
+      await advance(s, 1)
+      expect(await walk(s, 12)).to.be.below(PLAIN + 25)
+      expect(s.clicks).to.deep.equal(['stone_button'])
     })
 
     it('a new path of the same goal while the bot turns to the button: pressed once', async () => {
@@ -533,6 +647,55 @@ describe('doors that move by themselves', () => {
       }
     })
 
+    it('shut in: the way back is a normal search, so nothing forbidden or deadly is stepped on', async () => {
+      const forbidden = [{ cost: 'forbidden', cells: [{ x: 5, y: 0, z: 0 }] }]
+      for (const o of [{ costVolumes: forbidden }, { world: (w: VoxelWorld): void => { w.set(5, 0, 0, LAVA) } }] as Array<{ costVolumes?: unknown, world?: Options['world'] }>) {
+        const s = iron({ buttons: WEST, start: DOOR, world: o.world })
+        let end = ''
+        s.pf.goto(new GoalBlock(12, 0, 0), { costVolumes: o.costVolumes }).then(() => { end = 'there' }, (e: Error) => { end = e.name })
+        await advance(s, 200, () => end !== '')
+        expect(end).to.equal('NoPath')
+        expect(s.clicks).to.deep.equal([])
+        expect(s.bot.entity.position.x).to.be.above(6)
+      }
+    })
+
+    it('shut in, but on the goal, or with a free cell beside the door: no step back', async () => {
+      const s = iron({ buttons: WEST, start: DOOR })
+      expect(await walk(s, DOOR)).to.be.a('number')
+      expect(s.bot.entity.position.x).to.be.above(6)
+      const t = iron({ buttons: WEST, wired: false, start: DOOR, world: w => { w.fill(DOOR, 0, -1, DOOR, 1, -1, 0) } })
+      expect(await walk(t, 12)).to.be.a('number')
+      expect(t.clicks).to.deep.equal([])
+    })
+
+    it('a result that comes after the door is passed does not turn the bot around', async () => {
+      const hp = SolverWorkerHost.prototype as unknown as Record<string, unknown>
+      const real = hp.solve
+      let back = 0
+      let late = 0
+      const s = iron({ buttons: WEST, start: DOOR, core: 'wasm', each: s => { if (late > 0) back = Math.max(back, late - s.bot.entity.position.x) } })
+      hp.solve = async (q: any) => {
+        const cancelFlag = new Int32Array(1)
+        const raw = wasm.solve(q.snapshot, q.cfg, q.goal, q.start, null, { timeout: q.timeout, searchRadius: q.searchRadius, sliceMs: 1e9, cancelFlag, onPartial: () => {} })
+        const promise = (async () => {
+          if (q.start.x === DOOR) return raw
+          await Promise.resolve()
+          q.onPartial({ ...raw, status: 'partial' })
+          while (s.bot.entity.position.x < 9 && s.tick < 400) await (s.bot as any).waitForTicks(1)
+          late = s.bot.entity.position.x
+          return raw
+        })()
+        return { promise, cancel: () => { cancelFlag[0] = 1 } }
+      }
+      try {
+        expect(await walk(s, 12)).to.be.a('number')
+      } finally { hp.solve = real }
+      expect(late).to.be.above(8.9)
+      expect(back).to.be.below(0.1)
+      expect(s.clicks).to.deep.equal(['stone_button'])
+    })
+
     it('failed once, then opened by someone: the same goal walks through', async () => {
       const s = iron({ buttons: WEST, wired: false })
       s.pf.setGoal(new GoalBlock(12, 0, 0), true)
@@ -560,13 +723,39 @@ describe('doors that move by themselves', () => {
       const lut = lutFor(s.bot as never, s.pf.movements)
       const snap = snapshotFromWorld(s.world, lut)
       const at = snap.index(DOOR, 0, 0)
-      snap.ironDoors.push([DOOR, 0, 0])
+      snap.ironDoors = [[DOOR, 0, 0]]
       markIronDoors(snap, lut, p => s.bot.blockAt(p) as never, { use: true })
-      expect(snap.flags[at] & LutFlags.DOOR_OPEN).to.not.equal(0)
+      expect(snap.flags[at] & LutFlags.DOOR_CLOSED).to.not.equal(0)
       const { patchCount } = snap.meta
       markIronDoors(snap, lut, () => null, { use: true })
-      expect(snap.flags[at] & LutFlags.DOOR_OPEN).to.equal(0)
+      expect(snap.flags[at] & LutFlags.DOOR_CLOSED).to.equal(0)
       expect(snap.meta.patchCount).to.equal(patchCount + 1)
+    })
+
+    it('finds every iron door in real chunk sections, and those placed later', () => {
+      const ChunkColumn = createRequire(import.meta.url)('prismarine-chunk')(TEST_VERSION)
+      const { minStateId, maxStateId } = mcData.blocksByName.iron_door as unknown as { minStateId: number, maxStateId: number }
+      const column = new ChunkColumn({ minY: -64, worldHeight: 384 })
+      const bot = makeFakeBot(new VoxelWorld({ x0: 0, y0: 0, z0: 0, x1: 1, y1: 1, z1: 1 })) as any
+      bot.world = { getColumn: (cx: number, cz: number) => cx === 0 && cz === 0 ? column : null }
+      const want: string[] = []
+      const put = (x: number, y: number, z: number, state: number): void => {
+        column.setBlockStateId({ x, y, z }, state)
+        if (x >= 2 && y >= -60 && y <= 60 && state >= minStateId && state <= maxStateId) want.push(`${x},${y},${z}`)
+      }
+      // Few states (a palette), over 256 (none), and one section of iron doors only.
+      for (let i = 0; i < 16; i++) put(i, -50 + (i % 2), i, i % 5 === 0 ? minStateId + i : 1)
+      for (let i = 0; i < 1024; i++) put(i & 15, 2 + (i >> 8), (i >> 4) & 15, i % 97 === 0 ? maxStateId - (i % 3) : 100 + i)
+      for (let y = 48; y < 64; y++) for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) put(x, y, z, minStateId)
+      const lut = lutFor(bot, makeOurMovements(bot))
+      const snap = buildSnapshot(bot, lut, { x0: 2, y0: -60, z0: 0, x1: 20, y1: 60, z1: 15 } as never, false)
+      expect(snap.ironDoors).to.equal(null)
+      snap.ironDoors = findIronDoors(bot, lut, snap.meta)
+      expect(snap.ironDoors.map(String).sort()).to.deep.equal(want.sort())
+      const n = want.length
+      for (let i = 0; i < 2; i++) applySnapshotBlockUpdate(snap, lut, 3, 30, 3, minStateId)
+      applySnapshotBlockUpdate(snap, lut, 4, 30, 3, 1)
+      expect(snap.ironDoors.slice(n)).to.deep.equal([[3, 30, 3]])
     })
 
     it('openerOf: only what powers the door in the game', () => {

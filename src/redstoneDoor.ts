@@ -76,48 +76,75 @@ export function shutIn (blockAt: BlockAt, p: Vec3): { door: Vec3, front: Vec3 } 
 export interface DoorRules {
   /** Whether the profile opens doors at all; without it an iron door is a wall. */
   use: boolean
-  /** Doors that did not open when tried. One that stands open is a way through all the same. */
-  failed?: (door: Vec3) => boolean
+  /** The profile digs: a door that opens from one side only stays a wall, which it can dig through from both. */
+  canDig?: boolean
+  /** Doors that did not open when tried from that side. */
+  failed?: (door: Vec3, enter: Side) => boolean
   /** The door the body is shut in (shutIn), when the search starts inside it. */
   inside?: Vec3
 }
 
+const PASSABLE = LutFlags.SAFE | LutFlags.LIQUID | LutFlags.CLIMBABLE | LutFlags.OPENABLE_GATE | LutFlags.GATE_OPEN | LutFlags.DOOR_OPEN | LutFlags.DOOR_CLOSED
+/** Cells a jump can cover, for the moves out of a door the body is shut in. */
+const JUMP = 6
+
 /**
- * Tells the search about the snapshot's iron doors: which are a way through (cell flags), and by which sides (banned
- * edges). A shut door is entered where a plate or button opens it, and none is crossed on the side of its open panel.
+ * Tells the search which iron doors are a way through (cell flags) and by which sides (banned edges). They get the flag
+ * of a shut wooden door, open or not: that one is entered by a plain step only, not in a jump, a drop or a diagonal.
  */
 export function markIronDoors (snap: Snapshot, lut: BlockLut, blockAt: BlockAt, rules: DoorRules): void {
   const banned: number[] = []
-  const ban = (x: number, y: number, z: number, s: Side, into: boolean, out: boolean): void => {
-    for (const dy of [-1, 0, 1]) {
-      if (!snap.contains(x + s[0], y + dy, z + s[1])) continue
-      const here = snap.index(x, y, z)
-      const there = snap.index(x + s[0], y + dy, z + s[1])
-      if (into) banned.push(there, here)
-      if (out) banned.push(here, there)
-    }
+  const ban = (from: [number, number, number], to: [number, number, number]): void => {
+    if (snap.contains(...from) && snap.contains(...to)) banned.push(snap.index(...from), snap.index(...to))
   }
-  for (const [x, y, z] of snap.ironDoors) {
+  /** No move goes through that cell: the open panel folds away against it. */
+  const solid = (x: number, y: number, z: number): boolean => {
+    const b = blockAt(new Vec3(x, y, z))
+    return b !== null && !isIronDoor(b) && b.shapes.length > 0 && snap.contains(x, y, z) && (snap.flags[snap.index(x, y, z)] & PASSABLE) === 0
+  }
+  /** The sides that door is entered by; none: a wall. */
+  const sidesOf = (lower: RedstoneBlock): readonly Side[] => {
+    const { x, y, z } = lower.position
+    const panel = panelSide(lower, true)
+    // A state without these properties (another edition's) cannot be read.
+    if (!rules.use || panel === null || lower.getProperties?.().open === undefined) return []
+    if (!solid(x + panel[0], y, z + panel[1]) || !solid(x + panel[0], y + 1, z + panel[1])) return []
+    const free = SIDES.filter(s => s[0] !== panel[0] || s[1] !== panel[1])
+    if (isOpen(lower)) return free
+    const sides = free.filter(s => rules.failed?.(lower.position, s) !== true && openerOf(blockAt, lower.position, s) !== null)
+    const shut = panelSide(lower, false) as Side
+    const has = (dx: number, dz: number): boolean => sides.some(s => s[0] === dx && s[1] === dz)
+    return rules.canDig === true && !(has(shut[0], shut[1]) && has(0 - shut[0], 0 - shut[1])) ? [] : sides
+  }
+  for (const [x, y, z] of snap.ironDoors ?? []) {
     if (!snap.contains(x, y, z)) continue
-    const idx = snap.index(x, y, z)
     const b = blockAt(new Vec3(x, y, z))
     if (b !== null && (!isIronDoor(b) || b.stateId === undefined)) continue
-    // Its chunk is gone: what the cell said before holds no longer.
-    let flags = b === null ? snap.flags[idx] & ~(LutFlags.DOOR_OPEN | LutFlags.DOOR_CLOSED) : lut.flags[b.stateId as number]
+    const idx = snap.index(x, y, z)
+    // Without a block its chunk is gone: what the cell said before holds no longer.
+    let flags = b === null ? snap.flags[idx] & ~LutFlags.DOOR_CLOSED : lut.flags[b.stateId as number]
     const upper = b !== null && isUpperHalf(b)
     const lower = upper ? blockAt(new Vec3(x, y - 1, z)) : b
-    // A state without these properties (another edition's) cannot be read: a wall, as before.
-    if (rules.use && lower !== null && isIronDoor(lower) && lower.getProperties?.().open !== undefined) {
-      const open = isOpen(lower)
-      const sides = open ? SIDES : rules.failed?.(lower.position) === true ? [] : SIDES.filter(s => openerOf(blockAt, lower.position, s) !== null)
-      if (sides.length > 0) {
-        flags |= open ? LutFlags.DOOR_OPEN : LutFlags.DOOR_CLOSED
-        const panel = panelSide(lower, true)
-        for (const s of SIDES) {
-          const behind = panel !== null && s[0] === panel[0] && s[1] === panel[1]
-          // Nobody walks in at head height.
-          if (upper) ban(x, y, z, s, true, false)
-          else if (behind || !sides.includes(s)) ban(x, y, z, s, true, behind)
+    const sides = lower !== null && isIronDoor(lower) ? sidesOf(lower) : []
+    if (sides.length > 0) {
+      flags |= LutFlags.DOOR_CLOSED
+      // Nobody walks in at head height.
+      for (const s of SIDES) if (upper || !sides.includes(s)) ban([x + s[0], y, z + s[1]], [x, y, z])
+      // Nor does anyone dig a way out behind the open panel.
+      const [ox, oz] = panelSide(b as RedstoneBlock, true) as Side
+      if (rules.canDig === true) for (const dy of [-1, 0, 1]) ban([x, y, z], [x + ox, y + dy, z + oz])
+    }
+    const inside = lower !== null && rules.inside?.equals(lower.position) === true
+    // No diagonal leaves a doorway.
+    if (inside) flags |= LutFlags.DOOR_CLOSED
+    const panel = inside && !upper ? panelSide(lower as RedstoneBlock, false) : null
+    if (panel !== null) {
+      // The panel stands ahead: no step, jump or drop goes out that way.
+      for (let k = 1; k <= JUMP; k++) {
+        for (let j = -JUMP; j <= JUMP; j++) {
+          for (let ty = k === 1 && j === 0 ? snap.meta.y0 : y - JUMP; ty <= y + 1; ty++) {
+            ban([x, y, z], [x + panel[0] * k + panel[1] * j, ty, z + panel[1] * k + panel[0] * j])
+          }
         }
       }
     }
@@ -125,12 +152,6 @@ export function markIronDoors (snap: Snapshot, lut: BlockLut, blockAt: BlockAt, 
     snap.flags[idx] = flags
     // The wasm core keeps a snapshot until its patch count moves.
     snap.meta.patchCount++
-  }
-  if (rules.inside !== undefined && snap.contains(rules.inside.x, rules.inside.y, rules.inside.z)) {
-    const { x, y, z } = rules.inside
-    const b = blockAt(rules.inside)
-    const panel = b === null ? null : panelSide(b, false)
-    if (panel !== null) ban(x, y, z, panel, false, true)
   }
   snap.bannedEdges = banned.length > 0 ? Int32Array.from(banned) : null
 }

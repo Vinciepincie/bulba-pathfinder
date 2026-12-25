@@ -27,7 +27,7 @@ import { fastEvaluator } from './fastEvaluator.js'
 import type { DigContext } from './moveGen.js'
 import type { DigData, MovementsConfig, SnapshotMeta, SolveStatus } from './types.js'
 import {
-  Snapshot, buildSnapshot, computeBox, slimeUnderBox, applySnapshotBlockUpdate, bakeEntityIndex, nextSnapshotGeneration, BAN_WEIGHT
+  Snapshot, buildSnapshot, computeBox, slimeUnderBox, findIronDoors, applySnapshotBlockUpdate, bakeEntityIndex, nextSnapshotGeneration, BAN_WEIGHT
 } from './snapshot.js'
 import type { Box } from './snapshot.js'
 import { serializeGoal, goalNeedsRaycast, descriptorTargets } from './goalSerde.js'
@@ -64,7 +64,7 @@ import type { ActionContext, DiggingBot } from './actions/context.js'
 import { bindLifecycle, fmt, leaveBehind, leftBehindRunning, opsRunning, resolveBlock, toVec3, inReach } from './actions/reach.js'
 import { holdEating } from './integrations/autoEat.js'
 import { throwIfAborted } from './actions/dig.js'
-import { GoalLookAtBlock, GoalNear } from './goals.js'
+import { GoalBlock, GoalLookAtBlock, GoalNear } from './goals.js'
 import type { ComputePathOptions, PathfinderOptions, GoalDescriptor, PhysicsLike, GotoOptions, GaitDrive, ReachableOptions, ReachableResult, XYZ } from './types.js'
 import { runReachable } from './reachQuery.js'
 import type { ReachHost } from './reachQuery.js'
@@ -135,12 +135,13 @@ const BAN_MS = 120_000
 const DOOR_ANSWER_MS = 1000
 /** An iron door that its plate or button has not opened by now (ms) did not open. */
 const IRON_ANSWER_MS = 1500
-/** Tries at one iron door from the same side, without getting through it, and how long (ms) they count. */
+/** Tries at one iron door from the same side without getting through it. */
 const IRON_TRIES = 3
-const IRON_TRIES_MS = 10_000
+/** How long (ms) a press that was called off may take to end before the next one goes ahead. */
+const PRESS_END_MS = 500
 /** On a plate that does not read pressed, and on one that does, the wait (ms) before the door behind it is clicked. */
 const PLATE_WAIT_MS = 1000
-const PRESSED_WAIT_MS = 150
+const PRESSED_WAIT_MS = 500
 
 /** Sneak only near the lip; walking from this distance cannot leave the support
  * before the edge guard engages on the next tick. */
@@ -894,15 +895,18 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let asked: { door: Vec3, state: number | undefined, at: number, stale: boolean } | null = null
     /** The plate the body waits on in front of a wooden door; `last` tells a new wait from the same one. */
     let onPlate: { door: Vec3, at: number, pressed: number, last: number } | null = null
-    /** Iron doors that did not open for this goal, by lower half, and until when they count as walls. */
+    /** Iron doors that did not open for this goal, by lower half and side, and until when that side counts as a wall. */
     const shutDoors = new Map<string, number>()
-    const ironTries = new Map<string, { n: number, at: number, from: string }>()
-    /** The current solve starts here instead of at the body: in front of the iron door it is shut in. */
-    let stepBack: Vec3 | null = null
+    const ironTries = new Map<string, { door: Vec3, n: number, from: string }>()
+    /** What the current solve searches for: the goal, or first the cell in front of the iron door the body is shut in. */
+    let solveGoal: Goal | null = null
+    let retreating = false
+    /** The door the search found no way back out of. */
+    let noWayBack: string | null = null
     /** Which click holds lockUseBlock: one that a new path has overtaken must not let go of the next one's. */
     let useTurn = 0
     /** A button being aimed at and pressed. That takes ticks: a new path of the same goal may still want it. */
-    let press: { door: Vec3, state: number | undefined, abort: AbortController } | null = null
+    let press: { door: Vec3, state: number | undefined, button: Vec3, name: string, abort: AbortController, endedAt: number } | null = null
     // Exact block-boundary alignment can trigger repeated server corrections on 1.21.x.
     // A 1e-5 size increase breaks that alignment; only stock dimensions are changed
     // so an application's existing adjustment is preserved.
@@ -1145,7 +1149,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
 
     // Yield only when the body is supported and no interaction is half-finished.
     const interrupts = new InterruptController(bot as unknown as { emit: (e: string, ...a: unknown[]) => boolean }, {
-      isSafe: () => !digging && !placing && press === null && !guardOwns() && bodySupported(),
+      isSafe: () => !digging && !placing && !pressing() && !guardOwns() && bodySupported(),
       blocked: () => guardOwns() || route !== null,
       onPause: () => {
         if (ownersBody()) return
@@ -1640,6 +1644,21 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     function handleDriveResult (raw: RawSolveResult, generation: number, final: boolean): void {
       if (generation !== solveGeneration) return // stale (goal changed etc.)
 
+      // The way back out of a shut door is a first leg: from its end the goal is searched for.
+      if (retreating && final) {
+        if (raw.status !== 'success') {
+          noWayBack = doorKey(bot.entity.position.floored())
+          activeSolveCancel = null
+          activeSolveGeneration = -1
+          mainSolver = null
+          pathUpdated = false
+          lastSolveFrom = null
+          flushPatches()
+          return
+        }
+        raw = { ...raw, status: 'partial' }
+      }
+
       // During chunk-arrival grace, retry failures that reach unloaded columns when a column arrives.
       // Grow boundary-limited snapshots first; missing columns alone do not prove the route is blocked.
       if (final && raw.status === 'noPath' && !(raw.boundaryLimited && growAttempts < 5) &&
@@ -1707,10 +1726,6 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         return
       }
 
-      // The search began in front of the door the body is shut in: it goes there first.
-      if (stepBack !== null && (raw.path.length > 0 || raw.status === 'success')) {
-        raw = { ...raw, path: [{ x: stepBack.x, y: stepBack.y, z: stepBack.z, cost: 1, parkour: false, useOne: null }, ...raw.path] }
-      }
       const results = toResult(raw, contextFromRaw(raw), cachedSnapshot?.missingColumns ?? null)
       lastTouchedChunks = results.context?.visitedChunks ?? null
       const postT0 = solveTimingOn ? performance.now() : 0
@@ -1849,8 +1864,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         pathFromPlayer(results.path, land)
         results.path.unshift(n0)
       } else {
-        // Shut in by a door, the first node is behind the body on purpose.
-        if (stepBack === null) pathFromPlayer(results.path)
+        pathFromPlayer(results.path)
         // The body left the search's start, across a forbidden cell from the path: search again from the body.
         if (!flying && solveVol !== null && results.path.length > 0 && lastSolveFrom !== null && movedSinceLastSolve() &&
             chordTouches(solveVol.data, solveVol.meta, bot.entity.position, results.path[0], 0.3, 1.8, true)) {
@@ -2237,8 +2251,10 @@ export function createPathfinder (options: PathfinderOptions = {}) {
 
       const generation = ++solveGeneration
       const startPos = bot.entity.position
-      stepBack = frontOfShutDoor(startPos)
-      const start = stepBack !== null ? { x: stepBack.x, y: stepBack.y, z: stepBack.z } : computeStartMove(startPos)
+      const back = wayBack(startPos)
+      retreating = back !== null
+      solveGoal = back !== null ? new GoalBlock(back.x, back.y, back.z) : stateGoal
+      const start = computeStartMove(startPos)
       if (growAttempts === 0) growStartedAt = performance.now()
 
       if (stateMovements.allowEntityDetection) {
@@ -2246,7 +2262,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         stateMovements.updateCollisionIndex()
       }
 
-      const descriptor = serializeGoal(stateGoal)
+      const descriptor = serializeGoal(solveGoal)
       lastSolveStart = start
       lastSolveFrom = startPos.floored()
       lastSolveGoal = descriptor
@@ -2266,7 +2282,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const snapshot = ensureSnapshot(startPos, descriptor, needStates)
       bakeEntityIndex(snapshot, stateMovements)
       applyBans(snapshot)
-      ironDoors(snapshot, cachedLut as BlockLut, stateMovements, stepBack === null ? startPos : null, true)
+      ironDoors(snapshot, cachedLut as BlockLut, stateMovements, startPos, true)
       const grid = gridFor(snapshot, volList, start, true)
       solveVol = setVolume(snapshot, grid)
       if (solveVol !== null && grid !== null && grid.hasForbidden && path.length > 0 && pathVol?.data !== solveVol.data) keepPrefixOut(solveVol)
@@ -2297,7 +2313,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             : undefined,
           hopsOnBoundary: growAttempts === 0,
           // A rest beside a pane can differ from the start node's position within the same cell.
-          startPos: bot.entity.onGround === true && stepBack === null ? { x: startPos.x, y: startPos.y, z: startPos.z } : undefined,
+          startPos: bot.entity.onGround === true ? { x: startPos.x, y: startPos.y, z: startPos.z } : undefined,
           // Match the worker kernel to the bot's jump rule.
           vanillaJump: physics.probeVanillaJump?.() ?? false,
           core: opts.core,
@@ -2443,12 +2459,12 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     }
 
     function mainThreadSolve (generation: number, snapshot: Snapshot, start: { x: number, y: number, z: number }, grid: VolumeGrid | null): void {
-      if (!stateGoal) return
+      if (!stateGoal || solveGoal === null) return
       setVolume(snapshot, grid)
       const stepExclusion = stateMovements.exclusionAreasStep.length > 0 ? liveStepExclusion : null
       const digData = stateMovements.canDig ? getDigDataCached(stateMovements) : null
-      const descriptor = serializeGoal(stateGoal)
-      const evaluator = (descriptor && fastEvaluator(descriptor)) ?? new GoalAdapter(stateGoal)
+      const descriptor = serializeGoal(solveGoal)
+      const evaluator = (descriptor && fastEvaluator(descriptor)) ?? new GoalAdapter(solveGoal)
       const solver = new Solver(
         snapshot,
         solveConfig(),
@@ -2849,7 +2865,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       }
       closing = null
       // Never between a run-up and its jump, nor in the air.
-      if (doorsBehind.none || placing || digging || press !== null || (bot.entity as { onGround?: boolean }).onGround !== true || progNode !== null || jumpScript !== null ||
+      if (doorsBehind.none || placing || digging || pressing() || (bot.entity as { onGround?: boolean }).onGround !== true || progNode !== null || jumpScript !== null ||
           chainNode !== null || bounceNode !== null || runUpNode !== null || (path[0] as Move).chain === true) return false
       const door = doorsBehind.due(path.map(cellOf), d => inReach(bot as unknown as never, d, actions.config.reach))
       if (door === undefined) return false
@@ -3031,40 +3047,85 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     const freeUse = (turn: number): void => { if (turn === useTurn) lockUseBlock.release() }
 
     /** `from`: the body, or where a query starts. `drive`: the walk's own search, which knows the doors that failed. */
-    function ironDoors (snap: Snapshot, lut: BlockLut, movements: Movements, from: Vec3 | null, drive = false): void {
+    function ironDoors (snap: Snapshot, lut: BlockLut, movements: Movements, from: Vec3, drive = false): void {
       snap.bannedEdges = null
+      const use = opensDoors(movements)
+      // A profile that opens no doors never looks for them.
+      if (!use && snap.ironDoors === null) return
+      snap.ironDoors ??= findIronDoors(bot, lut, snap.meta)
       if (snap.ironDoors.length === 0) return
       const now = performance.now()
       markIronDoors(snap, lut, doorAt, {
-        use: opensDoors(movements),
-        failed: drive ? p => (shutDoors.get(doorKey(p)) ?? 0) > now : undefined,
-        inside: from === null || !opensDoors(movements) ? undefined : shutIn(doorAt, from)?.door
+        use,
+        canDig: movements.canDig,
+        failed: drive ? (door, side) => (shutDoors.get(`${doorKey(door)}|${String(side)}`) ?? 0) > now : undefined,
+        inside: use ? shutIn(doorAt, from)?.door : undefined
       })
     }
 
-    /** Where the way starts for a body an iron door has shut in: back in front of it, when it can stand there. */
-    function frontOfShutDoor (p: Vec3): Vec3 | null {
-      if (!opensDoors(stateMovements) || !byRedstone(doorAt(p.floored()))) return null
-      const front = shutIn(doorAt, p)?.front
-      if (front === undefined) return null
-      const free = (at: Vec3): boolean => { const b = doorAt(at); return b !== null && (b.shapes.length === 0 || isPlate(b)) }
-      return free(front) && free(front.offset(0, 1, 0)) && (doorAt(front.offset(0, -1, 0))?.shapes.length ?? 0) > 0 ? front : null
+    /** For a body an iron door has shut in: the cell in front of that door, where its plate or button is. */
+    function wayBack (p: Vec3): Vec3 | null {
+      const at = p.floored()
+      const held = opensDoors(stateMovements) && byRedstone(doorAt(at)) ? shutIn(doorAt, p) : null
+      if (held === null) {
+        noWayBack = null
+        return null
+      }
+      // Standing on the goal already: the search ends where it starts.
+      if (stateGoal === null || searchWork(() => (stateGoal as Goal).isEnd(at))) return null
+      const side: Side = [held.front.x - at.x, held.front.z - at.z]
+      if (noWayBack === doorKey(at) || (shutDoors.get(`${doorKey(at)}|${String(side)}`) ?? 0) > performance.now()) return null
+      // A doorway with a free cell beside it holds nobody.
+      const free = (dx: number, dz: number): boolean => [0, 1].every(up => {
+        const b = doorAt(at.offset(dx, up, dz))
+        return b !== null && b.shapes.length === 0
+      })
+      if (free(side[1], side[0]) || free(-side[1], -side[0])) return null
+      return openerOf(doorAt, at, side) === null ? null : held.front
     }
 
-    /** Counts a try at this iron door; one from its other side starts anew, as the body got through. */
+    /** Counts a try at this iron door from the side `from`. */
     function countTry (door: Vec3, from: string): void {
       const t = ironTries.get(doorKey(door))
-      const now = performance.now()
-      ironTries.set(doorKey(door), { n: t !== undefined && t.from === from && now - t.at < IRON_TRIES_MS ? t.n + 1 : 1, at: now, from })
+      ironTries.set(doorKey(door), { door, n: t !== undefined && t.from === from ? t.n + 1 : 1, from })
+    }
+
+    /** The walk has reached this cell: a door it lies behind, seen from where it was tried, has been passed. */
+    function passedDoor (cell: readonly [number, number, number]): void {
+      for (const [key, { door, from }] of ironTries) {
+        const [dx, dz] = from.split(',').map(Number)
+        if ((cell[0] - door.x) * dx + (cell[2] - door.z) * dz < 0) ironTries.delete(key)
+      }
+    }
+
+    /** From this side (null: from nowhere) the door does not open: a wall for a while. */
+    function giveUp (door: Vec3, from: string): void {
+      const sides = from === 'null' ? ['1,0', '-1,0', '0,1', '0,-1'] : [from]
+      for (const side of sides) shutDoors.set(`${doorKey(door)}|${side}`, performance.now() + BAN_MS)
+      ironTries.delete(doorKey(door))
+      asked = null
     }
 
     function stopPress (): void {
-      press?.abort.abort(new Error('The path no longer needs this button.'))
+      if (press === null || press.endedAt > 0) return
+      press.endedAt = performance.now()
+      press.abort.abort(new Error('The path no longer needs this button.'))
     }
 
-    /** Whether the button being aimed at is still to be pressed: its door as it was, and on the path, or a search is on. */
+    /** Whether a press holds up the next one. One that was called off and does not end is left behind after a moment. */
+    function pressing (): boolean {
+      if (press === null) return false
+      if (press.endedAt === 0 || performance.now() - press.endedAt < PRESS_END_MS) return true
+      press = null
+      useTurn++
+      lockUseBlock.release()
+      return false
+    }
+
+    /** Whether the button being aimed at is still to be pressed: it and its door as they were, and on the path, or a search is on. */
     function pressWanted (): boolean {
-      if (press === null || press.abort.signal.aborted || doorAt(press.door)?.stateId !== press.state) return false
+      if (press === null || press.endedAt > 0 || stateGoal === null || !opensDoors(stateMovements)) return false
+      if (doorAt(press.door)?.stateId !== press.state || doorAt(press.button)?.name !== press.name) return false
       const at = press.door
       const here = (e: { x: number, y: number, z: number } | null): boolean => e !== null && e.x === at.x && e.y === at.y && e.z === at.z
       return path.length === 0 || here(placingBlock) || path.some(n => n.toPlace.some(here))
@@ -3096,7 +3157,6 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (path.length === 0 || was.stateId === now.stateId || !isDoor(now) || isUpperHalf(now)) return false
       const at = now.position
       const here = (e: { x: number, y: number, z: number } | null): boolean => e !== null && e.x === at.x && e.y === at.y && e.z === at.z
-      if (asked !== null && here(asked.door)) asked = null
       if (here(placingBlock) || path.some(n => n.toPlace.some(here))) return false
       // A gate at head height is in the way as well; it is a block of its own.
       const head = stateMovements.openable.has(now.type)
@@ -3130,7 +3190,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       const enter = entrySide(door)
       if (iron) {
         const tried = ironTries.get(doorKey(door.position))
-        const enough = tried !== undefined && tried.from === from && tried.n >= IRON_TRIES && now - tried.at < IRON_TRIES_MS
+        const enough = tried !== undefined && tried.from === from && tried.n >= IRON_TRIES
         const opener = enter === null || enough ? null : openerOf(doorAt, door.position, enter)
         if (opener?.plate !== true) return opener?.block ?? null
         asked = { door: door.position, state: door.stateId, at: now, stale: false }
@@ -3550,6 +3610,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       stopPress()
       shutDoors.clear()
       ironTries.clear()
+      noWayBack = null
       if (!dynamic) prefixGoalCount = 0
       firstDriveLogged = false
       growFactor = 1
@@ -4232,6 +4293,9 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         flushPatches() // no-op while a solve is reading the SAB
       }
 
+      // The answer to a click, also when no path is left that waits for it.
+      if (asked !== null && oldBlock.stateId !== newBlock.stateId && asked.door.equals(newBlock.position)) asked = null
+
       // The recovery's own water or block: the path planned for it, or the recovery replans after.
       const op = oldBlock.position
       if (guard?.ownsCell(op.x, op.y, op.z) === true) return
@@ -4832,10 +4896,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         }
         if (placingBlock?.useOne) {
           // The button an earlier path of this goal went for: one press at a time.
-          if (press !== null) {
-            if (!pressWanted()) stopPress()
-            return
-          }
+          if (press !== null && !pressWanted()) stopPress()
+          if (pressing()) return
           const turn = takeUse()
           if (turn === 0) return
           const block = bot.blockAt(new Vec3(placingBlock.x, placingBlock.y, placingBlock.z))
@@ -4865,9 +4927,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             return
           }
           if (target === null) {
-            shutDoors.set(doorKey(block.position), performance.now() + BAN_MS)
-            ironTries.delete(doorKey(block.position))
-            asked = null
+            giveUp(block.position, from)
             const err = new Error(`The iron door at ${doorKey(block.position)} does not open.`)
             warn(`[bulba-pathfinder] opening a door failed: ${String(err)}`)
             bot.emit('pathfinder:activate_error' as never, err as never)
@@ -4879,16 +4939,19 @@ export function createPathfinder (options: PathfinderOptions = {}) {
           const opened = stateMovements.closeDoorsBehind && !iron ? doorsBehind.opening(block as never) : undefined
           const state = (block as { stateId?: number }).stateId
           let clicked = true
-          if (iron) press = { door: block.position, state, abort: new AbortController() }
-          const signal = press !== null ? AbortSignal.any([lifecycle.signal, press.abort.signal]) : execSignal()
+          const mine = iron ? { door: block.position, state, button: target.position, name: (target as RedstoneBlock).name, abort: new AbortController(), endedAt: 0 } : null
+          if (mine !== null) press = mine
+          const signal = mine !== null ? AbortSignal.any([lifecycle.signal, mine.abort.signal]) : execSignal()
           // Use the action table so application overrides also apply to doors.
           // Disable settling because re-aiming during traversal can stall at the door.
           // A button is beside the way, so that click does turn to it, and by then the door may have opened.
           counted(actions.activate(target as never, {
             approach: false, retries: 1, settle: iron, signal, ...(iron ? { still: () => (clicked = pressWanted()) } : {})
           })).then(() => {
-            if (iron) press = null
+            if (press === mine) press = null
             freeUse(turn)
+            // Called off, by a new goal, a stop or a pause: what it did is no answer to anyone.
+            if (mine !== null && mine.endedAt > 0) return
             if (door !== null && clicked) asked = { door: block.position, state, at: performance.now(), stale: path !== pathToken }
             if (iron && clicked) countTry(block.position, from)
             if (opened !== undefined) doorsBehind.add(opened)
@@ -4896,10 +4959,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             // An iron door is waited for: until it opens, its step stays.
             if (!iron) done()
           }, (err: unknown) => {
-            const stopped = press?.abort.signal.aborted === true
-            if (iron) press = null
-            if (iron && stopped) {
-              // By a new goal, a stop or a pause: no fault of the door.
+            if (press === mine) press = null
+            if (mine !== null && mine.endedAt > 0) {
               freeUse(turn)
               return
             }
@@ -5098,6 +5159,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
         lastNodeTime = performance.now()
         lastNodeArrival = lastNodeTime
         prevRetired = { x: nextPoint.x, y: nextPoint.y, z: nextPoint.z, cell: (nextPoint as Move).cell }
+        if (ironTries.size > 0) passedDoor((nextPoint as Move).cell)
         // Stitch only a leg streamed by the current solve; an older solve's landing
         // can constrain a new path that does not contain its own start cell.
         if (pathPartial && (nextPoint as Move & { streamGen?: number }).streamGen === solveGeneration) streamedLanding = (nextPoint as Move).cell
