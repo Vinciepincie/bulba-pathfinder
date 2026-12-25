@@ -207,7 +207,9 @@ const realNow = performance.now
 async function advance (s: Scene, ticks: number, until: () => boolean = () => false): Promise<void> {
   for (let i = 0; i < ticks && !until(); i++) {
     (s as Scene & { advance: () => void }).advance()
-    await new Promise(resolve => setTimeout(resolve, 1))
+    // One real millisecond for timers and promises; setTimeout(1) takes 15 on Windows.
+    const from = realNow.call(performance)
+    do await new Promise(resolve => setImmediate(resolve)); while (realNow.call(performance) - from < 1.2)
   }
 }
 
