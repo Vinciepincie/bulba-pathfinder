@@ -61,6 +61,9 @@ function wasmWorker (): () => void {
     return { promise: Promise.resolve().then(() => run(flag)), cancel: () => { flag[0] = 1 } }
   }
   hp.prewarm = () => {}
+  // Another test file in this process may have used up the real worker's starts.
+  const off = Object.getOwnPropertyDescriptor(hp, 'unavailable') as PropertyDescriptor
+  Object.defineProperty(hp, 'unavailable', { configurable: true, get: () => false })
   hp.solve = async (q: any) => answer(cancelFlag => {
     wasmSolves++
     return wasm.solve(q.snapshot, q.cfg, q.goal, q.start, null, { timeout: q.timeout, searchRadius: q.searchRadius, sliceMs: 1e9, cancelFlag, onPartial: () => {} })
@@ -69,7 +72,7 @@ function wasmWorker (): () => void {
     wasmSolves++
     return wasm.solveReach(q.snapshot, q.cfg, q.targets, q.start, null, { timeout: 5000, exact: q.exact, maxCost: q.maxCost, cancelFlag })
   })
-  return () => { Object.assign(hp, real) }
+  return () => { Object.assign(hp, real); Object.defineProperty(hp, 'unavailable', off) }
 }
 interface Scene {
   bot: DriveableBot
