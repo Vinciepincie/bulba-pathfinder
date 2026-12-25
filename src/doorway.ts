@@ -34,6 +34,10 @@ export const isPowered = (door: DoorBlock): boolean => {
 export const sideOf = (at: readonly [number, number] | undefined, of: readonly [number, number]): Side | null =>
   at !== undefined && Math.abs(at[0] - of[0]) + Math.abs(at[1] - of[1]) === 1 ? [at[0] - of[0], at[1] - of[1]] : null
 
+/** The side of cell `of` that a move to the cell `to` leaves by: a jump straight ahead as well. Null when neither. */
+export const exitOf = (to: readonly [number, number] | undefined, of: readonly [number, number]): Side | null =>
+  to !== undefined && (to[0] === of[0]) !== (to[1] === of[1]) ? [Math.sign(to[0] - of[0]), Math.sign(to[1] - of[1])] : null
+
 /** The side the panel stands on in that state, or null when the block cannot tell. */
 export function panelSide (door: DoorBlock, open: boolean): Side | null {
   const props = door.getProperties?.() ?? {}

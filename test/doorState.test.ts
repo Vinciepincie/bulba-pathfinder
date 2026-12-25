@@ -282,7 +282,7 @@ describe('doors that move by themselves', () => {
   }
 
   it('a start on the plate, half a second from the server, or with the door a little behind its plate: still no click', async () => {
-    for (const o of [{ lag: 5 }, { lag: 1, doorLate: 2 }, { lag: 5, doorLate: 4 }]) {
+    for (const o of [{ lag: 5 }, { lag: 1, doorLate: 2 }, { lag: 5, doorLate: 13 }]) {
       const s = scene({ plates: [5, 7], start: 5, ...o })
       expect(await walk(s, 12), JSON.stringify(o)).to.be.a('number')
       await settle(s)
@@ -313,7 +313,7 @@ describe('doors that move by themselves', () => {
 
   it('a plate that does not open the door: the bot clicks it, once', async () => {
     const s = scene({ plates: [5], wired: false })
-    expect(await walk(s, 12)).to.be.below(PLAIN + 10)
+    expect(await walk(s, 12)).to.be.below(PLAIN + 20)
     expect(s.clicks).to.deep.equal(['door'])
   })
 
@@ -327,6 +327,23 @@ describe('doors that move by themselves', () => {
       expect(s.serverOpen(), kind).to.equal(true)
       s.move(false)
       await advance(s, 1)
+      s.pf.setGoal(new GoalBlock(12, 0, 0))
+      await advance(s, 5)
+      expect(s.clicks, kind).to.deep.equal(['door', 'door'])
+    }
+  })
+
+  it('a click that ends after its answer leaves no wait behind', async () => {
+    for (const kind of ['oak_door', 'oak_fence_gate']) {
+      const s = scene({ kind, lag: 0, start: 5 })
+      const { activate } = s.pf.actions
+      s.pf.actions.activate = async (...a: unknown[]) => { await activate(...a); await (s.bot as any).waitForTicks(4) }
+      s.pf.setGoal(new GoalBlock(12, 0, 0))
+      await advance(s, 20, () => s.clicks.length > 0)
+      s.pf.setGoal(null)
+      await advance(s, 1)
+      s.move(false)
+      await advance(s, 5)
       s.pf.setGoal(new GoalBlock(12, 0, 0))
       await advance(s, 5)
       expect(s.clicks, kind).to.deep.equal(['door', 'door'])
@@ -481,6 +498,8 @@ describe('doors that move by themselves', () => {
         }
         // From inside a shut door: the panel is ahead, and there is nothing else beside it.
         for (const world of [undefined, hole(7), cliff]) expect(await answers({ start: DOOR, world })).to.deep.equal(NO)
+        // From inside an open one that stands across the way.
+        expect(await answers({ open: true, start: DOOR, facing: 'south' })).to.deep.equal(NO)
         // Standing open the right way, the same drop is fine.
         expect(await answers({ open: true, world: w => { w.fill(DOOR + 1, -1, -6, DOOR + 1, -1, 6, 0); w.fill(DOOR + 1, -2, -6, DOOR + 1, -2, 6, STONE) } })).to.deep.equal(YES)
       })
@@ -524,6 +543,48 @@ describe('doors that move by themselves', () => {
       s.pf.goto(new GoalBlock(12, 0, 0)).then(() => { end = 'there' }, (e: Error) => { end = e.name })
       await advance(s, 750, () => end !== '')
       expect([end, tries]).to.deep.equal(['NoPath', 3])
+    })
+
+    it('tries count by side, also when the sides take turns', async () => {
+      const at: XYZ = [DOOR, 1, 1]
+      const west = (WEST as Array<{ at: XYZ, facing: string }>)[0]
+      let tries = 0
+      const s = iron({
+        facing: 'east',
+        // Room to the south of the door, with a button there on some ticks and one to the west on the others.
+        world: w => { w.fill(DOOR, 0, 1, DOOR, 1, 2, 0); w.fill(DOOR + 1, 0, 1, DOOR + 1, 1, 3, STONE) },
+        each: s => {
+          const on = tries % 2 === 0
+          s.world.set(...west.at, on ? stateOf('stone_button', { face: 'wall', facing: 'west' }) : 0)
+          s.world.set(...at, on ? 0 : stateOf('stone_button', { face: 'wall', facing: 'west' }))
+        }
+      })
+      s.pf.actions.activate = async () => { tries++; throw new Error('out of reach') }
+      expect(await walk(s, 12)).to.equal('NoPath')
+      expect(tries).to.be.at.most(6)
+    })
+
+    it('a press that never ends is called off, and counts as a try', async () => {
+      const s = iron({ buttons: WEST })
+      let tries = 0
+      s.pf.actions.activate = async () => { tries++; await new Promise(() => {}) }
+      let end = ''
+      s.pf.goto(new GoalBlock(12, 0, 0)).then(() => { end = 'there' }, (e: Error) => { end = e.name })
+      await advance(s, 1100, () => end !== '')
+      expect([end, tries]).to.deep.equal(['NoPath', 3])
+    })
+
+    it('a listener that sets the next goal on a refused press: that goal has all its tries', async () => {
+      const s = iron({ buttons: WEST })
+      let tries = 0
+      let end = ''
+      s.pf.actions.activate = async () => { tries++; throw new Error('out of reach') }
+      ;(s.bot as any).once('pathfinder:activate_error', () => {
+        s.pf.goto(new GoalBlock(12, 0, 0)).then(() => { end = 'there' }, (e: Error) => { end = e.name })
+      })
+      expect(await walk(s, 12)).to.equal('GoalChanged')
+      await advance(s, 200, () => end !== '')
+      expect([end, tries]).to.deep.equal(['NoPath', 4])
     })
 
     it('one side fails: the door is still used from another', async () => {
@@ -578,7 +639,16 @@ describe('doors that move by themselves', () => {
           s.world.set(at.x, at.y, at.z, chest)
           s.bot.emit('blockUpdate', old, s.bot.blockAt(at))
         },
-        (s: Scene) => { s.pf.movements.canOpenDoors = false; s.pf.replan({ hold: true }) }
+        // The same kind of button, hung elsewhere.
+        (s: Scene) => {
+          const at = new Vec3(...(WEST as Array<{ at: XYZ }>)[0].at)
+          const old = s.bot.blockAt(at)
+          s.world.set(at.x, at.y, at.z, stateOf('stone_button', { face: 'wall', facing: 'north' }))
+          s.bot.emit('blockUpdate', old, s.bot.blockAt(at))
+        },
+        (s: Scene) => { s.pf.movements.canOpenDoors = false; s.pf.replan({ hold: true }) },
+        // No path wants it any more: the next search goes elsewhere.
+        (s: Scene) => { s.pf.movements.costVolumes = [{ cost: 'forbidden', cells: [{ x: DOOR, y: 0, z: 0 }] }]; s.pf.replan({ hold: true }) }
       ]) {
         const s = iron({ buttons: WEST })
         s.pf.setGoal(new GoalBlock(12, 0, 0))
@@ -657,6 +727,43 @@ describe('doors that move by themselves', () => {
         expect(end).to.equal('NoPath')
         expect(s.clicks).to.deep.equal([])
         expect(s.bot.entity.position.x).to.be.above(6)
+      }
+    })
+
+    it('shut in: a goal one block above the way back is not reached there', async () => {
+      const s = iron({ buttons: WEST, start: DOOR })
+      let end = ''
+      s.pf.goto(new GoalBlock(5, 1, 0)).then(() => { end = 'there' }, (e: Error) => { end = e.name })
+      await advance(s, 200, () => end !== '')
+      expect(end).to.equal('NoPath')
+    })
+
+    it('shut in: a way back that was forbidden is tried again on a replan', async () => {
+      const s = iron({ buttons: WEST, start: DOOR })
+      s.pf.movements.costVolumes = [{ cost: 'forbidden', cells: [{ x: 5, y: 0, z: 0 }] }]
+      s.pf.setGoal(new GoalBlock(12, 0, 0), true)
+      await advance(s, 20)
+      expect(s.clicks).to.deep.equal([])
+      s.pf.movements.costVolumes = []
+      s.pf.replan({ hold: true })
+      await advance(s, 100)
+      expect(s.clicks).to.deep.equal(['stone_button'])
+      expect(s.bot.entity.position.x).to.be.above(11)
+    })
+
+    it('shut in beside a closed-off pocket: that leads nowhere, so back to the button', async () => {
+      const s = iron({ buttons: WEST, start: DOOR, world: w => { w.fill(DOOR, 0, -1, DOOR, 1, -1, 0); w.fill(5, 0, -1, 5, 1, -1, STONE); w.fill(7, 0, -1, 7, 1, -1, STONE) } })
+      expect(await walk(s, 12)).to.be.a('number')
+      expect(s.clicks).to.deep.equal(['stone_button'])
+    })
+
+    it('a jump out of a shut doorway: its button is pressed first', async () => {
+      for (const core of ['js', 'wasm'] as const) {
+        const s = iron({ buttons: WEST, core, world: w => { w.fill(7, -1, -6, 7, -1, 6, 0); w.fill(DOOR, 2, 0, DOOR, 4, 0, 0) } })
+        const r = await s.pf.computePath(new GoalBlock(12, 0, 0))
+        expect(r.status, core).to.equal('success')
+        const door = r.path.find((n: any) => Math.floor(n.x) === DOOR)
+        expect(door.toPlace.length, core).to.equal(1)
       }
     })
 

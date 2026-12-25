@@ -533,6 +533,7 @@ export function findIronDoors (bot: Bot, lut: BlockLut, m: SnapshotMeta): Array<
   const [lo, hi] = lut.ironDoor
   const isIron = (s: unknown): boolean => typeof s === 'number' && s >= lo && s <= hi
   const world = bot.world as unknown as WorldLike
+  const cache = new Map<unknown, NoSpanBits | null>()
   const [x1, y1, z1] = [m.x0 + m.w - 1, m.y0 + m.h - 1, m.z0 + m.l - 1]
   for (let cx = m.x0 >> 4; cx <= x1 >> 4; cx++) {
     for (let cz = m.z0 >> 4; cz <= z1 >> 4; cz++) {
@@ -545,6 +546,20 @@ export function findIronDoors (bot: Bot, lut: BlockLut, m: SnapshotMeta): Array<
         const data = known ? (sections[(y - (minY as number)) >> 4] as { data?: { value?: unknown, palette?: unknown } } | null | undefined)?.data : undefined
         if (known && (data === undefined || data === null || (typeof data.value === 'number' && !isIron(data.value)) ||
             (Array.isArray(data.palette) && !data.palette.some(isIron)))) continue
+        const bits = known && data?.palette === undefined ? noSpanBits(data, lut, cache) : null
+        if (bits !== null) {
+          // Over 256 states and so no palette: unpacked as buildSnapshot does.
+          const { words, bitsPerValue: bpv, valuesPerLong: vpl, valueMask: mask } = bits
+          for (let i = 0; i < 4096; i++) {
+            const li = (i / vpl) | 0
+            const at = (i - li * vpl) * bpv
+            const s = (at >= 32 ? words[li * 2 + 1] >>> (at - 32) : at + bpv > 32 ? (words[li * 2] >>> at) | (words[li * 2 + 1] << (32 - at)) : words[li * 2] >>> at) & mask
+            if (s < lo || s > hi) continue
+            const [x, by, z] = [(cx << 4) | (i & 15), ((y >> 4) << 4) | (i >> 8), (cz << 4) | ((i >> 4) & 15)]
+            if (x >= m.x0 && x <= x1 && by >= m.y0 && by <= y1 && z >= m.z0 && z <= z1) out.push([x, by, z])
+          }
+          continue
+        }
         for (let by = y; by <= Math.min(y1, y | 15); by++) {
           for (let z = Math.max(m.z0, cz << 4); z <= Math.min(z1, (cz << 4) + 15); z++) {
             for (let x = Math.max(m.x0, cx << 4); x <= Math.min(x1, (cx << 4) + 15); x++) {

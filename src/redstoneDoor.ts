@@ -60,17 +60,22 @@ export function openerOf (blockAt: BlockAt, door: Vec3, enter: Side): { block: R
   return null
 }
 
-/** The shut iron door the body at `p` stands in with the panel still ahead of it, and the cell in front of that door. */
-export function shutIn (blockAt: BlockAt, p: Vec3): { door: Vec3, front: Vec3 } | null {
+/** The iron door the body at `p` stands in, and the side of its panel, when that side is still ahead of the body. */
+export function panelAhead (blockAt: BlockAt, p: Vec3): { door: Vec3, panel: Side, open: boolean } | null {
   const door = p.floored()
   const b = blockAt(door)
-  if (b === null || !isIronDoor(b) || isUpperHalf(b) || isOpen(b)) return null
-  const panel = panelSide(b, false)
+  if (b === null || !isIronDoor(b) || isUpperHalf(b)) return null
+  const panel = panelSide(b, isOpen(b))
   if (panel === null) return null
   const [at, side] = panel[0] !== 0 ? [p.x - door.x, panel[0]] : [p.z - door.z, panel[1]]
   // The game lets a body that is in the panel already walk out on either side.
-  if ((side > 0 ? 1 - at : at) < PANEL + BODY_HALF - 1e-4) return null
-  return { door, front: door.offset(-panel[0], 0, -panel[1]) }
+  return (side > 0 ? 1 - at : at) < PANEL + BODY_HALF - 1e-4 ? null : { door, panel, open: isOpen(b) }
+}
+
+/** The shut iron door that holds the body at `p`, and the cell in front of that door. */
+export function shutIn (blockAt: BlockAt, p: Vec3): { door: Vec3, front: Vec3 } | null {
+  const a = panelAhead(blockAt, p)
+  return a === null || a.open ? null : { door: a.door, front: a.door.offset(-a.panel[0], 0, -a.panel[1]) }
 }
 
 export interface DoorRules {
@@ -80,12 +85,12 @@ export interface DoorRules {
   canDig?: boolean
   /** Doors that did not open when tried from that side. */
   failed?: (door: Vec3, enter: Side) => boolean
-  /** The door the body is shut in (shutIn), when the search starts inside it. */
+  /** The door the search starts in, with the panel ahead of the body (panelAhead). */
   inside?: Vec3
 }
 
 const PASSABLE = LutFlags.SAFE | LutFlags.LIQUID | LutFlags.CLIMBABLE | LutFlags.OPENABLE_GATE | LutFlags.GATE_OPEN | LutFlags.DOOR_OPEN | LutFlags.DOOR_CLOSED
-/** Cells a jump can cover, for the moves out of a door the body is shut in. */
+/** Cells a jump can cover, for the moves out of a door the body stands in. */
 const JUMP = 6
 
 /**
@@ -137,8 +142,8 @@ export function markIronDoors (snap: Snapshot, lut: BlockLut, blockAt: BlockAt, 
     const inside = lower !== null && rules.inside?.equals(lower.position) === true
     // No diagonal leaves a doorway.
     if (inside) flags |= LutFlags.DOOR_CLOSED
-    const panel = inside && !upper ? panelSide(lower as RedstoneBlock, false) : null
-    if (panel !== null) {
+    const panel = inside && !upper ? panelSide(lower as RedstoneBlock, isOpen(lower as RedstoneBlock)) : null
+    if (panel !== null && !solid(x + panel[0], y, z + panel[1])) {
       // The panel stands ahead: no step, jump or drop goes out that way.
       for (let k = 1; k <= JUMP; k++) {
         for (let j = -JUMP; j <= JUMP; j++) {

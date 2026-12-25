@@ -106,19 +106,19 @@ describe('worker round-trip', function () {
     const host = new SolverWorkerHost()
     host.setEntryPath(workerEntry)
     const base = { snapshot, lut, cfg: movements.toConfig(), start: { x: 0, y: 0, z: 0 } }
-    const ask = async (core: 'wasm' | 'js'): Promise<[string | undefined, string, boolean]> => {
+    const ask = async (core: 'wasm' | 'js'): Promise<Array<string | boolean | undefined>> => {
       const solve = await (await host.solve({ ...base, goal, timeout: 5000, searchRadius: -1, sliceMs: 40, core, onPartial: () => {} }))!.promise
       const reach = await (await host.reach({ ...base, targets: [goal], deadline: performance.now() + 5000, exact: false, maxCost: -1, core }))!.promise
-      expect(reach.engine).to.equal(solve.engine)
-      return [solve.engine, solve.status, reach.targets[0].reached]
+      return [solve.engine, reach.engine, solve.status, reach.targets[0].reached]
     }
     try {
+      // JS answers until the wasm core has loaded.
       for (let i = 0; i < 100 && (await ask('wasm'))[0] !== 'wasm'; i++) await new Promise(resolve => setTimeout(resolve, 20))
       for (const core of ['wasm', 'js'] as const) {
         snapshot.bannedEdges = Int32Array.from(into)
-        expect(await ask(core)).to.deep.equal([core, 'noPath', false])
+        expect(await ask(core)).to.deep.equal([core, core, 'noPath', false])
         snapshot.bannedEdges = null
-        expect(await ask(core)).to.deep.equal([core, 'success', true])
+        expect(await ask(core)).to.deep.equal([core, core, 'success', true])
       }
     } finally {
       await host.terminate()
