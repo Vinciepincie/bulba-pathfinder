@@ -642,6 +642,47 @@ describe('actions: activate', () => {
     expect(r.bot.activations).to.deep.equal([target])
   })
 
+  it('a press for an iron door clicks with the aim it settled on, without mineflayer\'s turn to the cell\'s centre', async () => {
+    // As mineflayer: an unforced look resolves once the sent rotation, 0.15 a tick, has caught up. No tick passes here.
+    const press = async (options: { still?: () => boolean }): Promise<{ clicked: boolean, turn: number }> => {
+      const r = rig(new Vec3(0.59, 64, 0.5))
+      const above = new Vec3(0, 66, 0)
+      r.bot.set(above, 'stone_button')
+      const e = r.bot.entity as unknown as { yaw: number, pitch: number, position: Vec3 }
+      let turned: (() => void) | undefined
+      r.bot.look = async (yaw: number, pitch: number, force?: boolean) => {
+        turned?.()
+        turned = undefined
+        if (yaw === e.yaw && pitch === e.pitch) return
+        Object.assign(e, { yaw, pitch })
+        if (force !== true) await new Promise<void>(resolve => { turned = resolve })
+      }
+      r.bot.lookAt = async (at: Vec3, force?: boolean) => {
+        const d = at.minus(e.position.offset(0, 1.62, 0))
+        await r.bot.look(Math.atan2(-d.x, -d.z), Math.atan2(d.y, Math.hypot(d.x, d.z)), force)
+      }
+      let settled = 0
+      let turn = NaN
+      r.bot.activateBlock = async (block: unknown) => {
+        settled = e.yaw
+        await r.bot.lookAt((block as { position: Vec3 }).position.offset(0.5, 0.5, 0.5), false)
+        turn = Math.abs(e.yaw - settled)
+      }
+      // The body still slides past the button while the aim settles.
+      const { waitForTicks } = r.bot as unknown as { waitForTicks: (n: number) => Promise<void> }
+      e.position.x = 0.41
+      ;(r.bot as unknown as { waitForTicks: (n: number) => Promise<void> }).waitForTicks = async n => { await waitForTicks.call(r.bot, n); e.position.x = 0.59 }
+      const clicked = await Promise.race([
+        r.actions.activate(r.bot.blockAt(above) as never, { approach: false, retries: 1, ...options }).then(() => true),
+        new Promise<boolean>(resolve => setTimeout(resolve, 300, false))
+      ])
+      return { clicked, turn }
+    }
+    expect(await press({ still: () => true })).to.deep.equal({ clicked: true, turn: 0 })
+    // Every other click is as it was.
+    expect((await press({})).clicked).to.equal(false)
+  })
+
   it('refuses a block out of vanilla range', async () => {
     const r = rig()
     const target = new Vec3(20, 64, 0)

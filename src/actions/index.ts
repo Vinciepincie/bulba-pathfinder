@@ -110,7 +110,14 @@ function createActivate (ctx: ActionContext) {
           await waitTicks(bot, 2)
         }
         if (options.still?.() === false) return
-        await untilStopped(bot, () => bot.activateBlock(live, aim ? aim.face : undefined), options.signal)
+        await untilStopped(bot, () => {
+          const { yaw, pitch } = bot.entity as { yaw?: number, pitch?: number }
+          const click = bot.activateBlock(live, aim ? aim.face : undefined)
+          // Mineflayer first turns to the cell's centre, up to a second under a button overhead. The aim is already
+          // sent, and its next look ends that turn.
+          if (options.still !== undefined && settle && yaw !== undefined && pitch !== undefined) bot.look(yaw, pitch, true)?.catch(() => {})
+          return click
+        }, options.signal)
         bot.emit('pathfinder:activate', pos, live)
         return
       } catch (err) {
