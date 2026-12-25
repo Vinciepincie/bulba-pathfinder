@@ -489,6 +489,12 @@ describe('doors that move by themselves', () => {
           expect(await walk(s, 12), JSON.stringify(o)).to.be.a('number')
           expect(s.clicks).to.deep.equal(o.buttons === undefined ? [] : ['stone_button'])
         }
+        // Also for a body in the air in the doorway.
+        const s = iron({ buttons: WEST, start: DOOR, world: w => { w.fill(DOOR, 2, 0, DOOR, 4, 0, 0) } })
+        s.bot.entity.position.y = 1.1
+        s.pf.movements.canOpenIronDoors = (door: Vec3) => { asked.add(String(door)); return true }
+        s.pf.setGoal(new GoalBlock(12, 0, 0))
+        await advance(s, 3)
         expect([...asked]).to.deep.equal([String(new Vec3(DOOR, 0, 0))])
       })
 

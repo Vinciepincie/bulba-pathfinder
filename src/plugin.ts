@@ -3109,9 +3109,9 @@ export function createPathfinder (options: PathfinderOptions = {}) {
      */
     function wayBack (p: Vec3): { front: Vec3, sideways: boolean } | null {
       const at = p.floored()
-      const held = opensDoors(stateMovements) && byRedstone(doorAt(at)) && ironAllowed(stateMovements, at) ? shutIn(doorAt, p) : null
+      const held = opensDoors(stateMovements) && byRedstone(doorAt(at)) ? shutIn(doorAt, p) : null
       // Standing on the goal already: the search ends where it starts.
-      if (held === null || stateGoal === null || searchWork(() => (stateGoal as Goal).isEnd(at))) return null
+      if (held === null || !ironAllowed(stateMovements, held.door) || stateGoal === null || searchWork(() => (stateGoal as Goal).isEnd(at))) return null
       const side: Side = [held.front.x - at.x, held.front.z - at.z]
       if ((shutDoors.get(sideKey(at, String(side))) ?? 0) > performance.now() || openerOf(doorAt, at, side) === null) return null
       const free = (dx: number, dz: number): boolean => [0, 1].every(up => {
