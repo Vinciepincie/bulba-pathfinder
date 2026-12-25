@@ -461,6 +461,109 @@ describe('doors that move by themselves', () => {
       }
     })
 
+    describe('canOpenIronDoors', () => {
+      const only = (...at: XYZ) => (door: Vec3) => door.equals(new Vec3(...at))
+      const walls: Array<[string, unknown]> = [['false', false], ['another door', only(DOOR, 1, 0)], ['a promise', async () => true], ['no value', undefined]]
+
+      it('allows every door by default', () => {
+        expect(new Movements(scene().bot as never).canOpenIronDoors).to.equal(true)
+      })
+
+      it('a door that is not allowed is a wall, by plate, by button and standing open; nothing is clicked', async () => {
+        for (const [what, rule] of walls) {
+          for (const o of [{ plates: [5, 7] }, { buttons: WEST }, { open: true }] as Options[]) {
+            const s = iron(o)
+            s.pf.movements.canOpenIronDoors = rule
+            expect(await walk(s, 12), `${what} ${JSON.stringify(o)}`).to.equal('NoPath')
+            expect(s.bot.entity.position.x).to.be.below(3)
+            expect(s.clicks).to.deep.equal([])
+          }
+        }
+      })
+
+      it('a door that is allowed works as without the rule, and the rule gets its lower half', async () => {
+        const asked = new Set<string>()
+        for (const o of [{ plates: [5, 7] }, { buttons: WEST }, { open: true }] as Options[]) {
+          const s = iron(o)
+          s.pf.movements.canOpenIronDoors = (door: Vec3) => { asked.add(String(door)); return only(DOOR, 0, 0)(door) }
+          expect(await walk(s, 12), JSON.stringify(o)).to.be.a('number')
+          expect(s.clicks).to.deep.equal(o.buttons === undefined ? [] : ['stone_button'])
+        }
+        expect([...asked]).to.deep.equal([String(new Vec3(DOOR, 0, 0))])
+      })
+
+      it('of two doors only the allowed one is used', async () => {
+        const second = (w: VoxelWorld): void => {
+          for (const [y, half] of [[0, 'lower'], [1, 'upper']] as const) w.set(DOOR, y, 4, stateOf('iron_door', { facing: 'west', open: 'true', hinge: 'left', half }))
+        }
+        for (const [z, clicks] of [[4, []], [0, ['stone_button']]] as Array<[number, string[]]>) {
+          const s = iron({ buttons: WEST, world: second })
+          s.pf.movements.canOpenIronDoors = only(DOOR, 0, z)
+          const through = new Set<number>()
+          s.bot.on('physicsTick', () => { const p = s.bot.entity.position; if (Math.floor(p.x) === DOOR) through.add(Math.floor(p.z)) })
+          expect(await walk(s, 12), `door at z=${z}`).to.be.a('number')
+          expect([...through]).to.deep.equal([z])
+          expect(s.clicks).to.deep.equal(clicks)
+        }
+      })
+
+      it('taken back while the bot turns to the button: not pressed, and no path', async () => {
+        const s = iron({ buttons: WEST })
+        let end = ''
+        s.pf.goto(new GoalBlock(12, 0, 0)).then(() => { end = 'there' }, (e: Error) => { end = e.name })
+        await whileAiming(s, () => { s.pf.movements.canOpenIronDoors = false })
+        await advance(s, 100, () => end !== '')
+        expect([end, s.clicks]).to.deep.equal(['NoPath', []])
+      })
+
+      it('a rule that sets another goal while the bot is at the door: that goal is walked, nothing is pressed', async () => {
+        for (const say of [true, false]) {
+          const s = iron({ buttons: WEST })
+          let turned = false
+          s.pf.movements.canOpenIronDoors = () => {
+            if (turned || s.bot.entity.position.x < DOOR - 1) return true
+            turned = true
+            s.pf.setGoal(new GoalBlock(1, 0, 0))
+            return say
+          }
+          s.pf.setGoal(new GoalBlock(12, 0, 0))
+          await advance(s, 200, () => turned && s.bot.entity.position.x < 2)
+          expect([turned, Math.floor(s.bot.entity.position.x), s.clicks], String(say)).to.deep.equal([true, 1, []])
+        }
+      })
+
+      it('shut in behind a door that is not allowed: its button is not pressed', async () => {
+        const s = iron({ buttons: WEST, start: DOOR })
+        s.pf.movements.canOpenIronDoors = false
+        await walk(s, 12)
+        expect(s.clicks).to.deep.equal([])
+      })
+
+      it('a rule that throws allows nothing, and is told once', async () => {
+        const told: string[] = []
+        const real = console.warn
+        console.warn = (m: string) => { told.push(String(m)) }
+        try {
+          const s = iron({ buttons: [...WEST as [], ...EAST as []] })
+          s.pf.movements.canOpenIronDoors = () => { throw new Error('no map') }
+          expect(await walk(s, 12)).to.equal('NoPath')
+          expect(s.clicks).to.deep.equal([])
+        } finally {
+          console.warn = real
+        }
+        expect(told.filter(m => m.includes('canOpenIronDoors threw') && m.includes('no map'))).to.have.length(1)
+      })
+
+      it('leaves wooden doors and gates alone', async () => {
+        for (const kind of ['oak_door', 'oak_fence_gate']) {
+          const s = scene({ kind })
+          s.pf.movements.canOpenIronDoors = false
+          expect(await walk(s, 12), kind).to.be.a('number')
+          expect(s.clicks).to.deep.equal(['door'])
+        }
+      })
+    })
+
     for (const core of ['js', 'wasm'] as const) {
       /** What computePath, getPathTo and reachable say about the way to x = 12. */
       const answers = async (o: Options, setUp: (pf: any) => void = () => {}): Promise<unknown[]> => {
@@ -482,6 +585,10 @@ describe('doors that move by themselves', () => {
         expect(await answers({ buttons: WEST })).to.deep.equal(YES)
         expect(await answers({ buttons: EAST })).to.deep.equal(NO)
         expect(await answers({ open: true })).to.deep.equal(YES)
+        for (const [rule, answer] of [[false, NO], [() => false, NO], [(d: Vec3) => d.x === DOOR && d.y === 0, YES]] as Array<[unknown, unknown[]]>) {
+          expect(await answers({ buttons: WEST }, pf => { pf.movements.canOpenIronDoors = rule })).to.deep.equal(answer)
+          expect(await answers({ open: true }, pf => { pf.movements.canOpenIronDoors = rule })).to.deep.equal(answer)
+        }
         // Plates north and south of the door, walled off from the way in.
         const beside = (w: VoxelWorld): void => { w.set(DOOR, 0, 1, plate); w.set(DOOR, 0, -1, plate) }
         expect(await answers({ world: beside })).to.deep.equal(NO)
@@ -760,6 +867,8 @@ describe('doors that move by themselves', () => {
           s.bot.emit('blockUpdate', old, s.bot.blockAt(at))
         },
         (s: Scene) => { s.pf.movements.canOpenDoors = false; s.pf.replan({ hold: true }) },
+        (s: Scene) => { s.pf.movements.canOpenIronDoors = false },
+        (s: Scene) => { s.pf.movements.canOpenIronDoors = () => false },
         // No path wants it any more: the next search goes elsewhere.
         (s: Scene) => { s.pf.movements.costVolumes = [{ cost: 'forbidden', cells: [{ x: DOOR, y: 0, z: 0 }] }]; s.pf.replan({ hold: true }) }
       ]) {

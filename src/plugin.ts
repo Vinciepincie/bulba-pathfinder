@@ -897,6 +897,8 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     let onPlate: { door: Vec3, at: number, pressed: number, last: number } | null = null
     /** Iron doors that did not open for this goal, by lower half and side, and until when that side counts as a wall. */
     const shutDoors = new Map<string, number>()
+    /** Its `canOpenIronDoors` threw before: told once. */
+    let ironRuleFailed = false
     /** Tries without getting through, by the same key. */
     const ironTries = new Map<string, { door: Vec3, n: number, from: string, front: boolean, inside: boolean }>()
     /** What the current solve searches for: the goal, or first the cell in front of the iron door the body is shut in. */
@@ -3056,13 +3058,26 @@ export function createPathfinder (options: PathfinderOptions = {}) {
     const byRedstone = (b: { type?: number, name?: string } | null): boolean => isIronDoor(b) && !stateMovements.doors.has(b?.type as number)
     const opensDoors = (movements: Movements): boolean => movements.canOpenDoors && movements.canOpenRealDoors
 
+    /** Whether the profile may use this iron door. Only a plain true says so, not a rule that throws or gives a promise. */
+    function ironAllowed (movements: Movements, door: Vec3): boolean {
+      const rule = movements.canOpenIronDoors
+      if (typeof rule !== 'function') return rule === true
+      try {
+        return searchWork(() => rule(door.clone())) === true
+      } catch (err) {
+        if (!ironRuleFailed) warn(`[bulba-pathfinder] canOpenIronDoors threw, so that door is not used: ${String(err)}`)
+        ironRuleFailed = true
+        return false
+      }
+    }
+
     const takeUse = (): number => lockUseBlock.tryAcquire() ? ++useTurn : 0
     const freeUse = (turn: number): void => { if (turn === useTurn) lockUseBlock.release() }
 
     /** `from`: the body, or where a query starts. `drive`: the walk's own search, which knows the doors that failed. */
     function ironDoors (snap: Snapshot, lut: BlockLut, movements: Movements, from: Vec3, drive = false): void {
       snap.bannedEdges = null
-      const use = opensDoors(movements)
+      const use = opensDoors(movements) && (movements.canOpenIronDoors === true || typeof movements.canOpenIronDoors === 'function')
       // A profile that opens no doors never looks for them.
       if (!use && snap.ironDoors === null) return
       snap.ironDoors ??= findIronDoors(bot, lut, snap.meta)
@@ -3071,6 +3086,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       markIronDoors(snap, lut, doorAt, {
         use,
         canDig: movements.canDig,
+        allowed: door => ironAllowed(movements, door),
         failed: drive ? (door, side) => (shutDoors.get(sideKey(door, String(side))) ?? 0) > now : undefined,
         inside: panelAhead(doorAt, from)?.door
       })
@@ -3082,7 +3098,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
      */
     function wayBack (p: Vec3): { front: Vec3, sideways: boolean } | null {
       const at = p.floored()
-      const held = opensDoors(stateMovements) && byRedstone(doorAt(at)) ? shutIn(doorAt, p) : null
+      const held = opensDoors(stateMovements) && byRedstone(doorAt(at)) && ironAllowed(stateMovements, at) ? shutIn(doorAt, p) : null
       // Standing on the goal already: the search ends where it starts.
       if (held === null || stateGoal === null || searchWork(() => (stateGoal as Goal).isEnd(at))) return null
       const side: Side = [held.front.x - at.x, held.front.z - at.z]
@@ -3147,6 +3163,7 @@ export function createPathfinder (options: PathfinderOptions = {}) {
       if (press === null || press.endedAt > 0 || stateGoal === null || !opensDoors(stateMovements)) return false
       const [dx, dz] = press.from.split(',').map(Number)
       const at = press.door
+      if (!ironAllowed(stateMovements, at)) return false
       const door = doorAt(at)
       const opener = openerOf(doorAt, at, [dx, dz])
       if (door === null || door.stateId !== press.state || opener === null || opener.plate || !opener.block.position.equals(press.button)) return false
@@ -4953,6 +4970,16 @@ export function createPathfinder (options: PathfinderOptions = {}) {
             lockUseBlock.release()
             done()
             return
+          }
+          if (door !== null && iron) {
+            const given = path
+            const allowed = ironAllowed(stateMovements, door.position)
+            if (!allowed || path !== given) {
+              freeUse(turn)
+              // Allowed when this path was made: the next one goes around. The rule may have set another goal.
+              if (path === given) resetPath('place_error')
+              return
+            }
           }
           const from = door !== null && iron ? String(entrySide(door)) : ''
           const target = door === null ? block : doorTarget(door, from)

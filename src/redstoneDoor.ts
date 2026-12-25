@@ -83,6 +83,8 @@ export interface DoorRules {
   use: boolean
   /** The profile digs: a door that opens from one side only stays a wall, which it can dig through from both. */
   canDig?: boolean
+  /** Whether the profile may use this door (`canOpenIronDoors`). */
+  allowed?: (door: Vec3) => boolean
   /** Doors that did not open when tried from that side. */
   failed?: (door: Vec3, enter: Side) => boolean
   /** The door the search starts in, with the panel ahead of the body (panelAhead). */
@@ -114,6 +116,7 @@ export function markIronDoors (snap: Snapshot, lut: BlockLut, blockAt: BlockAt, 
     // A state without these properties (another edition's) cannot be read.
     if (!rules.use || panel === null || lower.getProperties?.().open === undefined) return []
     if (!solid(x + panel[0], y, z + panel[1]) || !solid(x + panel[0], y + 1, z + panel[1])) return []
+    if (rules.allowed?.(lower.position) === false) return []
     const free = SIDES.filter(s => s[0] !== panel[0] || s[1] !== panel[1])
     if (isOpen(lower)) return free
     const sides = free.filter(s => rules.failed?.(lower.position, s) !== true && openerOf(blockAt, lower.position, s) !== null)
